@@ -688,8 +688,31 @@ def custom_meters(project: Path) -> list[tuple[str, str]]:
     return found
 
 
+# Meters a declared dependency publishes that the allow-list in the observability defaults leaves out.
+DROPPED_FRAMEWORK_METERS = (
+    (declares(r"spring-boot-starter-(?:restclient|webclient|webflux)"), "outbound HTTP calls", ("http.client.requests",)),
+    (declares(r"spring-boot-starter-cache"), "caches", ("cache",)),
+    (declares(r"spring-boot-starter-data-(?:jpa|jdbc|mongodb|redis)"), "repository calls",
+     ("spring.data.repository.invocations",)),
+    (declares(r"spring-boot-starter-kafka"), "Kafka", ("spring.kafka", "kafka")),
+    (declares(r"spring-boot-starter-(?:amqp|rabbitmq)"), "RabbitMQ", ("spring.rabbit", "rabbitmq")),
+    (declares(r"resilience4j[\w-]*|spring-cloud-starter-circuitbreaker-resilience4j"), "Resilience4j",
+     ("resilience4j",)),
+)
+
+
+def dropped_framework_meters(declared: str) -> list[tuple[str, tuple[str, ...]]]:
+    """(what, meter prefixes) for each declared dependency whose meters the defaults stop exporting."""
+    return [(what, meters) for pattern, what, meters in DROPPED_FRAMEWORK_METERS if pattern.search(declared)]
+
+
 def apply_observability(project: Path, changes: "Changes", render, pom: str):
     source = ASSETS / "observability"
+    for what, meters in dropped_framework_meters(pom):
+        keys = ", ".join(f"management.metrics.enable.[{meter}]: true" for meter in meters)
+        changes.lines.append(f"{'note':8} the build publishes meters for {what} ({', '.join(meters)}), and the "
+                             f"defaults export only listed meters, so they stop leaving the process at the next "
+                             f"deploy. If an alarm or panel reads one, add {keys} to a profile file")
     for relative, name in custom_meters(project):
         key = f"management.metrics.enable.[{name}]: true" if name != "?" else "management.metrics.enable.<name>: true"
         changes.lines.append(f"{'note':8} {relative} registers the meter {name}. The defaults export only listed "

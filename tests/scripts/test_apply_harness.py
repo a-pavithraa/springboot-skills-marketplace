@@ -399,6 +399,29 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("management.metrics.enable.[acme.job.run]: true", note)
         self.assertIn("alarm or panel", note)
 
+    def test_install_warns_that_declared_framework_meters_stop_exporting(self):
+        build = STANDARD.replace("</dependencies>", """  <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-restclient</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.github.resilience4j</groupId>
+      <artifactId>resilience4j-spring-boot3</artifactId>
+    </dependency>
+  </dependencies>""")
+        notes = [line for line in self.run_script(self.project(build)).stdout.splitlines()
+                 if line.startswith("note") and "the build publishes meters" in line]
+
+        self.assertEqual(2, len(notes), notes)
+        self.assertIn("management.metrics.enable.[http.client.requests]: true", notes[0])
+        self.assertIn("management.metrics.enable.[resilience4j]: true", notes[1])
+
+    def test_install_names_no_framework_meters_for_a_plain_web_build(self):
+        notes = [line for line in self.run_script(self.project(STANDARD)).stdout.splitlines()
+                 if "the build publishes meters" in line]
+
+        self.assertEqual([], notes)
+
     def test_log_leak_check_joins_existing_junit_setup(self):
         services = "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension"
         properties = "src/test/resources/junit-platform.properties"

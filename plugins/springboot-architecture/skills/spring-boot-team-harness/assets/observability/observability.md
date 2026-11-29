@@ -92,7 +92,7 @@ python3 observability/check_dashboards.py --service <spring.application.name>
 <!-- failure-filter:end -->
 ## Custom metrics
 
-Only the meters the shipped dashboards read leave the process: `application-observability-defaults.yml` sets `management.metrics.enable.all: false` and lists them. A `Counter`, `@Timed` or `Gauge` added anywhere else registers, exports nothing and costs nothing. Don't add meters. If a number would have helped you, write the question in the pull request description, and a person decides.
+Only the meters the shipped dashboards read leave the process: `application-observability-defaults.yml` sets `management.metrics.enable.all: false` and lists them. A `Counter`, `@Timed` or `Gauge` added anywhere else registers, exports nothing and costs nothing. The same goes for framework meters not on the list: `http.client.requests`, `cache`, `executor`, `spring.data.repository.invocations`, Kafka, RabbitMQ and Resilience4j. `apply_harness.py` names the ones your build declares; if an alarm or panel reads one, enable it as below. Don't add meters. If a number would have helped you, write the question in the pull request description, and a person decides.
 
 That person checks these in order and stops at the first that applies:
 
