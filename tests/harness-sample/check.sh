@@ -85,6 +85,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -103,6 +104,11 @@ public class Shipping {
     @Transactional
     public void rebook(Dispatch dispatch) {
         dispatch.send();
+    }
+
+    public void resend(TransactionTemplate transactions, Dispatch dispatch) {
+        carrier.get().uri("/status").retrieve().toBodilessEntity();
+        transactions.executeWithoutResult(status -> dispatch.send());
     }
 
     @Scheduled(fixedDelay = 60000)
@@ -256,6 +262,626 @@ for case in "RestClient.builder()" "which makes a remote call, inside a transact
 done
 if grep -qF "ClockConfig" out.log; then fail "CodeRulesTests: the Clock bean in a @Configuration class was rejected"
 else pass "CodeRulesTests: a @Configuration class may build the Clock bean"; fi
+if grep "Shipping.resend(" out.log | grep -qF "Dispatch.send()"; then pass "CodeRulesTests: a remote call inside a TransactionTemplate callback"
+else fail "CodeRulesTests: a remote call inside a TransactionTemplate callback was not reported"; fi
+if grep "Shipping.resend(" out.log | grep -qF "RestClient"; then fail "CodeRulesTests: a remote call before the TransactionTemplate was rejected"
+else pass "CodeRulesTests: a remote call before the TransactionTemplate passes"; fi
+if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
+reset
+
+# One build with a mistake for each rule learnt from a real codebase's fix history; every rule's test must fail.
+replicas_pom() {
+  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-jdbc</artifactId></dependency>\n    <dependency><groupId>jakarta.validation</groupId><artifactId>jakarta.validation-api</artifactId></dependency>\n    <dependency><groupId>jakarta.transaction</groupId><artifactId>jakarta.transaction-api</artifactId></dependency>\n    <dependency><groupId>net.javacrumbs.shedlock</groupId><artifactId>shedlock-spring</artifactId><version>6.9.0</version></dependency>|' pom.xml
+}
+replicas_pom
+cat > src/main/java/com/acme/shop/orders/ReturnsController.java <<'JAVA'
+package com.acme.shop.orders;
+
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class ReturnsController {
+    record ReturnRequest(@NotBlank String sku, int quantity) {}
+
+    @PostMapping("/returns")
+    String open(@RequestBody ReturnRequest request) {
+        return request.sku();
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/CarrierProperties.java <<'JAVA'
+package com.acme.shop.orders;
+
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties("shop.carrier")
+record CarrierProperties(@NotBlank String url, String apiKey) {}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Throttle.java <<'JAVA'
+package com.acme.shop.orders;
+
+import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+@Service
+@EnableScheduling
+class Throttle {
+    static int instances = 0;
+    private final AtomicInteger inFlight = new AtomicInteger();
+    private volatile boolean paused;
+
+    @Scheduled(fixedDelay = 60000)
+    void sweep() {
+        paused = inFlight.incrementAndGet() > 10;
+    }
+
+    int inFlight() {
+        return inFlight.get() + (paused ? 1 : 0);
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/LockConfig.java <<'JAVA'
+package com.acme.shop.orders;
+
+import net.javacrumbs.shedlock.core.LockProvider;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+class LockConfig {
+    @Bean
+    LockProvider lockProvider() {
+        return lock -> java.util.Optional.empty();
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/DataSources.java <<'JAVA'
+package com.acme.shop.orders;
+
+import javax.sql.DataSource;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.datasource.SimpleDriverDataSource;
+
+@Configuration
+class DataSources {
+    @Bean
+    DataSource ordersDataSource() {
+        return new SimpleDriverDataSource();
+    }
+
+    @Bean
+    DataSource reportingDataSource() {
+        return new SimpleDriverDataSource();
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Ledger.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+class Ledger {
+    @Transactional
+    public void post() {}
+
+    @Transactional(transactionManager = "ordersTransactionManager")
+    public void named() {}
+
+    @jakarta.transaction.Transactional
+    public void jakarta() {}
+}
+JAVA
+"$MVN" -B test -Dtest=CodeRulesTests,BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+for rule in requestBodiesAreValidated configurationPropertiesAreValidated recordsKeepSecretsOutOfToString \
+    beansKeepNoCountersOrFlags staticFieldsAreFinal transactionsNameTheirManagerWithSeveralDataSources \
+    scheduledJobsRunOnOneInstanceAtATime; do
+  if grep -q "CodeRulesTests.$rule" out.log; then pass "CodeRulesTests: $rule"; else fail "CodeRulesTests: $rule did not fail"; fi
+done
+for rule in backgroundWorkFinishesOnShutdown constraintsHaveAValidator; do
+  if grep -q "BuildSetupTests.$rule" out.log; then pass "BuildSetupTests: $rule"; else fail "BuildSetupTests: $rule did not fail"; fi
+done
+for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Throttle.instances> does not have modifier FINAL" \
+    "Ledger.post()> is @Transactional without a transactionManager" "Throttle.sweep()> is @Scheduled without a distributed lock" \
+    "CarrierProperties> is not annotated with @Validated" "generated toString that prints apiKey" \
+    "takes ReturnRequest, which declares constraints, without @Valid" "CarrierProperties, ReturnRequest declare jakarta.validation constraints"; do
+  if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
+done
+if grep -qF "Ledger.named()" out.log; then fail "CodeRulesTests: a @Transactional that names its manager was rejected"
+else pass "CodeRulesTests: a @Transactional that names its manager passes"; fi
+if grep -qF "Ledger.jakarta()> uses jakarta.transaction.Transactional, which can't name a manager" out.log; then pass "CodeRulesTests: jakarta.transaction.Transactional beside two DataSources"
+else fail "CodeRulesTests: jakarta.transaction.Transactional beside two DataSources was not reported"; fi
+if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
+reset
+
+# The same code with each mistake fixed passes: @Valid, @Validated and a toString on the record, a Lifecycle bean's
+# flag, a constant, one TransactionManager bean, @SchedulerLock, the validation starter and await-termination. Healthy
+# code the rules must not touch: a @Value field and a field set in the constructor, a boolean named passwordExpired, a
+# @Scheduled job that takes the lock in the method, and a job in a project that uses Spring Integration without a lock.
+replicas_pom
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>|' pom.xml
+cat > src/main/java/com/acme/shop/orders/ReturnsController.java <<'JAVA'
+package com.acme.shop.orders;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class ReturnsController {
+    record ReturnRequest(@NotBlank String sku, int quantity) {}
+
+    @PostMapping("/returns")
+    String open(@Valid @RequestBody ReturnRequest request) {
+        return request.sku();
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/CarrierProperties.java <<'JAVA'
+package com.acme.shop.orders;
+
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.validation.annotation.Validated;
+
+@ConfigurationProperties("shop.carrier")
+@Validated
+record CarrierProperties(@NotBlank String url, String apiKey) {
+    @Override
+    public String toString() {
+        return "CarrierProperties[url=" + url + "]";
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Throttle.java <<'JAVA'
+package com.acme.shop.orders;
+
+import net.javacrumbs.shedlock.core.LockProvider;
+import net.javacrumbs.shedlock.core.LockingTaskExecutor;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+@Service
+@EnableScheduling
+class Throttle implements SmartLifecycle {
+    static final int INSTANCES = 0;
+    private volatile boolean running;
+    private final LockingTaskExecutor locks;
+
+    Throttle(LockProvider lockProvider) {
+        this.locks = new net.javacrumbs.shedlock.core.DefaultLockingTaskExecutor(lockProvider);
+    }
+
+    @Scheduled(fixedDelay = 60000)
+    @SchedulerLock(name = "sweep", lockAtMostFor = "PT5M")
+    void sweep() {}
+
+    @Scheduled(fixedDelay = 60000)
+    void backfill() {
+        locks.executeWithLock((Runnable) () -> {}, new net.javacrumbs.shedlock.core.LockConfiguration(
+                java.time.Instant.EPOCH, "backfill", java.time.Duration.ofMinutes(5), java.time.Duration.ZERO));
+    }
+
+    @Override
+    public void start() {
+        running = true;
+    }
+
+    @Override
+    public void stop() {
+        running = false;
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/DataSources.java <<'JAVA'
+package com.acme.shop.orders;
+
+import javax.sql.DataSource;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.datasource.SimpleDriverDataSource;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.transaction.TransactionManager;
+
+@Configuration
+class DataSources {
+    @Bean
+    DataSource ordersDataSource() {
+        return new SimpleDriverDataSource();
+    }
+
+    @Bean
+    DataSource reportingDataSource() {
+        return new SimpleDriverDataSource();
+    }
+
+    @Bean
+    TransactionManager transactionManager(DataSource ordersDataSource) {
+        return new JdbcTransactionManager(ordersDataSource);
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Ledger.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+class Ledger {
+    @Value("${shop.ledger.retries:3}")
+    private int retries;
+
+    private int batchSize;
+
+    Ledger(@Value("${shop.ledger.batch:100}") int batchSize) {
+        this.batchSize = batchSize;
+    }
+
+    @Transactional
+    public void post() {}
+
+    int limit() {
+        return retries * batchSize;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Account.java <<'JAVA'
+package com.acme.shop.orders;
+
+record Account(String id, boolean passwordExpired, int tokenCount) {}
+JAVA
+cat > src/main/java/com/acme/shop/orders/PerInstance.java <<'JAVA'
+package com.acme.shop.orders;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+@Target(ElementType.FIELD)
+@Retention(RetentionPolicy.CLASS)
+@interface PerInstance {}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Cache.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.stereotype.Service;
+
+@Service
+class Cache {
+    @PerInstance
+    private volatile boolean warm;
+
+    void warmUp() {
+        warm = true;
+    }
+
+    boolean isWarm() {
+        return warm;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/LockConfig.java <<'JAVA'
+package com.acme.shop.orders;
+
+import net.javacrumbs.shedlock.core.LockProvider;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+class LockConfig {
+    @Bean
+    LockProvider lockProvider() {
+        return lock -> java.util.Optional.empty();
+    }
+}
+JAVA
+printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\nspring.task.scheduling.pool.size=2\n' >> src/main/resources/application.properties
+if "$MVN" -B test -Dtest=CodeRulesTests,BuildSetupTests,ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+  pass "CodeRulesTests and BuildSetupTests: the fixed code passes"
+else fail "CodeRulesTests or BuildSetupTests: the fixed code was rejected"; grep -E 'FAIL|was violated|^(Method|Field|Class) <|Expecting' out.log | head -20; fi
+reset
+
+# Spring Integration on the classpath is not a decision to lock jobs: a bare @Scheduled job passes without a LockRegistry bean.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.integration</groupId><artifactId>spring-integration-core</artifactId></dependency>|' pom.xml
+printf 'package com.acme.shop.orders;\n\nimport org.springframework.scheduling.annotation.EnableScheduling;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\n@EnableScheduling\nclass Sweep {\n    @Scheduled(fixedDelay = 60000)\n    void run() {}\n}\n' > src/main/java/com/acme/shop/orders/Sweep.java
+printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\n' >> src/main/resources/application.properties
+if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+  pass "CodeRulesTests: a @Scheduled job with Spring Integration on the classpath but no lock bean passes"
+else fail "CodeRulesTests: a @Scheduled job was rejected because Spring Integration is on the classpath"; grep -E 'was violated|^Method <' out.log | head -5; fi
+reset
+
+# One build with a mistake for each DesignRulesTests rule, and modules that step around Spring Modulith's boundary check:
+# an OPEN module with a controller that depends on a closed module, named interfaces named after layers, a wildcard
+# allowance, a dependent that lists three interfaces of one module, and a module that publishes every type it has.
+# An OPEN module of one record and a dependent that lists two interfaces pass.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-jdbc</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-context-support</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>\n    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-api</artifactId></dependency>|' pom.xml
+d=src/main/java/com/acme/shop/orders
+mkdir -p "$d/model" "$d/service" "$d/repository" "$d/controller" src/main/java/com/acme/shop/billing \
+  src/main/java/com/acme/shop/shipping src/main/java/software/amazon/awssdk/services/s3
+cat > src/main/java/software/amazon/awssdk/services/s3/S3Client.java <<'JAVA'
+package software.amazon.awssdk.services.s3;
+
+public interface S3Client {}
+JAVA
+cat > "$d/Pricing.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.stereotype.Service;
+
+@Service
+public class Pricing {}
+JAVA
+cat > "$d/Quote.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.util.Optional;
+import java.util.concurrent.Executors;
+import org.springframework.context.event.EventListener;
+import org.springframework.mail.MailSender;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import software.amazon.awssdk.services.s3.S3Client;
+
+@Service
+public class Quote {
+    private final Pricing pricing = new Pricing();
+    private final MailSender mail;
+    private final S3Client s3;
+    private Optional<String> note = Optional.empty();
+
+    Quote(MailSender mail, S3Client s3, Pricing a, Pricing b, Pricing c, Pricing d, Pricing e, Pricing f) {
+        this.mail = mail;
+        this.s3 = s3;
+    }
+
+    @Transactional
+    public void confirm() {
+        mail.send(new SimpleMailMessage());
+    }
+
+    @Async
+    @EventListener
+    public void onPlaced(OrderPlaced event) {}
+
+    @Async
+    @EventListener(classes = OrderPlaced.class)
+    public void onAnyPlaced() {}
+
+    public void describe(Optional<String> label) {
+        note = label;
+    }
+
+    public void price(int a, int b, int c, int d, int e, int f, int g, int h) {
+        Executors.newFixedThreadPool(2).shutdown();
+    }
+
+}
+JAVA
+printf 'package com.acme.shop.orders;\n\npublic record OrderPlaced(String id) {}\n' > "$d/OrderPlaced.java"
+cat > "$d/QuoteRefused.java" <<'JAVA'
+package com.acme.shop.orders;
+
+public class QuoteRefused extends Exception {}
+JAVA
+cat > "$d/model/Order.java" <<'JAVA'
+package com.acme.shop.orders.model;
+
+import com.acme.shop.orders.service.Totals;
+
+public record Order(String id, Totals totals) {}
+JAVA
+cat > "$d/service/Totals.java" <<'JAVA'
+package com.acme.shop.orders.service;
+
+public record Totals(int lines) {}
+JAVA
+cat > "$d/repository/OrderRows.java" <<'JAVA'
+package com.acme.shop.orders.repository;
+
+import com.acme.shop.orders.controller.OrderController;
+
+public class OrderRows {
+    @org.jspecify.annotations.Nullable OrderController controller;
+}
+JAVA
+cat > "$d/controller/OrderController.java" <<'JAVA'
+package com.acme.shop.orders.controller;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class OrderController {
+    private final JdbcClient db;
+
+    OrderController(JdbcClient db) {
+        this.db = db;
+    }
+
+    @GetMapping("/orders/count")
+    int count() {
+        return db.sql("select count(*) from orders").query(Integer.class).single();
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/catalog/Images.java <<'JAVA'
+package com.acme.shop.catalog;
+
+import software.amazon.awssdk.services.s3.S3Client;
+
+class Images {
+    @org.jspecify.annotations.Nullable S3Client s3;
+}
+JAVA
+# Healthy code the design rules must not touch: two entities in a persistence package that refer to each other, an
+# @Async listener on a Spring lifecycle event, and a virtual-thread executor for one fan-out.
+mkdir -p "$d/persistence"
+cat > "$d/persistence/OrderRow.java" <<'JAVA'
+package com.acme.shop.orders.persistence;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.ManyToOne;
+import org.jspecify.annotations.Nullable;
+
+@Entity
+public class OrderRow {
+    @Id
+    @Nullable Long id;
+
+    @ManyToOne(fetch = jakarta.persistence.FetchType.LAZY)
+    @Nullable LineRow firstLine;
+}
+JAVA
+cat > "$d/persistence/LineRow.java" <<'JAVA'
+package com.acme.shop.orders.persistence;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import org.jspecify.annotations.Nullable;
+
+@Entity
+public class LineRow {
+    @Id
+    @Nullable Long id;
+}
+JAVA
+cat > "$d/Warmup.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.util.concurrent.Executors;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Component;
+
+@Component
+class Warmup {
+    @Async
+    @EventListener
+    void onReady(ApplicationReadyEvent event) {
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            executor.submit(() -> {});
+        }
+    }
+}
+JAVA
+# Modulith: an OPEN module with a controller that depends on a closed module; layer-named and wildcard interfaces; a shallow module.
+cat > src/main/java/com/acme/shop/billing/package-info.java <<'JAVA'
+@org.springframework.modulith.ApplicationModule(
+        type = org.springframework.modulith.ApplicationModule.Type.OPEN,
+        allowedDependencies = {"orders", "orders :: service", "orders :: model", "shipping :: *"})
+package com.acme.shop.billing;
+JAVA
+cat > src/main/java/com/acme/shop/billing/InvoiceController.java <<'JAVA'
+package com.acme.shop.billing;
+
+import com.acme.shop.orders.Orders;
+import com.acme.shop.orders.model.Order;
+import com.acme.shop.orders.service.Totals;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class InvoiceController {
+    @org.jspecify.annotations.Nullable Orders orders;
+    @org.jspecify.annotations.Nullable Order order;
+    @org.jspecify.annotations.Nullable Totals totals;
+}
+JAVA
+cat > "$d/service/package-info.java" <<'JAVA'
+@org.springframework.modulith.NamedInterface("service")
+package com.acme.shop.orders.service;
+JAVA
+cat > "$d/model/package-info.java" <<'JAVA'
+@org.springframework.modulith.NamedInterface("model")
+package com.acme.shop.orders.model;
+JAVA
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  printf 'package com.acme.shop.shipping;\n\npublic record Leg%s(String id) {}\n' "$i" > "src/main/java/com/acme/shop/shipping/Leg$i.java"
+done
+
+mkdir -p src/main/java/com/acme/shop/shared src/main/java/com/acme/shop/invoicing src/main/java/com/acme/shop/orders/events
+cat > src/main/java/com/acme/shop/shared/package-info.java <<'JAVA'
+@org.springframework.modulith.ApplicationModule(type = org.springframework.modulith.ApplicationModule.Type.OPEN)
+package com.acme.shop.shared;
+JAVA
+printf 'package com.acme.shop.shared;\n\npublic record Money(long cents) {}\n' > src/main/java/com/acme/shop/shared/Money.java
+cat > src/main/java/com/acme/shop/orders/events/package-info.java <<'JAVA'
+@org.springframework.modulith.NamedInterface("events")
+package com.acme.shop.orders.events;
+JAVA
+printf 'package com.acme.shop.orders.events;\n\npublic record OrderPlaced(String id) {}\n' > src/main/java/com/acme/shop/orders/events/OrderPlaced.java
+cat > src/main/java/com/acme/shop/invoicing/package-info.java <<'JAVA'
+@org.springframework.modulith.ApplicationModule(allowedDependencies = {"orders", "orders :: events", "shared"})
+package com.acme.shop.invoicing;
+JAVA
+cat > src/main/java/com/acme/shop/invoicing/Invoices.java <<'JAVA'
+package com.acme.shop.invoicing;
+
+import com.acme.shop.orders.Orders;
+import com.acme.shop.orders.events.OrderPlaced;
+import com.acme.shop.shared.Money;
+
+public class Invoices {
+    @org.jspecify.annotations.Nullable Orders orders;
+    @org.jspecify.annotations.Nullable OrderPlaced placed;
+    @org.jspecify.annotations.Nullable Money money;
+}
+JAVA
+"$MVN" -B test -Dtest=DesignRulesTests,ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+for rule in beansAreInjectedNotConstructed transactionsDontSendMessages asyncListenersWaitForTheCommit exceptionsAreUnchecked \
+    optionalIsAReturnType threadsComeFromTheExecutor parameterListsStayShort domainDependsOnNothingOuter \
+    innerLayersDontDependOnTheWebLayer webLayerDoesntTouchTheDatabase vendorSdksLiveInOneModule; do
+  if grep -q "DesignRulesTests.$rule" out.log; then pass "DesignRulesTests: $rule"; else fail "DesignRulesTests: $rule did not fail"; fi
+done
+for case in "Quote.<init>(" "builds the bean Pricing by hand" "Quote.confirm()> calls method <org.springframework.mail.MailSender.send" \
+    "Quote.onPlaced(com.acme.shop.orders.OrderPlaced)> is not annotated with @TransactionalEventListener" \
+    "Quote.onAnyPlaced()> is not annotated with @TransactionalEventListener" \
+    "Class <com.acme.shop.orders.QuoteRefused> is not assignable to java.lang.RuntimeException" \
+    "Field <com.acme.shop.orders.Quote.note> has raw type java.util.Optional" "Quote.describe(java.util.Optional)> takes an Optional parameter" \
+    "Executors.newFixedThreadPool" "Quote.price(int, int, int, int, int, int, int, int)> takes 8 parameters" "takes 8 collaborators" \
+    "Field <com.acme.shop.orders.model.Order.totals> has type <com.acme.shop.orders.service.Totals>" \
+    "Field <com.acme.shop.orders.repository.OrderRows.controller> has type <com.acme.shop.orders.controller.OrderController>" \
+    "Field <com.acme.shop.orders.controller.OrderController.db> has type <org.springframework.jdbc.core.simple.JdbcClient>" \
+    "Class <com.acme.shop.catalog.Images> uses software.amazon.awssdk.services.s3" "Class <com.acme.shop.orders.Quote> uses software.amazon.awssdk.services.s3"; do
+  if grep -qF "$case" out.log; then pass "DesignRulesTests: $case"; else fail "DesignRulesTests: no violation for $case"; fi
+done
+for healthy in "persistence.OrderRow" "persistence.LineRow" "orders.Warmup"; do
+  if grep -E '^(Method|Field|Class|Constructor) <' out.log | grep -qF "$healthy"; then fail "DesignRulesTests: $healthy was reported"; else pass "DesignRulesTests: $healthy passes"; fi
+done
+for case in "Module 'billing' is OPEN but depends on module 'orders'" "Module 'billing' is OPEN but holds a controller (InvoiceController)" \
+    "Module 'orders' publishes a named interface 'service'" "Module 'orders' publishes a named interface 'model'" \
+    "Module 'shipping' publishes 12 of its 12 types" "Module 'billing' depends on 3 named interfaces of module 'orders'" \
+    "Module 'billing' allows 'shipping :: *'"; do
+  if grep -qF "$case" out.log; then pass "ModuleBoundariesTests: $case"; else fail "ModuleBoundariesTests: no violation for $case"; fi
+done
+for healthy in "Module 'shared'" "Module 'invoicing'" "Module 'orders' publishes 7"; do
+  if grep -qF "$healthy" out.log; then fail "ModuleBoundariesTests: $healthy was reported"; else pass "ModuleBoundariesTests: $healthy passes"; fi
+done
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
@@ -303,9 +929,10 @@ if "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false
 else fail "UnusedCodeTests: a setter only a test calls was rejected"; tail -40 out.log; fi
 reset
 
-jobs() {  # the annotation line of the second job
+jobs() {  # the annotation line of the second job; the shutdown settings keep backgroundWorkFinishesOnShutdown out of these cases
   printf 'package com.acme.shop.orders;\n\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass Jobs {\n    @Scheduled(fixedRate = 60000)\n    void prices() {}\n\n    %s\n    void stock() {}\n}\n' "$1" \
     > src/main/java/com/acme/shop/orders/Jobs.java
+  printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\n' >> src/main/resources/application.properties
 }
 build_setup() {
   "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1

@@ -8,8 +8,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -26,7 +29,8 @@ import org.springframework.modulith.core.NamedInterface;
 /**
  * Each direct subpackage of the application package is a module. Other modules may use only its top-level package
  * and its named interfaces; anything else is internal. Cycles between modules fail too, and so do modules that depend
- * on one their {@code allowedDependencies} leave out.
+ * on one their {@code allowedDependencies} leave out, OPEN modules that are more than a shared kernel, and named
+ * interfaces that publish a module's layers instead of a capability.
  *
  * <p>Violations recorded in {@code src/test/resources/modulith_store} are older than the harness and tolerated. Only
  * the harness's baseline.py adds to that record; a fixed violation drops out of it on the next run of this test.
@@ -70,6 +74,123 @@ class ModuleBoundariesTests {
         modules.detectViolations().getMessages().forEach(message -> found.putIfAbsent(Key.of(message), message));
         internalTypesInPublicConstructors(modules).forEach(leak -> found.putIfAbsent("leak|" + leak, leak));
         unusedAllowedDependencies(modules).forEach((key, message) -> found.putIfAbsent(key, message));
+        openModulesThatAreNotAKernel(modules).forEach((key, message) -> found.putIfAbsent(key, message));
+        namedInterfacesThatExposeLayers(modules).forEach((key, message) -> found.putIfAbsent(key, message));
+        return found;
+    }
+
+    private static final Set<String> LAYER_NAMES = Set.of("service", "services", "dto", "dtos", "model", "models",
+            "domain", "repository", "repositories", "controller", "controllers", "web", "impl", "internal", "util",
+            "utils", "common", "config");
+
+    private static final int MAX_INTERFACES_OF_ONE_MODULE = 2;
+
+    private static final int SMALLEST_MODULE_WITH_INTERNALS = 12;
+
+    // Spring Modulith's reference says OPEN is for code moving to the recommended layout and "hints at sub-optimal
+    // modularization" otherwise: it switches the internal-type check off for the whole module. The one steady use is a
+    // shared kernel (Domain-Driven Design, ch. 14): value types and interfaces that depend on no other module and run
+    // nothing. An OPEN module with controllers, repositories, entities, jobs, or a dependency on a closed module is a
+    // feature module that has stepped out of the boundary check.
+    private static Map<String, String> openModulesThatAreNotAKernel(ApplicationModules modules) {
+        var found = new TreeMap<String, String>();
+        for (var module : modules) {
+            if (!module.isOpen()) {
+                continue;
+            }
+            var name = module.getIdentifier().toString();
+            module.getDirectDependencies(modules).stream()
+                    .map(dependency -> dependency.getTargetModule())
+                    .filter(target -> !target.isOpen())
+                    .map(target -> target.getIdentifier().toString())
+                    .distinct()
+                    .forEach(target -> found.put("open|" + name + "|depends|" + target,
+                            "Module '%s' is OPEN but depends on module '%s'. An open module is a shared kernel: close it and publish what others need in its top-level package or a named interface, or move the code that depends on '%s' out."
+                                    .formatted(name, target, target)));
+            module.getBasePackage().stream()
+                    .map(ModuleBoundariesTests::kernelBreach)
+                    .flatMap(Optional::stream)
+                    .forEach(breach -> found.put("open|" + name + "|holds|" + breach.kind(),
+                            "Module '%s' is OPEN but holds %s (%s). An open module is a shared kernel of value types and interfaces; close the module, or move %s to a feature module."
+                                    .formatted(name, breach.kind(), breach.example(), breach.kind())));
+        }
+        return found;
+    }
+
+    private record Breach(String kind, String example) {}
+
+    private static boolean topLevelType(JavaClass type) {
+        return type.getEnclosingClass().isEmpty() && !type.getSimpleName().equals("package-info");
+    }
+
+    private static Optional<Breach> kernelBreach(JavaClass type) {
+        if (type.isMetaAnnotatedWith("org.springframework.stereotype.Controller")) {
+            return Optional.of(new Breach("a controller", type.getSimpleName()));
+        }
+        if (type.isAssignableTo("org.springframework.data.repository.Repository")
+                || type.isMetaAnnotatedWith("org.springframework.stereotype.Repository")) {
+            return Optional.of(new Breach("a repository", type.getSimpleName()));
+        }
+        if (type.isAnnotatedWith("jakarta.persistence.Entity")) {
+            return Optional.of(new Breach("an entity", type.getSimpleName()));
+        }
+        if (type.getMethods().stream().anyMatch(method ->
+                method.isMetaAnnotatedWith("org.springframework.scheduling.annotation.Scheduled"))) {
+            return Optional.of(new Breach("a scheduled job", type.getSimpleName()));
+        }
+        return Optional.empty();
+    }
+
+    // A named interface is for selective exposure: an spi, the events, one capability. Named after a layer, it
+    // publishes the module's structure, and a dependent that lists several of them has the module open in all but
+    // name. A module that publishes over two thirds of its types has no internals to protect (A Philosophy of Software
+    // Design, ch. 4: a deep module hides more than it shows); small modules are left alone, since a module of a few
+    // records is all API by nature.
+    private static Map<String, String> namedInterfacesThatExposeLayers(ApplicationModules modules) {
+        var found = new TreeMap<String, String>();
+        for (var module : modules) {
+            var name = module.getIdentifier().toString();
+            for (var namedInterface : module.getNamedInterfaces()) {
+                if (!namedInterface.isUnnamed() && LAYER_NAMES.contains(namedInterface.getName().toLowerCase(Locale.ROOT))) {
+                    found.put("layer-interface|" + name + "|" + namedInterface.getName(),
+                            "Module '%s' publishes a named interface '%s', which names a layer, not a capability. Expose the types other modules need in the top-level package, or in one interface named for what it offers (events, spi, pricing)."
+                                    .formatted(name, namedInterface.getName()));
+                }
+            }
+            module.getBasePackage().getAnnotation(org.springframework.modulith.ApplicationModule.class)
+                    .map(annotation -> annotation.allowedDependencies())
+                    .stream()
+                    .flatMap(Arrays::stream)
+                    .filter(entry -> entry.endsWith("::*") || entry.endsWith(":: *") || entry.endsWith("**"))
+                    .forEach(entry -> found.put("wildcard-allowance|" + name + "|" + entry.replaceAll("\\s", ""),
+                            "Module '%s' allows '%s', every named interface of that module. List the one or two it uses, so a new interface there needs a decision here."
+                                    .formatted(name, entry)));
+            var perTarget = new TreeMap<String, Integer>();
+            for (var allowed : module.getAllowedDependencies(modules)) {
+                perTarget.merge(allowed.getTargetModule().getIdentifier().toString(), 1, Integer::sum);
+            }
+            perTarget.forEach((target, count) -> {
+                if (count > MAX_INTERFACES_OF_ONE_MODULE) {
+                    found.put("wide-allowance|" + name + "|" + target,
+                            "Module '%s' depends on %d named interfaces of module '%s', which is the module's structure, not its API. Give '%s' one interface for what '%s' needs, or move the shared types to a module both may use."
+                                    .formatted(name, count, target, target, name));
+                }
+            });
+            if (module.isOpen()) {
+                continue;
+            }
+            var all = module.getBasePackage().stream().filter(ModuleBoundariesTests::topLevelType).count();
+            var published = module.getNamedInterfaces().stream()
+                    .flatMap(NamedInterface::asJavaClasses)
+                    .filter(ModuleBoundariesTests::topLevelType)
+                    .distinct()
+                    .count();
+            if (all >= SMALLEST_MODULE_WITH_INTERNALS && published * 3 > all * 2) {
+                found.put("shallow|" + name,
+                        "Module '%s' publishes %d of its %d types, so it hides almost nothing. Keep the API in the top-level package and one or two named interfaces, and move the rest to internal packages."
+                                .formatted(name, published, all));
+            }
+        }
         return found;
     }
 

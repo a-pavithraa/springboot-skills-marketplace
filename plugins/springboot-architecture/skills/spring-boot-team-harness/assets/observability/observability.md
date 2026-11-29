@@ -90,11 +90,30 @@ python3 observability/check_dashboards.py --service <spring.application.name>
 `HandledFailureFilter` logs every 5xx that an `@ExceptionHandler` answered, including `Callable` and `DeferredResult` failures, with its stack trace, and records the error on the observation. Without it Spring treats those requests as dealt with. Find them in Tempo with `{ span.outcome = "SERVER_ERROR" }`, not `{ status = error }`: in testing, a 500 answered by a handler left the span status unset. New traces can take up to a minute to appear in search. Handlers return a generic `ProblemDetail` and leave the exception out of the response. The filter only sees handlers that write the response body: one that returns an error view isn't covered, so it must log the exception itself.
 
 <!-- failure-filter:end -->
+## Custom metrics
+
+Only the meters the shipped dashboards read leave the process: `application-observability-defaults.yml` sets `management.metrics.enable.all: false` and lists them. A `Counter`, `@Timed` or `Gauge` added anywhere else registers, exports nothing and costs nothing. Don't add meters. If a number would have helped you, write the question in the pull request description, and a person decides.
+
+That person checks these in order and stops at the first that applies:
+
+1. **The platform already has it.** Request rate, 5xx and latency come from the load balancer; queue depth from the queue. Don't time the controller that sits behind them.
+2. **The row is in the database.** Tickets created, orders placed, records swept: a `SELECT` is exact and covers any past period. A counter resets on restart, loses the last interval before a crash, and knows nothing from before it was added. Report from the table.
+3. **It's a failure.** Then it's an `ERROR` line, and the alarm on `ERROR` lines already sees it. Add a counter only when two failures need different thresholds.
+4. **Its absence is the only sign.** A job that quietly stops, or an integration that returns 200 and writes nothing. That earns a counter, with an alarm on zero over the expected interval. Tags come from a closed set you control (`job`, `result`), never from input.
+5. **It's a resource that fills up.** Pool pending, executor queue, heap: a gauge is right, and it earns a panel once someone has acted on it.
+
+To publish one, set `management.metrics.enable.<name>: true` in a profile file (or `MANAGEMENT_METRICS_ENABLE_<NAME>=true`), and add the alarm or panel that reads it in the same change. A metric no alarm and no panel reads costs money and attention for nothing; remove its entry. Keep each metric under 10 tag values. A `@Timed` publishes count, sum, max and, with percentiles on, one series per bucket, so one route with `outcome` and `status` is about 20 series.
+
+The defaults keep `percentiles-histogram` on for `http.server.requests` and `jdbc.query`, because the local p95 panels need the buckets and OTLP-per-GB export doesn't count series. When the collector writes classic CloudWatch metrics (`awsemf`, or `PutMetricData`), each bucket is a billed series and the load balancer already publishes request latency, so set both `percentiles-histogram` keys to `false` in the deployed profile.
+
+What that costs when deployed depends on the exporter the collector uses. A collector that writes classic CloudWatch metrics (`awsemf`, or Micrometer's CloudWatch registry in the app) pays $0.30 per series per month: one Spring Boot service measured 200–250 series for a full export ($60–75) and about 50 with an allow-list ($15), and parked the export in favour of load-balancer metrics plus the `ERROR` filter. The CloudWatch OTLP metrics endpoint pays $0.50 per GB with no per-series charge, about $3 a month for 50 series every 10 seconds; there, interval and histogram buckets are what to watch. Prometheus and Mimir bill nothing per series but slow down with cardinality, so the same rules hold.
+
 ## Move to ECS
 
 1. Add a collector container to the task. It shares the task's network, so the default endpoint already fits.
 2. Set `OTLP_EXPORT_ENABLED=true` and `DEPLOYMENT_ENVIRONMENT=<env>`.
 3. Give the task role what the collector's exporters need. The app needs nothing.
+4. If the collector writes classic CloudWatch metrics, set `management.metrics.distribution.percentiles-histogram.*` to `false` in the deployed profile (see Custom metrics), and drop `service.instance.id` in the collector so each task restart doesn't start a new series.
 
 ## Move to EKS
 
