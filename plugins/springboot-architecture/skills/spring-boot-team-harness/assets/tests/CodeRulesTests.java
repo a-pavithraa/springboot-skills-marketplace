@@ -20,12 +20,14 @@ import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaEnumConstant;
 import com.tngtech.archunit.core.domain.JavaField;
+import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMember;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.domain.JavaParameter;
 import com.tngtech.archunit.core.domain.JavaType;
+import com.tngtech.archunit.core.domain.properties.HasAnnotations;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchCondition;
@@ -37,6 +39,7 @@ import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -164,6 +167,81 @@ class CodeRulesTests {
     private static final List<String> LOOKED_UP_BY_ID = List.of(
             "org.springframework.web.bind.annotation.PathVariable",
             "org.springframework.web.bind.annotation.RequestParam");
+
+    private static final String COMPONENT = "org.springframework.stereotype.Component";
+
+    private static final String CONFIGURATION_PROPERTIES =
+            "org.springframework.boot.context.properties.ConfigurationProperties";
+
+    private static final String VALIDATED = "org.springframework.validation.annotation.Validated";
+
+    private static final String VALID = "jakarta.validation.Valid";
+
+    /** Request parameters Spring binds from the body, and validates only when the parameter is @Valid. */
+    private static final List<String> BOUND_FROM_THE_BODY = List.of(
+            "org.springframework.web.bind.annotation.RequestBody", "org.springframework.web.bind.annotation.RequestPart");
+
+    private static final DescribedPredicate<JavaClass> DECLARES_CONSTRAINTS =
+            DescribedPredicate.describe("declare jakarta.validation constraints", CodeRulesTests::declaresConstraints);
+
+    /** Words in a component name that say its value is a credential; matched on whole camelCase words. */
+    private static final Set<String> SECRET_WORDS = Set.of("password", "passwd", "secret", "secrets", "apikey",
+            "credential", "credentials", "privatekey", "token", "jwt", "authorization", "bearer");
+
+    private static final Pattern CAMEL_CASE_BOUNDARY = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])|[_-]");
+
+    /** Beans Spring makes once per instance of the app, so a value in one of their fields is per instance. */
+    private static final DescribedPredicate<JavaClass> SINGLETON_BEANS = DescribedPredicate.describe(
+            "are singleton beans",
+            type -> type.isMetaAnnotatedWith(COMPONENT)
+                    && !type.isMetaAnnotatedWith("org.springframework.context.annotation.Configuration")
+                    && !type.isMetaAnnotatedWith("org.springframework.context.annotation.Scope")
+                    && !type.isMetaAnnotatedWith(CONFIGURATION_PROPERTIES)
+                    && !type.isAssignableTo("org.springframework.context.Lifecycle"));
+
+    /** Any annotation of this simple name marks a field as per-instance on purpose; the project declares it. */
+    private static final String PER_INSTANCE = "PerInstance";
+
+    private static final Set<String> COUNTERS = Set.of(
+            "java.util.concurrent.atomic.AtomicInteger",
+            "java.util.concurrent.atomic.AtomicLong",
+            "java.util.concurrent.atomic.AtomicBoolean",
+            "java.util.concurrent.atomic.LongAdder",
+            "java.util.concurrent.atomic.DoubleAdder",
+            "java.util.concurrent.atomic.LongAccumulator",
+            "java.util.concurrent.atomic.DoubleAccumulator");
+
+    private static final Set<String> BOXED = Set.of("java.lang.Boolean", "java.lang.Integer", "java.lang.Long",
+            "java.lang.Short", "java.lang.Byte", "java.lang.Double", "java.lang.Float", "java.lang.Character");
+
+    private static final List<String> TRANSACTIONAL = List.of(
+            "org.springframework.transaction.annotation.Transactional", "jakarta.transaction.Transactional");
+
+    private static final String PRIMARY = "org.springframework.context.annotation.Primary";
+
+    /** @Bean methods of this project that return a DataSource or a TransactionManager. */
+    private static final List<JavaMethod> DATA_SOURCE_BEANS = beanMethods("javax.sql.DataSource");
+
+    private static final List<JavaMethod> TRANSACTION_MANAGER_BEANS =
+            beanMethods("org.springframework.transaction.TransactionManager");
+
+    /**
+     * A bean of one of these types, or @EnableSchedulerLock, says the team runs each scheduled job on one instance at
+     * a time. The classes alone don't: Spring Integration ships LockRegistry to every project that uses it.
+     */
+    private static final List<String> LOCK_PROVIDERS = List.of(
+            "net.javacrumbs.shedlock.core.LockProvider", "org.springframework.integration.support.locks.LockRegistry");
+
+    private static final String ENABLE_SCHEDULER_LOCK = "net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock";
+
+    private static final List<String> LOCK_PACKAGES = List.of(
+            "net.javacrumbs.shedlock", "org.springframework.integration.support.locks");
+
+    private static final String SCHEDULER_LOCK = "net.javacrumbs.shedlock.spring.annotation.SchedulerLock";
+
+    private static final String SCHEDULED = "org.springframework.scheduling.annotation.Scheduled";
+
+    private static final String SCHEDULES = "org.springframework.scheduling.annotation.Schedules";
 
     /**
      * On a class, these apply to each public method, so a call from the same class skips them too. A self-call in a
@@ -358,7 +436,7 @@ class CodeRulesTests {
                 .should(notCallRemoteClientsInsideATransaction())
                 .because("the transaction holds a database connection for as long as the remote call takes, so a "
                         + "slow server drains the connection pool. Make the call before or after the transaction, "
-                        + "in a method without @Transactional")
+                        + "in a method without @Transactional, outside the TransactionTemplate callback")
                 .allowEmptyShould(true))
                 .check(MAIN);
     }
@@ -505,6 +583,300 @@ class CodeRulesTests {
                 .because("a disabled test keeps the build green while it checks nothing. Fix the test or delete it")
                 .allowEmptyShould(true))
                 .check(TESTS);
+    }
+
+    @Test
+    void requestBodiesAreValidated() {
+        frozenIfRecorded(methods()
+                .that()
+                .areDeclaredInClassesThat(metaAnnotatedWith("org.springframework.stereotype.Controller"))
+                .should(validateBodiesThatDeclareConstraints())
+                .because("Spring runs the body's constraints only when the parameter is @Valid. Without it the request "
+                        + "is bound and the constraints are ignored, so the service gets the value they forbid. Add "
+                        + "@Valid to the parameter")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
+    void configurationPropertiesAreValidated() {
+        frozenIfRecorded(classes()
+                .that()
+                .areAnnotatedWith(CONFIGURATION_PROPERTIES)
+                .and(DECLARES_CONSTRAINTS)
+                .should()
+                .beAnnotatedWith(VALIDATED)
+                .because("Boot checks a @ConfigurationProperties class's constraints only when the class is also "
+                        + "@Validated. Without it the app starts with the value they forbid. Add @Validated to the class")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
+    void recordsKeepSecretsOutOfToString() {
+        frozenIfRecorded(classes()
+                .that()
+                .areRecords()
+                .should(notPrintSecretsInToString())
+                .because("a log line or an error message that includes the record prints the credential. Write a "
+                        + "toString that leaves it out")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
+    void beansKeepNoCountersOrFlags() {
+        frozenIfRecorded(fields()
+                .that()
+                .areDeclaredInClassesThat(SINGLETON_BEANS)
+                .and()
+                .areNotStatic()
+                .should(notBeACounterOrFlag())
+                .because("a value kept in a bean lives in one instance of the app. With two replicas each has its "
+                        + "own: a limit lets through twice as much, a flag changed on one instance stays stale on the "
+                        + "other, and a count resets on every deploy. Keep it in the database, in a row the instances "
+                        + "share; a metric belongs in a Micrometer MeterRegistry. If it is per-instance by design, "
+                        + "such as a warm-up flag, annotate the field with the project's own @PerInstance (any "
+                        + "annotation of that name with CLASS or RUNTIME retention) and say why in the pull request")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
+    void staticFieldsAreFinal() {
+        frozenIfRecorded(fields()
+                .that()
+                .areStatic()
+                .should()
+                .beFinal()
+                .because("a static that can be reassigned is shared by every thread and every test in the JVM, and by "
+                        + "nothing beyond this instance of the app. Make it a final constant, or keep the state in the "
+                        + "database")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
+    void transactionsNameTheirManagerWithSeveralDataSources() {
+        frozenIfRecorded(classes()
+                .should(nameTheTransactionManagerIfSeveralDataSources())
+                .because("with more than one DataSource bean, @Transactional can't tell which database it guards. "
+                        + "Boot creates no TransactionManager when no DataSource is @Primary, so the first "
+                        + "transactional call fails; with a @Primary one it creates that database's manager, so a "
+                        + "transaction around writes to the other database commits nothing atomically. Set "
+                        + "transactionManager = \"...\" on each @Transactional, or declare one TransactionManager "
+                        + "bean (or mark one @Primary) and keep the other database free of @Transactional")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
+    void scheduledJobsRunOnOneInstanceAtATime() {
+        frozenIfRecorded(methods()
+                .should(beLockedIfTheProjectLocksScheduledJobs())
+                .because("the project runs its scheduled jobs under a distributed lock, so a job without one runs on "
+                        + "every instance at once: double sends, double reads, and rows two instances both claim. Add "
+                        + "@SchedulerLock(name = ..., lockAtMostFor = ...), or take the lock in the method through the "
+                        + "LockingTaskExecutor or LockRegistry. If the job's writes claim rows so a second run does "
+                        + "nothing, say so to the user")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    private static ArchCondition<JavaMethod> validateBodiesThatDeclareConstraints() {
+        return new ArchCondition<>("validate request bodies that declare constraints") {
+            @Override
+            public void check(JavaMethod method, ConditionEvents events) {
+                for (JavaParameter parameter : method.getParameters()) {
+                    if (BOUND_FROM_THE_BODY.stream().noneMatch(parameter::isAnnotatedWith)
+                            || parameter.isAnnotatedWith(VALID)
+                            || parameter.isMetaAnnotatedWith(VALIDATED)) {
+                        continue;
+                    }
+                    parameter.getType().getAllInvolvedRawTypes().stream()
+                            .filter(type -> type.getPackageName().startsWith(BASE_PACKAGE))
+                            .filter(CodeRulesTests::declaresConstraints)
+                            .findFirst()
+                            .ifPresent(constrained -> events.add(SimpleConditionEvent.violated(method,
+                                    method.getDescription() + " takes " + constrained.getSimpleName()
+                                            + ", which declares constraints, without @Valid")));
+                }
+            }
+        };
+    }
+
+    /** A jakarta.validation constraint, or @Valid, on the class, a field, a method or a parameter. A copy of this
+     * method is in BuildSetupTests; change both. */
+    private static boolean declaresConstraints(JavaClass type) {
+        List<HasAnnotations<?>> elements = new ArrayList<>();
+        elements.add(type);
+        elements.addAll(type.getFields());
+        elements.addAll(type.getMethods());
+        type.getCodeUnits().forEach(codeUnit -> elements.addAll(codeUnit.getParameters()));
+        return elements.stream().flatMap(element -> element.getAnnotations().stream()).anyMatch(annotation -> {
+            JavaClass annotationType = annotation.getRawType();
+            return annotationType.getName().equals(VALID)
+                    || annotationType.getPackageName().equals("jakarta.validation.constraints")
+                    || annotationType.isAnnotatedWith("jakarta.validation.Constraint");
+        });
+    }
+
+    /**
+     * javac writes a record's toString as one invokedynamic that prints every component, which ArchUnit doesn't see:
+     * a final toString that reads nothing is that one. A hand-written toString is the developer's choice of what to
+     * print, so it passes.
+     */
+    private static ArchCondition<JavaClass> notPrintSecretsInToString() {
+        return new ArchCondition<>("not print a secret component in the generated toString") {
+            @Override
+            public void check(JavaClass record, ConditionEvents events) {
+                Optional<JavaMethod> toString = record.tryGetMethod("toString");
+                if (toString.isEmpty()
+                        || !toString.get().getModifiers().contains(JavaModifier.FINAL)
+                        || !toString.get().getAccessesFromSelf().isEmpty()) {
+                    return;
+                }
+                List<String> secrets = record.getFields().stream()
+                        .filter(field -> !field.getModifiers().contains(JavaModifier.STATIC))
+                        .filter(field -> !field.getRawType().isPrimitive()
+                                && !BOXED.contains(field.getRawType().getName()))
+                        .map(JavaField::getName)
+                        .filter(CodeRulesTests::namesASecret)
+                        .toList();
+                if (!secrets.isEmpty()) {
+                    events.add(SimpleConditionEvent.violated(record, record.getDescription()
+                            + " has a generated toString that prints " + String.join(", ", secrets)));
+                }
+            }
+        };
+    }
+
+    /**
+     * A field set only in constructors holds configuration, not state, and so does a @Value field. A field the
+     * project marked @PerInstance is per-instance on purpose.
+     */
+    /** passwordExpired is a flag, apiKey and accessToken are secrets: the words, joined two at a time, decide. */
+    private static boolean namesASecret(String name) {
+        List<String> words = Stream.of(CAMEL_CASE_BOUNDARY.split(name))
+                .map(word -> word.toLowerCase(Locale.ROOT))
+                .filter(word -> !word.isEmpty())
+                .toList();
+        for (int i = 0; i < words.size(); i++) {
+            if (SECRET_WORDS.contains(words.get(i))
+                    || (i + 1 < words.size() && SECRET_WORDS.contains(words.get(i) + words.get(i + 1)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ArchCondition<JavaField> notBeACounterOrFlag() {
+        return new ArchCondition<>("not be a counter or a flag") {
+            @Override
+            public void check(JavaField field, ConditionEvents events) {
+                String type = field.getRawType().getName();
+                boolean marked = field.getAnnotations().stream()
+                        .anyMatch(annotation -> annotation.getRawType().getSimpleName().equals(PER_INSTANCE));
+                boolean configuration = field.isAnnotatedWith("org.springframework.beans.factory.annotation.Value")
+                        || field.getAccessesToSelf().stream()
+                                .filter(access -> access.getAccessType() == JavaFieldAccess.AccessType.SET)
+                                .allMatch(access -> access.getOrigin().isConstructor());
+                if (marked || (configuration && !COUNTERS.contains(type))) {
+                    return;
+                }
+                if (COUNTERS.contains(type)) {
+                    events.add(SimpleConditionEvent.violated(field,
+                            field.getDescription() + " counts in this instance of the app only"));
+                } else if (!field.getModifiers().contains(JavaModifier.FINAL)
+                        && (field.getRawType().isPrimitive() || BOXED.contains(type))) {
+                    events.add(SimpleConditionEvent.violated(field,
+                            field.getDescription() + " keeps a value in this instance of the app only"));
+                }
+            }
+        };
+    }
+
+    private static ArchCondition<JavaClass> nameTheTransactionManagerIfSeveralDataSources() {
+        boolean oneDefault = TRANSACTION_MANAGER_BEANS.size() == 1
+                || TRANSACTION_MANAGER_BEANS.stream().anyMatch(bean -> bean.isAnnotatedWith(PRIMARY));
+        boolean applies = DATA_SOURCE_BEANS.size() > 1 && !oneDefault;
+        String dataSources = DATA_SOURCE_BEANS.stream()
+                .map(bean -> bean.getOwner().getSimpleName() + "." + bean.getName() + "()")
+                .sorted()
+                .collect(Collectors.joining(", "));
+        return new ArchCondition<>("name their transaction manager when the project has several DataSource beans") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                if (!applies) {
+                    return;
+                }
+                unnamedTransactions(javaClass).forEach(reason -> events.add(SimpleConditionEvent.violated(
+                        javaClass, javaClass.getDescription() + reason + dataSources)));
+                for (JavaMethod method : javaClass.getMethods()) {
+                    unnamedTransactions(method).forEach(reason -> events.add(SimpleConditionEvent.violated(
+                            method, method.getDescription() + reason + dataSources)));
+                }
+            }
+        };
+    }
+
+    /** Why each @Transactional on the element can't tell which database it guards; empty when it can. */
+    private static Stream<String> unnamedTransactions(HasAnnotations<?> annotated) {
+        Stream<String> spring = annotated.tryGetAnnotationOfType(TRANSACTIONAL.get(0)).stream()
+                .filter(annotation -> !namesAManager(annotation))
+                .map(annotation -> " is @Transactional without a transactionManager, and the project has DataSource beans ");
+        Stream<String> jakarta = annotated.tryGetAnnotationOfType(TRANSACTIONAL.get(1)).stream()
+                .map(annotation -> " uses jakarta.transaction.Transactional, which can't name a manager; use Spring's "
+                        + "@Transactional(transactionManager = ...), since the project has DataSource beans ");
+        return Stream.concat(spring, jakarta);
+    }
+
+    /** Spring's value and transactionManager are aliases for the manager's bean name. */
+    private static boolean namesAManager(JavaAnnotation<?> annotation) {
+        return Stream.of("transactionManager", "value")
+                .flatMap(attribute -> annotation.tryGetExplicitlyDeclaredProperty(attribute).stream())
+                .anyMatch(name -> !String.valueOf(name).isBlank());
+    }
+
+    private static List<JavaMethod> beanMethods(String returnType) {
+        return MAIN.stream()
+                .flatMap(type -> type.getMethods().stream())
+                .filter(method -> method.isAnnotatedWith("org.springframework.context.annotation.Bean"))
+                .filter(method -> method.getRawReturnType().isAssignableTo(returnType))
+                .toList();
+    }
+
+    private static ArchCondition<JavaMethod> beLockedIfTheProjectLocksScheduledJobs() {
+        // DefaultLockRegistry locks within one JVM, so a bean of that type is no decision to lock across instances.
+        boolean applies = MAIN.stream().anyMatch(type -> type.isMetaAnnotatedWith(ENABLE_SCHEDULER_LOCK))
+                || LOCK_PROVIDERS.stream()
+                        .flatMap(provider -> beanMethods(provider).stream())
+                        .anyMatch(bean -> !bean.getRawReturnType().getName()
+                                .equals("org.springframework.integration.support.locks.DefaultLockRegistry"));
+        return new ArchCondition<>("hold a distributed lock if scheduled, when the project locks its jobs") {
+            @Override
+            public void check(JavaMethod method, ConditionEvents events) {
+                if (!applies || !scheduled(method) || method.isAnnotatedWith(SCHEDULER_LOCK)) {
+                    return;
+                }
+                boolean locksByHand = method.getMethodCallsFromSelf().stream()
+                        .map(call -> call.getTargetOwner().getPackageName())
+                        .anyMatch(name -> LOCK_PACKAGES.stream().anyMatch(name::startsWith));
+                if (!locksByHand) {
+                    events.add(SimpleConditionEvent.violated(method,
+                            method.getDescription() + " is @Scheduled without a distributed lock"));
+                }
+            }
+        };
+    }
+
+    /** @Scheduled, @Schedules, or an annotation that carries @Scheduled. */
+    private static boolean scheduled(JavaMethod method) {
+        return method.getAnnotations().stream().anyMatch(annotation -> {
+            String type = annotation.getRawType().getName();
+            return type.equals(SCHEDULED) || type.equals(SCHEDULES)
+                    || annotation.getRawType().isAnnotatedWith(SCHEDULED);
+        });
     }
 
     private static ArchCondition<JavaMethod> notReadTheMessageOfACatchAll() {
@@ -710,10 +1082,14 @@ class CodeRulesTests {
         return new ArchCondition<>("not call a remote client inside a transaction") {
             @Override
             public void check(JavaMethod method, ConditionEvents events) {
-                if (!transactional(method)) {
+                boolean annotated = transactional(method);
+                if (!annotated && method.getMethodCallsFromSelf().stream().noneMatch(CodeRulesTests::opensATransaction)) {
                     return;
                 }
                 for (JavaMethodCall call : method.getMethodCallsFromSelf()) {
+                    if (!annotated && !call.isDeclaredInLambda()) {
+                        continue;
+                    }
                     if (remote(call)) {
                         events.add(SimpleConditionEvent.violated(call, call.getDescription()
                                 + " is a remote call inside a transaction"));
@@ -724,6 +1100,15 @@ class CodeRulesTests {
                 }
             }
         };
+    }
+
+    /**
+     * A TransactionTemplate.execute or executeWithoutResult call. ArchUnit puts a lambda's calls on the method
+     * that declares it, so the calls made in any lambda of that method count as inside the transaction.
+     */
+    private static boolean opensATransaction(JavaMethodCall call) {
+        return call.getTargetOwner().isAssignableTo("org.springframework.transaction.support.TransactionOperations")
+                && call.getName().startsWith("execute");
     }
 
     private static boolean transactional(JavaMethod method) {

@@ -20,6 +20,11 @@ Add a line each time a review misses a bug that one would have caught. -->
 - A contract change, to a request, response, event or configuration key, with no matching doc update.
 - A comment the change makes untrue.
 - Code moved only to satisfy a rule: a file split, a method moved to another class, or an exception added so a check passes while its aim is defeated.
+- An id that grants access (the current user, their team, their account) read from the request instead of the session or token. A client-sent id is looked up, never trusted.
+- One decision encoded in two places (a SQL predicate and a Java check, two queries) that can disagree. Ask for a test that enumerates the cases and asserts every encoding agrees.
+- An `UPDATE` that claims or hands over a row by its key alone, without the state and claim token it expects, so a late or repeated writer overwrites a newer state.
+- A late answer from a remote call or a background task applied to the current key, when the key may have changed while it ran.
+- A setting required at startup (`@NotBlank`, no default) while the feature that uses it can be switched off.
 
 ## Risk
 
@@ -27,10 +32,12 @@ Add a line each time a review misses a bug that one would have caught. -->
 git log -i -E --grep='fix|bug|revert|regression' --format= --name-only | grep 'src/main/' | xargs -n1 dirname | sort | uniq -c | sort -rn | head --> Read the callers and the tests of what changed, and check each rule above that the change touches.
 - High: `management.tracing.sampling.probability` raised in shipped config (it can overwhelm the trace store), `server.shutdown=immediate` (it drops requests during deploys), and `include-parameter-values` turned on (it puts personal data in spans).
 - High: a log line, exception message or `addKeyValue` that holds personal data or a credential.<!-- observability:begin --> `LogLeakCheck` catches emails and credentials on tested paths; names, phone numbers and untested paths need a reader.<!-- observability:end -->
+- High: state that a second instance of the app wouldn't see: an in-memory cache, counter or limiter in a bean, an HTTP session not stored in the database, a `@Scheduled` job that two instances would both run, a count-then-write with no lock, or one guarded by `synchronized` or a JVM lock, which holds on one instance only. `CodeRulesTests` flags the counters; caches, sessions and SQL need a reader. A new `@PerInstance` annotation exempts a field from that check, so each one needs a stated reason: check it. Ask for a test that runs two instances against one database when the change touches such state.
 - High: a `catch` that returns a default or a success response without logging, or a 5xx built by hand in a controller.<!-- failure-filter:begin --> `HandledFailureFilter` only sees exceptions that reach an `@ExceptionHandler`.<!-- failure-filter:end -->
 - Medium: a log line inside a loop or on every request at INFO or above, an expected client error logged as ERROR, or the same failure logged again on its way up.<!-- observability:begin --> The Log lines by level panel shows the effect.<!-- observability:end -->
 - Medium: a security failure with no log line: failed sign-ins and refused access should leave a WARN.
 - Medium: an ID or free text as a metric tag, which creates one series per value. Put it in a span instead. A `@KafkaListener` or `KafkaTemplate` without `observationEnabled`, which ends the trace at the topic.
+- Medium: a new meter, or a new `management.metrics.enable.*` entry.<!-- observability:begin --> Write the SQL that would answer the same question from the database; if you can, the meter isn't needed. If you can't, the change must add the alarm or panel that reads it.<!-- observability:end -->
 - Low: docs, changes to tests only, frontend copy and styling. A quick pass is enough.
 
 ## Don't report

@@ -7,6 +7,7 @@ import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaMethod;
+import com.tngtech.archunit.core.domain.properties.HasAnnotations;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import java.io.IOException;
@@ -74,6 +75,10 @@ class BuildSetupTests {
     private static final String SCHEDULED = "org.springframework.scheduling.annotation.Scheduled";
 
     private static final String SCHEDULES = "org.springframework.scheduling.annotation.Schedules";
+
+    private static final String ASYNC = "org.springframework.scheduling.annotation.Async";
+
+    private static final Set<String> VALIDATORS = Set.of("spring-boot-starter-validation", "hibernate-validator");
 
     /** A bean of one of these types, or a SchedulingConfigurer, replaces Boot's one-thread scheduler. */
     private static final List<String> OWN_SCHEDULERS = List.of(
@@ -209,6 +214,113 @@ class BuildSetupTests {
                                 : "; virtual threads don't help fixedDelay jobs (" + String.join(", ", fixedDelay)
                                         + ")"))
                 .isTrue();
+    }
+
+    /**
+     * On shutdown, Boot's scheduler and @Async executor interrupt the work that is running, so a deploy cuts a job off
+     * halfway through its writes. With await-termination the context waits for it, up to the period.
+     */
+    @Test
+    void backgroundWorkFinishesOnShutdown() throws IOException {
+        List<String> problems = new ArrayList<>();
+        boolean jobs = MAIN.stream()
+                .flatMap(type -> type.getMethods().stream())
+                .flatMap(BuildSetupTests::jobsOf)
+                .findAny()
+                .isPresent();
+        boolean async = MAIN.stream().anyMatch(type -> type.isMetaAnnotatedWith(ASYNC)
+                || type.getMethods().stream().anyMatch(method -> method.isMetaAnnotatedWith(ASYNC)));
+        if (jobs && !runsItsOwnScheduler()) {
+            awaitsTermination("spring.task.scheduling.shutdown", "@Scheduled jobs", "scheduler").ifPresent(problems::add);
+        }
+        if (async && !runsItsOwnExecutor()) {
+            awaitsTermination("spring.task.execution.shutdown", "@Async methods", "executor").ifPresent(problems::add);
+        }
+        assertThat(problems).isEmpty();
+    }
+
+    /**
+     * Spring runs @Valid and @Validated through whatever validator is on the classpath, and skips them silently when
+     * there is none, so constraints pass every value until the starter is added.
+     */
+    @Test
+    void constraintsHaveAValidator() throws Exception {
+        List<String> constrained = MAIN.stream()
+                .filter(BuildSetupTests::declaresConstraints)
+                .map(JavaClass::getSimpleName)
+                .sorted()
+                .toList();
+        if (constrained.isEmpty()) {
+            return;
+        }
+        // The tests run with the test classpath, so a validator declared in test scope passes the reflective check
+        // while production has none.
+        boolean validator = dependencies().stream()
+                .noneMatch(dependency -> VALIDATORS.contains(dependency.artifact()) && dependency.scope().equals("test"));
+        try {
+            Class.forName("jakarta.validation.Validation").getMethod("buildDefaultValidatorFactory").invoke(null);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            validator = false;
+        }
+        assertThat(validator)
+                .as(BUILD_FILE + ": " + String.join(", ", constrained) + " declare jakarta.validation constraints, "
+                        + "but no validator is on the classpath, so Spring skips them: a @Valid body is bound "
+                        + "unchecked, and @Validated properties accept any value. Add spring-boot-starter-validation")
+                .isTrue();
+    }
+
+    private Optional<String> awaitsTermination(String prefix, String work, String pool) throws IOException {
+        boolean awaits = false;
+        boolean bounded = false;
+        for (Path file : configFiles()) {
+            if (!file.startsWith(Path.of("src/main/resources"))) {
+                continue;
+            }
+            for (PropertySource<?> source : load(file)) {
+                if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
+                    continue;
+                }
+                for (String key : enumerable.getPropertyNames()) {
+                    String canonical = key.toLowerCase().replaceAll("[-_]", "");
+                    String value = String.valueOf(enumerable.getProperty(key));
+                    String wanted = prefix.replace("-", "") + ".awaittermination";
+                    awaits |= canonical.equals(wanted) && chosen(value, "true"::equalsIgnoreCase);
+                    bounded |= canonical.equals(wanted + "period") && chosen(value, period -> !period.isBlank());
+                }
+            }
+        }
+        if (awaits && bounded) {
+            return Optional.empty();
+        }
+        return Optional.of("src/main/java has " + work + ", and on shutdown Boot's " + pool + " interrupts the one "
+                + "that is running, so a deploy cuts it off halfway. Set " + prefix + ".await-termination=true and "
+                + prefix + ".await-termination-period to less than the platform's stop grace period (Kubernetes and "
+                + "ECS give 30s by default)");
+    }
+
+    private static boolean runsItsOwnExecutor() {
+        return MAIN.stream().anyMatch(type ->
+                type.isAssignableTo("org.springframework.scheduling.annotation.AsyncConfigurer")
+                        || type.getMethods().stream()
+                                .filter(method -> method.isAnnotatedWith("org.springframework.context.annotation.Bean"))
+                                .anyMatch(method -> method.getRawReturnType()
+                                        .isAssignableTo("java.util.concurrent.Executor")));
+    }
+
+    /** A jakarta.validation constraint, or @Valid, on the class, a field, a method or a parameter. A copy of this
+     * method is in CodeRulesTests; change both. */
+    private static boolean declaresConstraints(JavaClass type) {
+        List<HasAnnotations<?>> elements = new ArrayList<>();
+        elements.add(type);
+        elements.addAll(type.getFields());
+        elements.addAll(type.getMethods());
+        type.getCodeUnits().forEach(codeUnit -> elements.addAll(codeUnit.getParameters()));
+        return elements.stream().flatMap(element -> element.getAnnotations().stream()).anyMatch(annotation -> {
+            JavaClass annotationType = annotation.getRawType();
+            return annotationType.getName().equals("jakarta.validation.Valid")
+                    || annotationType.getPackageName().equals("jakarta.validation.constraints")
+                    || annotationType.isAnnotatedWith("jakarta.validation.Constraint");
+        });
     }
 
     private record Job(JavaMethod method, JavaAnnotation<?> scheduled) {

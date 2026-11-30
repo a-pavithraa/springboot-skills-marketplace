@@ -38,6 +38,22 @@ management:
       percentiles-histogram:
         http.server.requests: true
         jdbc.query: true
+    # Only the meters a shipped dashboard panel reads leave the process. Every other meter, including one an
+    # agent adds with @Timed or a Counter, is dropped at registration and costs nothing. A new meter needs a
+    # person: set management.metrics.enable.<name>=true in a profile file or as an environment variable, and
+    # name the alarm or panel that reads it in the same change. See docs/observability.md, Custom metrics.
+    enable:
+      all: false
+      "[http.server.requests]": true
+      "[jdbc.query]": true
+      "[hikaricp.connections]": true
+      "[jvm.memory]": true
+      "[jvm.gc.pause]": true
+      "[jvm.threads.states]": true
+      "[logback.events]": true
+      "[process.cpu.usage]": true
+      "[system.cpu.usage]": true
+      "[tomcat.threads]": true
   endpoint:
     health:
       probes:

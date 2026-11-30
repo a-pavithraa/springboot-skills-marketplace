@@ -282,6 +282,9 @@ class ApplyHarnessTests(unittest.TestCase):
             self.assertFalse((root / skills_dir / "db-migration").exists())
             move = (root / skills_dir / "move-code/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("com.acme.orders.orders.internal.Discounts", move)
+            rule = (root / skills_dir / "add-rule/SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("src/test/java/com/acme/orders/<Rule>ArchRuleTests.java", rule)
+            self.assertIn('resideOutsideOfPackage("com.acme.orders.access..")', rule)
 
     def test_migration_skill_is_added_only_for_flyway_projects(self):
         root = self.project(STANDARD.replace("spring-boot-starter-webmvc", "spring-boot-starter-flyway"))
@@ -358,6 +361,66 @@ class ApplyHarnessTests(unittest.TestCase):
             self.assertIn(expected, self.run_script(root).stdout)
             self.assertEqual((root / "src/main/resources/logback-spring.xml").read_text(encoding="utf-8"),
                              appender.format(level))
+
+    def test_names_each_custom_meter_the_allow_list_will_drop(self):
+        spec = importlib.util.spec_from_file_location("apply_harness", SCRIPT)
+        harness = importlib.util.module_from_spec(spec)
+        sys.modules["apply_harness"] = harness
+        spec.loader.exec_module(harness)
+        root = self.project(STANDARD, {
+            "src/main/java/com/acme/orders/JobRuns.java": textwrap.dedent("""\
+                class JobRuns {
+                    void run(MeterRegistry registry) {
+                        Counter.builder("acme.job.run").tag("job", name).register(registry);
+                        registry.counter("acme.job.run");
+                        Timer.builder("acme.job.duration").register(registry);
+                    }
+                    @Timed(value = "acme.tickets", description = "x") void raise() {}
+                    @Observed(name = "acme.sweep") void sweep() {}
+                }
+            """),
+            "src/main/java/com/acme/orders/Dynamic.java":
+                "class Dynamic { Dynamic(MeterRegistry r) { r.counter(prefix + name); } }\n",
+            "src/main/java/com/acme/orders/Plain.java": "class Plain {}\n"})
+
+        found = harness.custom_meters(root)
+
+        self.assertEqual(found, [("src/main/java/com/acme/orders/Dynamic.java", "?"),
+                                 ("src/main/java/com/acme/orders/JobRuns.java", "acme.job.run"),
+                                 ("src/main/java/com/acme/orders/JobRuns.java", "acme.job.duration"),
+                                 ("src/main/java/com/acme/orders/JobRuns.java", "acme.tickets"),
+                                 ("src/main/java/com/acme/orders/JobRuns.java", "acme.sweep")])
+
+    def test_install_warns_that_an_existing_meter_stops_exporting(self):
+        root = self.project(STANDARD, {"src/main/java/com/acme/orders/Jobs.java":
+                                       'class Jobs { Jobs(MeterRegistry r) { r.counter("acme.job.run"); } }\n'})
+        result = self.run_script(root)
+        note = next(line for line in result.stdout.splitlines() if "acme.job.run" in line)
+        self.assertIn("management.metrics.enable.[acme.job.run]: true", note)
+        self.assertIn("alarm or panel", note)
+
+    def test_install_warns_that_declared_framework_meters_stop_exporting(self):
+        build = STANDARD.replace("</dependencies>", """  <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-restclient</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.github.resilience4j</groupId>
+      <artifactId>resilience4j-spring-boot3</artifactId>
+    </dependency>
+  </dependencies>""")
+        notes = [line for line in self.run_script(self.project(build)).stdout.splitlines()
+                 if line.startswith("note") and "the build publishes meters" in line]
+
+        self.assertEqual(2, len(notes), notes)
+        self.assertIn("management.metrics.enable.[http.client.requests]: true", notes[0])
+        self.assertIn("management.metrics.enable.[resilience4j]: true", notes[1])
+
+    def test_install_names_no_framework_meters_for_a_plain_web_build(self):
+        notes = [line for line in self.run_script(self.project(STANDARD)).stdout.splitlines()
+                 if "the build publishes meters" in line]
+
+        self.assertEqual([], notes)
 
     def test_log_leak_check_joins_existing_junit_setup(self):
         services = "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension"
@@ -763,6 +826,15 @@ class ApplyHarnessTests(unittest.TestCase):
         hook = (root / ".claude/hooks/verify-on-stop.sh").read_text(encoding="utf-8")
         self.assertIn("FAST_TESTS=", hook)
         self.assertNotIn("UnusedCodeTests", hook)
+
+    def test_design_rules_are_added_and_run_at_the_end_of_a_turn(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        design = (root / "src/test/java/com/acme/orders/DesignRulesTests.java").read_text(encoding="utf-8")
+        self.assertIn('BASE_PACKAGE = "com.acme.orders"', design)
+        hook = (root / ".claude/hooks/verify-on-stop.sh").read_text(encoding="utf-8")
+        self.assertRegex(hook, r"FAST_TESTS=\"[^\"]*DesignRulesTests")
+        self.assertRegex(hook, r"FAST_TESTS=\"[^\"]*\*ArchRuleTests")
 
     def test_running_the_formatter_on_a_harness_test_is_not_an_edit(self):
         root = self.project(STANDARD)

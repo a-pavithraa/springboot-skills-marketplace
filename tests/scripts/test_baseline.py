@@ -140,8 +140,8 @@ class MainTests(unittest.TestCase):
         with mock.patch.object(baseline.Path, "resolve", lambda self, project=self.gradle_project(): project):
             calls, printed = self.run_main(0)
         self.assertEqual(calls, [("compileJava",),
-                                 ("test", "--rerun", "--tests", "*.CodeRulesTests", "--tests", "*.UnusedCodeTests",
-                                  "-Pharness.record=true"),
+                                 ("test", "--rerun", "--tests", "*.CodeRulesTests", "--tests", "*.DesignRulesTests",
+                                  "--tests", "*.UnusedCodeTests", "-Pharness.record=true"),
                                  ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", "-Pharness.record=true"),
                                  ("spotlessApply",)])
         self.assertIn("Next: ./gradlew build", printed)

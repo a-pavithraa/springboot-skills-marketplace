@@ -9,7 +9,7 @@ already fails:
 
 - NullAway: each class that fails today gets @NullUnmarked, so NullAway skips it while new and clean classes are checked.
   The opt-out is visible in the code; remove it from a class once that class is fixed.
-- ArchUnit: CodeRulesTests and UnusedCodeTests run once and record today's violations in src/test/resources/archunit_store. New
+- ArchUnit: CodeRulesTests, DesignRulesTests and UnusedCodeTests run once and record today's violations in src/test/resources/archunit_store. New
   violations fail; fixed ones drop out of the record. Only this script creates the record: without it, every violation
   fails, so a fresh checkout or CI never records violations by itself. A rule the record doesn't list fails in full
   too; after a harness update adds rules, run this again to record theirs.
@@ -98,11 +98,11 @@ def steps(project: Path) -> dict[str, tuple[str, ...]]:
     since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date."""
     if gradle_build_file(project):
         return {"compile": ("compileJava",),
-                "rules": ("test", "--rerun", "--tests", "*.CodeRulesTests", "--tests", "*.UnusedCodeTests",
+                "rules": ("test", "--rerun", "--tests", "*.CodeRulesTests", "--tests", "*.DesignRulesTests", "--tests", "*.UnusedCodeTests",
                           "-Pharness.record=true"),
                 "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", "-Pharness.record=true")}
     return {"compile": ("compile",),
-            "rules": ("test", "-Dtest=CodeRulesTests,UnusedCodeTests",
+            "rules": ("test", "-Dtest=CodeRulesTests,DesignRulesTests,UnusedCodeTests",
                       "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dsurefire.failIfNoSpecifiedTests=false"),
             "modules": ("test", "-Dtest=ModuleBoundariesTests", f"-D{RECORD_FLAG}",
                         "-Dsurefire.failIfNoSpecifiedTests=false")}

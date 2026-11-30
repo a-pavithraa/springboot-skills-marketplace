@@ -23,7 +23,7 @@ cd "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2> /dev/null || pwd)}/
 input=$(cat)
 git rev-parse --git-dir > /dev/null 2>&1 || exit 0
 
-FAST_TESTS="CodeRulesTests,ConfigurationKeysTests,BuildSetupTests,ModuleBoundariesTests,ModularityTests,ArchUnitTests,ArchitectureRulesTest"
+FAST_TESTS="CodeRulesTests,DesignRulesTests,ConfigurationKeysTests,BuildSetupTests,ModuleBoundariesTests,ModularityTests,ArchUnitTests,ArchitectureRulesTest,*ArchRuleTests"
 # gradle/harness.gradle holds the same gates for a Gradle build, and harnessCheck runs FAST_TESTS there.
 if [ ! -f pom.xml ] && { [ -f build.gradle ] || [ -f build.gradle.kts ]; }; then
   GRADLE=true
@@ -62,7 +62,7 @@ gates() {
   text=$(cat)
   {
     printf '%s\n' "$text" | grep -q '\[NullAway\]' && echo nullaway
-    printf '%s\n' "$text" | grep -qE 'was violated|^[[:space:]]*(Method|Field|Class|Constructor) <|CodeRulesTests' && echo rules
+    printf '%s\n' "$text" | grep -qE 'was violated|^[[:space:]]*(Method|Field|Class|Constructor) <|CodeRulesTests|DesignRulesTests' && echo rules
     printf '%s\n' "$text" | grep -qE 'is defined by no dependency|is deprecated|ConfigurationKeysTests' && echo config-keys
     printf '%s\n' "$text" | grep -qE "$BUILD_FILE_LINE|lets Hibernate change the schema|writes Flyway|BuildSetupTests" && echo build-setup
     printf '%s\n' "$text" | grep -qE 'ModuleBoundariesTests|ModularityTests|Modulith' && echo modules

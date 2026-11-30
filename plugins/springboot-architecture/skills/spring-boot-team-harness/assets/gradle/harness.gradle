@@ -107,8 +107,9 @@ tasks.register("harnessCheck", Test) {
     classpath = sourceSets.test.runtimeClasspath
     filter {
         failOnNoMatchingTests = false
-        ["CodeRulesTests", "ConfigurationKeysTests", "BuildSetupTests", "ModuleBoundariesTests", "ModularityTests",
+        ["CodeRulesTests", "DesignRulesTests", "ConfigurationKeysTests", "BuildSetupTests", "ModuleBoundariesTests", "ModularityTests",
          "ArchUnitTests", "ArchitectureRulesTest"].each { includeTestsMatching("*.${it}") }
+        includeTestsMatching("*ArchRuleTests")
     }
 }
 

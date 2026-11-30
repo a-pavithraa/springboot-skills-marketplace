@@ -32,8 +32,14 @@ Take the mechanics (annotations, wiring, stubbing, polling) from them; take the 
 | The whole service over HTTP, other services stubbed | `assets/api-integration-test.java` |
 | Secured routes: signing in as a named user through the app's own role mapping (session OIDC login, JWT bearer, or database users); who may call each route | `assets/personas-oidc.java`, `assets/personas-jwt.java` or `assets/personas-db.java`; `assets/route-access-test.java` |
 | Web slice, persistence slice, service unit test | `assets/webmvc-slice-test.java`, `assets/repository-slice-test.java`, `assets/service-unit-test.java` |
+| Where the transaction starts and ends around a remote call: the read before it, the write and audit row inside it, one commit | `assets/transaction-boundary-test.java` |
+| A rule that must hold across every replica (a cap, a rate limit, a claim, a once-only job, a cache invalidated on save): two instances built by hand over one Postgres, sharing one clock, with the race forced on a row lock | `assets/two-instances-test.java` |
 | Domain rules over generated inputs: invariant, round trip, idempotence | `assets/property-test.java` |
 | Shared containers; PIT | `assets/testcontainers-configuration.java`, `assets/pitest-plugin.xml` |
+
+## Rules that hold across replicas
+
+A single-instance test can't show that a counter, a cache, an in-memory limiter or an unlocked `@Scheduled` job breaks on the second replica, and in a real codebase these were the fixes that reached production. When a change touches state the whole service shares (a cap, a limit, a claim, a once-only job, a setting read from a cache), write the test from `two-instances-test.java`: two object graphs over one database, one clock, both acting at once. Assert the rule on the database, not on either instance. Force the interleaving rather than hoping two futures overlap: the template's first instance holds the row lock, starts the second instance's call and waits (`pg_stat_activity`) until that call is queued behind the lock before continuing. That needs an overridable repository method; adding one is a seam, not a test-only hack.
 
 ## Domain rules as properties
 

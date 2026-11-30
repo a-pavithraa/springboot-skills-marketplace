@@ -87,6 +87,7 @@ Report them as one Low finding listing each comment with "delete" or "shorten to
 - No `package-info.java` where the project uses JSpecify.
 - `org.springframework.lang` annotations left in code that has moved to JSpecify.
 - An override that drops the nullability annotations of the method it overrides.
+- A new `Counter`, `@Timed`, `@Counted` or `Gauge`. Write the SQL that would answer the same question from the database. If you can write it, report the meter: the table is exact and retroactive, the counter is neither, and each tag value is a billed series. If you can't (the fault shows only as absence, such as a job that stopped), check that the same change adds the alarm or panel that reads it; a meter with no reader is a finding too.
 
 ## Report format
 

@@ -23,7 +23,8 @@
 
 set -u
 base=${1:?usage: check-protected.sh <base-commit>}
-rule_tests='CodeRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck'
+# A test the team names *ArchRuleTests holds a rule of its own (see the add-rule skill), and is protected like the harness's.
+rule_tests='CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests'
 extensions=META-INF/services/org.junit.jupiter.api.extension.Extension
 fork=$(git merge-base "$base" HEAD)
 problems=()

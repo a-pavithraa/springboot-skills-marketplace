@@ -7,8 +7,8 @@ Usage:
 
 The pom gets NullAway (JSpecify mode, main code only; every class under the base package, or with --nullaway marked
 only @NullMarked packages) through Error Prone, Spotless with palantir-java-format,
-Spring Modulith's test starter, and ArchUnit. Four tests are added: ConfigurationKeysTests, CodeRulesTests,
-BuildSetupTests and ModuleBoundariesTests. A GitHub Actions workflow that runs ./mvnw verify is added when no
+Spring Modulith's test starter, and ArchUnit. Six tests are added: ConfigurationKeysTests, CodeRulesTests,
+DesignRulesTests, BuildSetupTests, UnusedCodeTests and ModuleBoundariesTests. A GitHub Actions workflow that runs ./mvnw verify is added when no
 workflow runs mvnw. Claude Code and Codex hooks run the fast gates when a turn ends, and block destructive git
 commands, edits to migrations already on main, and edits to the rule tests.
 A REVIEW.md template tells reviewers what the code doesn't show; the team fills it in.
@@ -669,8 +669,56 @@ def narrowed_exposure(text: str) -> str:
     return re.sub(r"(management\.endpoints\.web\.exposure\.include\s*[=:]\s*)(.+)", narrow, text)
 
 
+METER_NAME = re.compile(
+    r"""(?:(?:Counter|Timer|Gauge|DistributionSummary|LongTaskTimer)\.builder|\.(?:counter|timer|gauge|summary)|"""
+    r"""@(?:Timed|Counted|Observed)\s*)\(\s*(?:(?:value|name)\s*=\s*)?"([^"]+)\"""")
+METER_API = re.compile(r"(?:Counter|Timer|Gauge|DistributionSummary)\.builder\(|@(?:Timed|Counted|Observed)\b"
+                       r"|MeterRegistry\b")
+
+
+def custom_meters(project: Path) -> list[tuple[str, str]]:
+    """(relative path, meter name or '?') for every meter the project's own code registers."""
+    found = []
+    for source in sorted((project / "src" / "main").rglob("*.java")):
+        text = source.read_text(encoding="utf-8", errors="replace")
+        names = [match[1] for match in METER_NAME.finditer(text)]
+        if not names and METER_API.search(text):
+            names = ["?"]
+        found.extend((source.relative_to(project).as_posix(), name) for name in dict.fromkeys(names))
+    return found
+
+
+# Meters a declared dependency publishes that the allow-list in the observability defaults leaves out.
+DROPPED_FRAMEWORK_METERS = (
+    (declares(r"spring-boot-starter-(?:restclient|webclient|webflux)"), "outbound HTTP calls", ("http.client.requests",)),
+    (declares(r"spring-boot-starter-cache"), "caches", ("cache",)),
+    (declares(r"spring-boot-starter-data-(?:jpa|jdbc|mongodb|redis)"), "repository calls",
+     ("spring.data.repository.invocations",)),
+    (declares(r"spring-boot-starter-kafka"), "Kafka", ("spring.kafka", "kafka")),
+    (declares(r"spring-boot-starter-(?:amqp|rabbitmq)"), "RabbitMQ", ("spring.rabbit", "rabbitmq")),
+    (declares(r"resilience4j[\w-]*|spring-cloud-starter-circuitbreaker-resilience4j"), "Resilience4j",
+     ("resilience4j",)),
+)
+
+
+def dropped_framework_meters(declared: str) -> list[tuple[str, tuple[str, ...]]]:
+    """(what, meter prefixes) for each declared dependency whose meters the defaults stop exporting."""
+    return [(what, meters) for pattern, what, meters in DROPPED_FRAMEWORK_METERS if pattern.search(declared)]
+
+
 def apply_observability(project: Path, changes: "Changes", render, pom: str):
     source = ASSETS / "observability"
+    for what, meters in dropped_framework_meters(pom):
+        keys = ", ".join(f"management.metrics.enable.[{meter}]: true" for meter in meters)
+        changes.lines.append(f"{'note':8} the build publishes meters for {what} ({', '.join(meters)}), and the "
+                             f"defaults export only listed meters, so they stop leaving the process at the next "
+                             f"deploy. If an alarm or panel reads one, add {keys} to a profile file")
+    for relative, name in custom_meters(project):
+        key = f"management.metrics.enable.[{name}]: true" if name != "?" else "management.metrics.enable.<name>: true"
+        changes.lines.append(f"{'note':8} {relative} registers the meter {name}. The defaults export only listed "
+                             f"meters, so it stops leaving the process at the next deploy, and an alarm on it with "
+                             f"missing data not breaching goes quiet. To keep it, add {key} to a profile file, "
+                             f"with the alarm or panel that reads it; otherwise delete it")
     for relative, asset in (("src/main/resources/application-observability-defaults.yml",
                              "application-observability-defaults.yml"),
                             ("src/main/resources/application-observability.yml", "application-observability.yml"),
@@ -970,7 +1018,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.keep(".mvn/jvm.config", "has the Error Prone flags")
 
     test_dir = Path("src/test/java", *base_package.split("."))
-    tests = ["ConfigurationKeysTests.java", "CodeRulesTests.java", "BuildSetupTests.java", "UnusedCodeTests.java"]
+    tests = ["ConfigurationKeysTests.java", "CodeRulesTests.java", "DesignRulesTests.java", "BuildSetupTests.java",
+             "UnusedCodeTests.java"]
     if modules:
         tests.append("ModuleBoundariesTests.java")
         if existing_boundary_test:
@@ -1024,7 +1073,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         text = render((ASSETS / "project-skills" / "add-module" / "SKILL.md").read_text(encoding="utf-8"), True)
         for skills_dir in SKILL_DIRS:
             changes.disown(f"{skills_dir}/add-module/SKILL.md", text, "--no-modules doesn't use it")
-    skills = ((["add-module"] if modules else []) + ["move-code"]
+    skills = ((["add-module"] if modules else []) + ["move-code", "add-rule"]
               + (["db-migration"] if "flyway" in declared.lower() else []))
     for skill in skills:
         text = render((ASSETS / "project-skills" / skill / "SKILL.md").read_text(encoding="utf-8"))
