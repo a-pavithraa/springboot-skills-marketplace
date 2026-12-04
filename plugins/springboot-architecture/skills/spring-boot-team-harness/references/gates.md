@@ -80,7 +80,7 @@ Fails a pull request that:
 
 - adds entries to the ArchUnit freeze record or `modulith_store`
 - widens a module's rules in `package-info.java` (adds to or removes `allowedDependencies`, lists an entry that isn't a quoted module name, such as a constant, or changes the module's type; dropping entries passes)
-- changes `archunit.properties`, or changes or deletes an existing rule test, including a team-written `*ArchRuleTests`
+- changes `archunit.properties`, or changes or deletes an existing rule test, including a team-written `*ArchRuleTests` or `*PropertyTests`
 - changes or deletes a migration on the base branch
 - changes the hooks or this check, unregisters a harness hook or narrows its matcher in `.claude/settings.json` or `.codex/hooks.json`
 - changes the harness's plugin block in the pom (NullAway, Spotless) or `gradle/harness.gradle`, or stops a Gradle build file applying that script

@@ -33,7 +33,7 @@ Before you say a change to runtime behaviour works, prove it on one request: sta
 Don't add meters (`Counter`, `@Timed`, `@Counted`, `Gauge`, a log metric filter or an EMF line). Only listed meters are exported, and a person adds to the list. If a number would have helped, write the question in the pull request description.
 
 <!-- observability:end -->
-The rule tests above, and any test named `*ArchRuleTests`, hold the team's rules, and the harness blocks edits to them. When a rule seems wrong, say so and ask the user. When the user states a rule of this project that the code must keep, use the `add-rule` skill to make it a test.
+The rule tests above, and any test named `*ArchRuleTests` or `*PropertyTests`, hold the team's rules, and the harness blocks edits to them once they exist. Agree a new property test's rules with the user before you write the file. When a rule or a property seems wrong, say so and ask the user. When the user states a rule of this project that the code must keep, use the `add-rule` skill to make it a test.
 
 `{{VERIFY}}` also runs the tests that start containers, so Docker must be running. If it isn't, say that those tests didn't run. Don't skip or disable them.
 

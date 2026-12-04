@@ -137,15 +137,17 @@ class GuardHookTests(unittest.TestCase):
         rules.parent.mkdir(parents=True)
         rules.write_text("class CodeRulesTests {}\n")
         for name in ("CodeRulesTests", "DesignRulesTests", "BuildSetupTests", "UnusedCodeTests", "ArchUnitTests",
-                     "LogLeakCheck", "AuditBeforeReadArchRuleTests"):
+                     "LogLeakCheck", "AuditBeforeReadArchRuleTests", "OrderPropertyTests"):
             path = rules.with_name(f"{name}.java")
             path.write_text("")
             result = self.guard({"tool_name": "Edit", "tool_input": {"file_path": str(path)}}, root)
             self.assertEqual(result.refused, True, name)
             self.assertIn(f"{name}.java holds the team's build rules", result.reason)
-        domain = rules.with_name("PricingRuleTests.java")
-        domain.write_text("")
-        self.assertEqual(self.guard({"tool_name": "Edit", "tool_input": {"file_path": str(domain)}}, root).refused, False)
+        for name in ("PricingRuleTests", "MailPropertiesTests"):
+            domain = rules.with_name(f"{name}.java")
+            domain.write_text("")
+            self.assertEqual(self.guard({"tool_name": "Edit", "tool_input": {"file_path": str(domain)}}, root).refused,
+                             False, name)
 
     def test_a_refusal_is_recorded_without_the_command(self):
         root = Path(tempfile.mkdtemp())
@@ -269,6 +271,7 @@ class IntegrityCheckTests(unittest.TestCase):
                     "src/test/resources/modulith_store": "cycle|catalog,orders\ndependency|inventory|catalog\n",
                     "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests {}\n",
                     "src/test/java/com/acme/AuditBeforeReadArchRuleTests.java": "class AuditBeforeReadArchRuleTests {}\n",
+                    "src/test/java/com/acme/OrderPropertyTests.java": "class OrderPropertyTests {}\n",
                     "src/test/java/com/acme/PricingRuleTests.java": "class PricingRuleTests {}\n",
                     str(MIGRATIONS / "V1__orders.sql"): "create table orders (id bigint);\n",
                     ".claude/hooks/guard.sh": "#!/usr/bin/env bash\n",
@@ -301,6 +304,7 @@ class IntegrityCheckTests(unittest.TestCase):
                              str(MIGRATIONS / "V2__lines.sql"): "create table lines (id bigint);\n",
                              "src/test/java/com/acme/billing/ModularityTests.java": "class ModularityTests {}\n",
                              "src/test/java/com/acme/OwnershipArchRuleTests.java": "class OwnershipArchRuleTests {}\n",
+                             "src/test/java/com/acme/InvoicePropertyTests.java": "class InvoicePropertyTests {}\n",
                              "src/test/java/com/acme/PricingRuleTests.java": "class PricingRuleTests { int x; }\n"})
         self.assertEqual(result.returncode, 0, result.stdout)
 
@@ -359,6 +363,7 @@ class IntegrityCheckTests(unittest.TestCase):
                  "src/test/resources/archunit.properties": "freeze.store.default.allowStoreCreation=true\n",
                  "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests { /* weaker */ }\n",
                  "src/test/java/com/acme/AuditBeforeReadArchRuleTests.java": "class AuditBeforeReadArchRuleTests { /* weaker */ }\n",
+                 "src/test/java/com/acme/OrderPropertyTests.java": "class OrderPropertyTests { /* fewer cases */ }\n",
                  str(MIGRATIONS / "V1__orders.sql"): "create table orders (id bigint, x int);\n",
                  ".claude/hooks/guard.sh": "#!/usr/bin/env bash\nexit 0\n"}
         for name, text in cases.items():
