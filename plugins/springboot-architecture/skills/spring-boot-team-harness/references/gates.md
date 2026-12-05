@@ -46,6 +46,9 @@ ArchUnit rules for mistakes that compile and pass most tests:
 - `@Deprecated` code outside controllers (update the callers and delete it)
 - `@Autowired` fields, `System.out`, Jackson 2 (Boot 4 ignores it), Spring's deprecated nullness annotations
 - JUnit 4 tests (never run) and `@Disabled` tests
+- `Thread.sleep` or `TimeUnit.sleep` called in a test method (deslop-please's `time-in-test`): the test guesses how long the work takes. A helper that polls a condition with a deadline passes, since it waits for the thing itself
+- a Mockito `@Mock` field whose type is a `@Service` of the test's own module (the first package under the base package): the test splits the module in pieces and misses how they call each other. Clients, gateways, repositories, event publishers and other modules' services stay mockable, and a slice test's `@MockitoBean` isn't checked
+- `@Timed` on a controller or one of its methods, on a `@KafkaListener`, `@RabbitListener`, `@JmsListener` or `@SqsListener` method, or a `Timer` built or started in a controller: Boot, the load balancer and the broker already measure these (rule 1 in `observability.md`)
 - a `@RequestBody` or `@RequestPart` whose type declares `jakarta.validation` constraints, without `@Valid` on the parameter (the constraints never run)
 - a `@ConfigurationProperties` class that declares constraints without `@Validated` (Boot binds the bad value and starts)
 - a record whose generated `toString` prints a component named like a credential (`password`, `secret`, `apiKey`, `token`, `jwt`, `authorization`, ...), matched on whole camelCase words and skipping primitives, so `passwordExpired` and `tokenCount` pass; a hand-written `toString` passes
@@ -70,6 +73,7 @@ Structure rules from the design books, on the compiled classes. Each `because` n
 - a type in a `domain` or `model` package, or an `@Entity`, that depends on `controller`, `web`, `service`, `repository`, `infrastructure`, `config`, `client`, `gateway` or `adapter` packages, on a Spring bean, or on Spring web, http, servlet, security, transaction, scheduling, cache or JDBC types (Martin, *Clean Architecture*: the Dependency Rule; Evans, *Domain-Driven Design*, ch. 4). Layer names are matched below the base package, so a base package such as `com.acme.gateway` names no layer; a dependency between two domain types passes, so entities in a `persistence` package may refer to each other; JPA, Jackson and logging are allowed on purpose
 - a `repository`, `persistence`, `service` or `application` package that depends on a `controller`, `web` or `rest` package
 - a controller that depends on `JdbcClient`, `JdbcTemplate`, `NamedParameterJdbcTemplate`, `JdbcAggregateOperations`, `MongoOperations`, `EntityManager` or `DataSource`: the Spring Data case is in `CodeRulesTests`; this closes the rest
+- a bean whose every public method reads one of its fields, calls one method on it, and does nothing else (Ousterhout, *A Philosophy of Software Design*, ch. 7: pass-through methods). A bean that implements an interface, carries an annotation beyond its stereotype (`@Transactional`, `@Validated`, ...), has an annotated method (an entry point) or is a controller passes
 - a vendor SDK service package (`software.amazon.awssdk.services.s3`, `com.google.cloud.storage`, `com.azure.storage`, `com.stripe`, `com.twilio`, ...) used from more than one top-level package, `@Configuration` classes aside (Cockburn, Ports and Adapters; Evans, Anticorruption Layer). The service package, not the SDK root: S3 in one module and SQS in another is sound, and the packages every client shares (`com.azure.core`, `com.azure.identity`, STS) don't count
 
 Error Prone already fails `equals` without `hashCode`, so that rule isn't repeated here.
@@ -87,5 +91,6 @@ Fails a pull request that:
 - removes a line from `.mvn/jvm.config`
 - changes or deletes the verify workflow the harness added
 - stops `LogLeakCheck` running by unregistering it or turning off extension autodetection
+- adds `@NullUnmarked` to Java code: NullAway skips the whole class from then on. `baseline.py` marks today's classes when the harness is adopted, in a pull request that needs the label anyway for the records it writes
 
 whichever tool made the change. Removing fixed violations from the record and adding new migrations or rule tests pass, and so do other edits to those two JUnit files, which aren't checked at all in a project without `LogLeakCheck`. It runs the base branch's copy of the script, so a pull request can't weaken it. A maintainer accepts an intended change, such as a harness update, with the `harness-rule-change` label; the files are still listed for the reviewer. Make it a required status check and put `.github/` and the rule tests under CODEOWNERS. Added for every project, also when CI already runs Maven.

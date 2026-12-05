@@ -379,6 +379,21 @@ class IntegrityCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual(result.stdout.count("::error"), 2)
 
+    def test_adding_null_unmarked_fails_and_removing_it_passes(self):
+        marked = "import org.jspecify.annotations.NullUnmarked;\n\n@NullUnmarked\nclass A {}\n"
+        for name, text in {"short name": marked,
+                           "qualified name": "@org.jspecify.annotations.NullUnmarked\nclass A {}\n"}.items():
+            with self.subTest(name):
+                self.setUp()
+                result = self.check({"src/main/java/com/acme/A.java": text})
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("::error file=src/main/java/com/acme/A.java::", result.stdout)
+        self.setUp()
+        self.move_base({"src/main/java/com/acme/A.java": marked})
+        result = self.check({"src/main/java/com/acme/A.java": "class A {}\n",
+                             "src/main/java/com/acme/B.java": "@NullUnmarkedLater\nclass B {}\n"})
+        self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_the_label_accepts_the_change_but_still_lists_it(self):
         result = self.check({"src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests { /* new rule */ }\n"},
                             label=True)

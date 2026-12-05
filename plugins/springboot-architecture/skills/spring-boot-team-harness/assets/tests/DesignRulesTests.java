@@ -12,6 +12,7 @@ import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaConstructorCall;
+import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.domain.JavaModifier;
@@ -267,6 +268,20 @@ class DesignRulesTests {
     }
 
     @Test
+    void beansDoMoreThanPassCallsOn() {
+        frozenIfRecorded(classes()
+                .that(PROJECT_BEANS)
+                .should(doMoreThanPassCallsOn())
+                .because("a bean whose every method only calls one method of one collaborator adds a type to learn "
+                        + "and a file to read, and hides nothing (A Philosophy of Software Design, ch. 7: pass-through "
+                        + "methods). Delete it and call the collaborator directly, or move into it the logic its callers "
+                        + "repeat. A bean that implements an interface, adds a transaction or other annotation, or is a "
+                        + "controller or entry point passes")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
     void domainDependsOnNothingOuter() {
         frozenIfRecorded(noClasses()
                 .that(DOMAIN)
@@ -407,6 +422,53 @@ class DesignRulesTests {
                 if (!exempt && count > MAX_PARAMETERS) {
                     events.add(SimpleConditionEvent.violated(codeUnit, codeUnit.getDescription() + " takes " + count
                             + (codeUnit.isConstructor() ? " collaborators" : " parameters")));
+                }
+            }
+        };
+    }
+
+    /**
+     * Each public method reads one field of the bean, calls one method on it and nothing else. An interface it implements
+     * or an annotation beyond its stereotype is a reason to exist (a seam, a transaction, an entry point), so those pass.
+     */
+    private static ArchCondition<JavaClass> doMoreThanPassCallsOn() {
+        return new ArchCondition<>("do more than pass calls on") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                boolean annotated = javaClass.getAnnotations().stream()
+                        .map(annotation -> annotation.getRawType())
+                        .anyMatch(type -> !type.getName().equals(COMPONENT) && !type.isMetaAnnotatedWith(COMPONENT));
+                if (javaClass.isInterface() || !javaClass.getRawInterfaces().isEmpty() || annotated
+                        || javaClass.isMetaAnnotatedWith("org.springframework.stereotype.Controller")
+                        || javaClass.isMetaAnnotatedWith(CONFIGURATION)
+                        || javaClass.getMethods().stream().anyMatch(method -> !method.getAnnotations().isEmpty())) {
+                    return;
+                }
+                List<JavaMethod> methods = javaClass.getMethods().stream()
+                        .filter(method -> method.getModifiers().contains(JavaModifier.PUBLIC))
+                        .filter(method -> !method.getModifiers().contains(JavaModifier.STATIC)
+                                && !method.getModifiers().contains(JavaModifier.SYNTHETIC)
+                                && !method.getModifiers().contains(JavaModifier.BRIDGE))
+                        .toList();
+                Set<String> delegates = new TreeSet<>();
+                for (JavaMethod method : methods) {
+                    Set<JavaMethodCall> calls = method.getMethodCallsFromSelf();
+                    Set<JavaFieldAccess> reads = method.getFieldAccesses();
+                    if (calls.size() != 1 || reads.size() != 1 || !method.getConstructorCallsFromSelf().isEmpty()) {
+                        return;
+                    }
+                    JavaFieldAccess read = reads.iterator().next();
+                    JavaClass target = calls.iterator().next().getTargetOwner();
+                    if (!read.getTargetOwner().equals(javaClass)
+                            || !read.getTarget().getRawType().isAssignableTo(target.getName())) {
+                        return;
+                    }
+                    delegates.add(read.getTarget().getName());
+                }
+                if (delegates.size() == 1) {
+                    events.add(SimpleConditionEvent.violated(javaClass, javaClass.getDescription()
+                            + " passes every call on to its field " + delegates.iterator().next() + ": "
+                            + methods.stream().map(JavaMethod::getName).sorted().collect(Collectors.joining(", "))));
                 }
             }
         };
