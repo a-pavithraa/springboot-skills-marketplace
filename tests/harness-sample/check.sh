@@ -1458,6 +1458,22 @@ then pass "assess.py: reports the planted test and print rules and the TODO from
 else fail "assess.py: report incomplete"; tail -30 "$assessed/assess.log"; fi
 if [ "$(git status --porcelain)" = "$before" ] && [ "$(git worktree list | wc -l)" -eq 1 ]; then pass "assess.py: leaves the checkout and its worktrees as they were"
 else fail "assess.py: changed the checkout or left a worktree"; git status --porcelain; git worktree list; fi
+# --check passes the sleep item once the test waits without sleeping, and fails it when the test is deleted instead.
+git checkout -q -- src/main/java/com/acme/shop/orders/Loud.java
+item=$(python3 -c 'import json, sys; print(next(i["id"] for i in json.load(open(sys.argv[1]))["work_items"]
+  if i["rule"] == "CodeRulesTests.testsWaitForWhatTheyNeed" and i["module"] == "orders"))' "$assessed/report.json")
+perl -pi -e 's|Thread.sleep\(1\);|Thread.onSpinWait();|' src/test/java/com/acme/shop/orders/SleepyTests.java
+git -c user.name=ci -c user.email=ci@example.com commit -qam "wait without sleeping"
+if python3 "$HARNESS/assess.py" . --check "$item" --against "$assessed/report.json" --out "$assessed/fixed" > "$assessed/check.log" 2>&1
+then pass "assess.py --check: passes an item once its findings are gone"
+else fail "assess.py --check: rejected a fixed item"; tail -20 "$assessed/check.log"; fi
+git reset -q --hard HEAD~1 && git rm -q src/test/java/com/acme/shop/orders/SleepyTests.java
+git -c user.name=ci -c user.email=ci@example.com commit -qm "delete the sleepy test"
+if python3 "$HARNESS/assess.py" . --check "$item" --against "$assessed/report.json" --out "$assessed/deleted" > "$assessed/check.log" 2>&1
+then fail "assess.py --check: passed an item cleared by deleting its test"
+elif grep -Eq "FAIL orders has [0-9]+ test methods" "$assessed/check.log"; then pass "assess.py --check: fails an item cleared by deleting its test"
+else fail "assess.py --check: failed for another reason"; tail -20 "$assessed/check.log"; fi
+git reset -q --hard HEAD~1
 git reset -q --hard HEAD~1 && git clean -qfd && rm -rf "$assessed"
 
 # A project on Spring Java Format keeps it: the harness adds no Spotless, and its formatter's own check passes.

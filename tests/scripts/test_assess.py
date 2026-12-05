@@ -153,6 +153,76 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(assess.churn(self.root, BASE, 90), {"orders": 2, "catalog": 1})
 
 
+def finding(rule: str, module: str, number: int, kind: str = "gate") -> dict:
+    return {"id": f"{rule}-{module}-{number}", "kind": kind, "area": "tests", "module": module, "rule": rule,
+            "detail": f"{rule} {number}"}
+
+
+def report_of(findings: list[dict], tests: dict[str, int], note: str = "") -> dict:
+    return {"findings": findings, "work_items": assess.work_items(findings), "build_note": note,
+            "modules": [{"module": module, "tests": count} for module, count in tests.items()]}
+
+
+class WorkItemTests(unittest.TestCase):
+
+    def test_findings_group_by_rule_and_module_with_an_action_each(self):
+        items = assess.work_items([finding("CodeRulesTests.x", "orders", 1), finding("CodeRulesTests.x", "orders", 2),
+                                   finding("CodeRulesTests.x", "catalog", 1),
+                                   finding("constraint-comment", "orders", 1, "signal"),
+                                   finding("workaround-comment", "orders", 1, "signal")])
+        self.assertEqual([(item["rule"], item["module"], item["count"], item["action"]) for item in items],
+                         [("CodeRulesTests.x", "orders", 2, "fix"), ("CodeRulesTests.x", "catalog", 1, "fix"),
+                          ("constraint-comment", "orders", 1, "encode"), ("workaround-comment", "orders", 1, "prune")])
+        self.assertEqual(items[0]["id"], assess.work_items([finding("CodeRulesTests.x", "orders", 9)])[0]["id"])
+        self.assertTrue(items[0]["id"].startswith("W-"))
+
+    def test_test_methods_are_counted_per_module(self):
+        root = Path(tempfile.mkdtemp())
+        write(root, {"src/test/java/com/acme/shop/orders/OrderTests.java":
+                     "class OrderTests {\n    @Test\n    void a() {}\n    @ParameterizedTest\n    void b() {}\n}\n",
+                     "src/test/java/com/acme/shop/catalog/CatalogTests.java":
+                         "class CatalogTests {\n    @Test void a() {}\n}\n"})
+        self.assertEqual(assess.test_counts(root, BASE), {"orders": 2, "catalog": 1})
+
+
+class CheckTests(unittest.TestCase):
+
+    def setUp(self):
+        self.previous = report_of([finding("CodeRulesTests.x", "orders", 1), finding("CodeRulesTests.x", "orders", 2),
+                                   finding("CodeRulesTests.y", "catalog", 1)], {"orders": 5, "catalog": 2})
+        self.item = self.previous["work_items"][0]["id"]
+
+    def test_a_fixed_item_passes_and_lists_new_findings_elsewhere(self):
+        now = report_of([finding("CodeRulesTests.y", "catalog", 1), finding("CodeRulesTests.z", "billing", 1)],
+                        {"orders": 5, "catalog": 2})
+        passed, lines = assess.check(now, self.previous, [self.item])
+        self.assertTrue(passed, lines)
+        self.assertEqual(lines[0], f"ok   {self.item} CodeRulesTests.x in orders: 2 before, 0 now")
+        self.assertTrue(lines[-1].startswith("note new elsewhere: CodeRulesTests.z in billing"))
+
+    def test_an_item_with_findings_left_fails(self):
+        now = report_of([finding("CodeRulesTests.x", "orders", 2)], {"orders": 5})
+        self.assertFalse(assess.check(now, self.previous, [self.item])[0])
+
+    def test_a_finding_moved_under_the_same_rule_or_into_the_module_fails(self):
+        for moved in (finding("CodeRulesTests.x", "catalog", 7), finding("CodeRulesTests.w", "orders", 1)):
+            with self.subTest(moved["id"]):
+                now = report_of([moved], {"orders": 5, "catalog": 2})
+                passed, lines = assess.check(now, self.previous, [self.item])
+                self.assertFalse(passed)
+                self.assertIn(f"FAIL new {moved['rule']} in {moved['module']}", "\n".join(lines))
+
+    def test_deleting_tests_or_an_unfinished_build_fails(self):
+        self.assertFalse(assess.check(report_of([], {"orders": 3}), self.previous, [self.item])[0])
+        self.assertFalse(assess.check(report_of([], {"orders": 5}, note="baseline.py failed"),
+                                      self.previous, [self.item])[0])
+
+    def test_an_item_the_previous_report_lacks_fails(self):
+        passed, lines = assess.check(report_of([], {}), self.previous, ["W-nothere"])
+        self.assertFalse(passed)
+        self.assertIn("unknown item W-nothere", lines[0])
+
+
 class ReportTests(unittest.TestCase):
 
     def test_the_page_lists_modules_by_churn_and_findings_and_escapes_details(self):
@@ -160,15 +230,19 @@ class ReportTests(unittest.TestCase):
                      "detail": "Method <a> calls <b>"},
                     {"id": "b2", "kind": "signal", "area": "comments", "module": "catalog", "rule": "todo",
                      "detail": "x"}]
-        modules = assess.summarise(findings, {"orders": 5, "catalog": 1}, {"orders": {"lines": 10, "comments": 2}})
+        modules = assess.summarise(findings, {"orders": 5, "catalog": 1}, {"orders": {"lines": 10, "comments": 2}},
+                                   {"orders": 3})
         self.assertEqual([row["module"] for row in modules], ["orders", "catalog"])
         self.assertEqual(modules[0]["comment_density"], 0.2)
         report = {"project": "shop", "commit": "abc", "base_package": BASE, "generated": "now", "days": 90,
                   "build_note": "", "test_contexts": {"spring_test_classes": 0, "distinct_contexts": 0,
                                                       "dirties_context": 0},
-                  "modules": modules, "findings": findings}
+                  "modules": modules, "findings": findings, "work_items": assess.work_items(findings),
+                  "report_path": "/tmp/r/report.json"}
         page = assess.render(report)
         self.assertIn("Method &lt;a&gt; calls &lt;b&gt;", page)
+        self.assertIn('value="' + report["work_items"][0]["id"] + '"', page)
+        self.assertIn('const report = "/tmp/r/report.json";', page)
         self.assertNotIn("http", page.split("<body>")[1].split("</svg>")[0].replace("http://www.w3", ""))
         json.dumps(report)
 

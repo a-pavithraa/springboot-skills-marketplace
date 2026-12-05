@@ -3,6 +3,7 @@
 
 Usage:
     python3 assess.py <project-dir> [--out <dir>] [--days 90] [--no-build]
+    python3 assess.py <project-dir> --check <item,...> --against <report.json>
 
 It checks out the project's last commit in a temporary git worktree, applies the harness there and runs baseline.py,
 which records what fails today: the classes NullAway rejects, the ArchUnit rule violations and the module-boundary
@@ -14,6 +15,11 @@ the tests start, and how often each module changed in the last --days days.
 
 It writes report.json and report.html to --out (default: a new folder in the system temp directory) and prints both
 paths. --no-build skips the worktree and the build, for a quick look at the signals alone.
+
+The report groups the findings into work items, one per rule and module, to hand to an agent with the fix-audit
+project skill. --check W-1,W-2 --against <earlier report.json> confirms them on the last commit: it exits 1 unless
+each item has no findings left, no new finding appeared under its rule or in its module, and the module kept all its
+test methods.
 """
 
 import argparse
@@ -49,6 +55,7 @@ CONSTRAINT = re.compile(r"do not (remove|change|delete|touch)|don't (remove|chan
                         r"must (run|be called|happen) (before|after)|\bIMPORTANT\b|\bNOTE:", re.I)
 WORKAROUND = re.compile(r"\b(TODO|FIXME|HACK|XXX)\b|workaround|for now|temporar(y|ily)", re.I)
 SUPPRESSION = re.compile(r"@SuppressWarnings|//\s*noinspection|NOPMD|NOSONAR")
+TEST_METHOD = re.compile(r"^\s*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property)\b", re.M)
 CODE_LIKE = re.compile(r"(;|\{|\})\s*$|^\s*(return|if|for|while|import|private|public|@\w+)\b")
 
 
@@ -259,14 +266,80 @@ def assess_gates(project: Path, base: str) -> tuple[list[dict], str]:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def summarise(findings: list[dict], churned: dict[str, int], density: dict[str, dict]) -> list[dict]:
-    """One row per module: findings per area, churn and comment density, the busiest and most flagged first."""
-    modules = {finding["module"] for finding in findings} | set(churned) | set(density)
+def test_counts(project: Path, base: str) -> dict[str, int]:
+    """Test methods per module, so a fix that deletes tests to clear a finding shows up."""
+    counts = Counter()
+    for source in (project / "src" / "test" / "java").rglob("*.java"):
+        module = module_of_path(source, project, base)
+        if module:
+            counts[module] += len(TEST_METHOD.findall(source.read_text(encoding="utf-8", errors="replace")))
+    return dict(counts)
+
+
+def work_items(findings: list[dict]) -> list[dict]:
+    """One item per rule and module, since a rule's findings in one module share a cause and are fixed together. A
+    gate finding is fixed in the code; a constraint comment is encoded as a test or type with the add-rule skill;
+    the other comment signals are pruned."""
+    grouped = defaultdict(list)
+    for finding in findings:
+        grouped[(finding["rule"], finding["module"])].append(finding)
+    items = []
+    for (rule, module), members in grouped.items():
+        kind = members[0]["kind"]
+        action = "fix" if kind == "gate" else "encode" if rule == "constraint-comment" else "prune"
+        items.append({"id": "W-" + finding_id(rule, module)[:8], "action": action, "kind": kind, "rule": rule,
+                      "module": module, "area": members[0]["area"], "count": len(members),
+                      "findings": [finding["id"] for finding in members]})
+    return sorted(items, key=lambda item: (item["kind"] != "gate", -item["count"], item["rule"], item["module"]))
+
+
+def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[str]]:
+    """Whether each wanted item of the previous report is fixed in this one, and nothing was moved or deleted to get
+    there: a new finding under the item's rule or in its module fails, as does a module with fewer test methods."""
+    items = {item["id"]: item for item in previous["work_items"]}
+    unknown = [item for item in wanted if item not in items]
+    if unknown:
+        return False, [f"unknown item {item}: not in the previous report" for item in unknown]
+    before = {finding["id"] for finding in previous["findings"]}
+    now = {item["id"]: item for item in report["work_items"]}
+    tests_before = {row["module"]: row["tests"] for row in previous["modules"]}
+    tests_now = {row["module"]: row["tests"] for row in report["modules"]}
+    lines, passed = [], not report["build_note"]
+    if report["build_note"]:
+        lines.append("FAIL the build didn't finish, so the gate findings are incomplete")
+    for item_id in wanted:
+        item = items[item_id]
+        left = now.get(item_id, {}).get("count", 0)
+        passed &= left == 0
+        lines.append(f"{'ok  ' if left == 0 else 'FAIL'} {item_id} {item['rule']} in {item['module']}: "
+                     f"{item['count']} before, {left} now")
+        moved = [finding for finding in report["findings"] if finding["id"] not in before
+                 and (finding["rule"] == item["rule"] or finding["module"] == item["module"])]
+        passed &= not moved
+        lines += [f"FAIL new {finding['rule']} in {finding['module']}: {finding['detail']}" for finding in moved]
+        dropped = tests_now.get(item["module"], 0) < tests_before.get(item["module"], 0)
+        passed &= not dropped
+        if dropped:
+            lines.append(f"FAIL {item['module']} has {tests_now.get(item['module'], 0)} test methods, "
+                         f"{tests_before[item['module']]} before")
+    others = [finding for finding in report["findings"] if finding["id"] not in before
+              and all(finding["rule"] != items[item]["rule"] and finding["module"] != items[item]["module"]
+                      for item in wanted)]
+    lines += [f"note new elsewhere: {finding['rule']} in {finding['module']}: {finding['detail']}"
+              for finding in others]
+    return passed, lines
+
+
+def summarise(findings: list[dict], churned: dict[str, int], density: dict[str, dict],
+              tests: dict[str, int]) -> list[dict]:
+    """One row per module: findings per area, churn, test methods and comment density, the busiest and most flagged
+    first."""
+    modules = {finding["module"] for finding in findings} | set(churned) | set(density) | set(tests)
     rows = []
     for module in modules:
         mine = [finding for finding in findings if finding["module"] == module]
         lines = density.get(module, {}).get("lines", 0)
-        rows.append({"module": module, "churn": churned.get(module, 0),
+        rows.append({"module": module, "churn": churned.get(module, 0), "tests": tests.get(module, 0),
                      "areas": {area: sum(1 for finding in mine if finding["area"] == area) for area in AREAS},
                      "gate_findings": sum(1 for finding in mine if finding["kind"] == "gate"),
                      "comment_density": round(density.get(module, {}).get("comments", 0) / lines, 3) if lines else 0})
@@ -275,7 +348,7 @@ def summarise(findings: list[dict], churned: dict[str, int], density: dict[str, 
 
 def render(report: dict) -> str:
     """A page that needs nothing from the network: a strip of totals, the module grid, churn against findings, and
-    every finding grouped by module and rule."""
+    the work items to hand to an agent, and every finding grouped by module and rule."""
     rows = report["modules"]
     peak = max([max(row["areas"].values()) for row in rows] + [1])
     totals = Counter(finding["area"] for finding in report["findings"])
@@ -290,7 +363,7 @@ def render(report: dict) -> str:
 
     grid = "".join(
         f'<tr><th><a href="#m-{html.escape(row["module"])}">{html.escape(row["module"])}</a></th>'
-        f'<td>{row["churn"]}</td>' + "".join(cell(row["areas"][area]) for area in AREAS)
+        f'<td>{row["churn"]}</td><td>{row["tests"]}</td>' + "".join(cell(row["areas"][area]) for area in AREAS)
         + f'<td>{row["comment_density"]:.0%}</td></tr>' for row in rows)
     max_churn = max([row["churn"] for row in rows] + [1])
     max_found = max([row["gate_findings"] for row in rows] + [1])
@@ -302,6 +375,10 @@ def render(report: dict) -> str:
     by_module = defaultdict(lambda: defaultdict(list))
     for finding in report["findings"]:
         by_module[finding["module"]][(finding["kind"], finding["rule"])].append(finding)
+    item_rows = "".join(
+        f'<tr><td><input type="checkbox" value="{item["id"]}" aria-label="Select {item["id"]}"></td>'
+        f'<td><code>{item["id"]}</code></td><td>{item["action"]}</td><td>{html.escape(item["rule"])}</td>'
+        f'<td>{html.escape(item["module"])}</td><td>{item["count"]}</td></tr>' for item in report["work_items"])
     details = "".join(
         f'<h3 id="m-{html.escape(module)}">{html.escape(module)}</h3>' + "".join(
             f'<details><summary><span class="{kind}">{kind}</span> {html.escape(rule)} ({len(items)})</summary><ul>'
@@ -337,13 +414,38 @@ harness were applied; signals are counted from the files and no gate checks them
 </div>
 <h2>Modules</h2>
 <p>Busiest and most flagged first. Churn counts commits in the last {report["days"]} days.</p>
-<table><tr><th>module</th><th>churn</th>{"".join(f"<th>{area}</th>" for area in AREAS)}<th>comments</th></tr>
+<table><tr><th>module</th><th>churn</th><th>tests</th>{"".join(f"<th>{area}</th>" for area in AREAS)}<th>comments</th></tr>
 {grid}</table>
 <h2>Churn against gate findings</h2>
 <p>Top right changes often and breaks many rules: start there.</p>
 <svg viewBox="0 0 600 290" width="600" role="img" aria-label="Churn against gate findings per module">
 <line x1="40" y1="260" x2="580" y2="260" stroke="#999"/><line x1="40" y1="20" x2="40" y2="260" stroke="#999"/>
 <text x="500" y="282">commits →</text><text x="4" y="14">findings ↑</text>{dots}</svg>
+<h2 id="items">Work items</h2>
+<p>One per rule and module. <b>fix</b> changes the code until the gate passes, <b>encode</b> turns a constraint
+comment into a test or type with the <code>add-rule</code> skill, <b>prune</b> deletes comments that only narrate or
+apologise. Tick the ones to hand to an agent, copy the command, and paste it into Claude Code (in Codex, start it with
+<code>$fix-audit</code>). The <code>fix-audit</code> skill comes with the harness: apply it first.</p>
+<p><button type="button" id="copy">Copy command</button> <code id="command">/fix-audit</code></p>
+<table><tr><th></th><th>item</th><th>action</th><th>rule</th><th>module</th><th>findings</th></tr>
+{item_rows}</table>
+<script>
+const report = {json.dumps(report.get("report_path", "report.json"))};
+const command = document.getElementById("command");
+const boxes = [...document.querySelectorAll("#items ~ table input[type=checkbox]")];
+const update = () => command.textContent = ["/fix-audit", report,
+  ...boxes.filter(box => box.checked).map(box => box.value)].join(" ");
+boxes.forEach(box => box.addEventListener("change", update));
+update();
+document.getElementById("copy").addEventListener("click", () => {{
+  navigator.clipboard.writeText(command.textContent).catch(() => {{
+    const range = document.createRange();
+    range.selectNodeContents(command);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  }});
+}});
+</script>
 <h2>Findings</h2>
 {details}
 </body></html>
@@ -356,7 +458,15 @@ def main():
     parser.add_argument("--out", help="Folder for report.json and report.html; default: a new temp folder")
     parser.add_argument("--days", type=int, default=90, help="How far back churn counts commits (default 90)")
     parser.add_argument("--no-build", action="store_true", help="Skip the worktree build; report the signals only")
+    parser.add_argument("--check", metavar="ITEMS",
+                        help="Comma-separated work item ids from --against: exit 1 unless each is fixed, with no new "
+                             "finding under its rule or in its module and no test method lost there")
+    parser.add_argument("--against", metavar="REPORT", help="The report.json the --check items come from")
     args = parser.parse_args()
+    if bool(args.check) != bool(args.against):
+        parser.error("--check and --against go together")
+    if args.check and args.no_build:
+        parser.error("--check needs the build: a gate item can't be confirmed fixed without it")
     sys.stdout.reconfigure(encoding="utf-8")
     project = Path(args.project).resolve()
     if run(["git", "rev-parse", "HEAD"], project).returncode != 0:
@@ -368,12 +478,15 @@ def main():
     comments, density = comment_signals(project, base)
     findings += comments
     churned = churn(project, base, args.days)
-    report = {"project": project.name, "commit": run(["git", "rev-parse", "--short", "HEAD"], project).stdout.strip(),
+    out = Path(args.out).resolve() if args.out else Path(tempfile.mkdtemp(prefix="springboot-assess-"))
+    report = {"project": project.name, "project_path": str(project), "assess_script": str(Path(__file__).resolve()),
+              "report_path": str(out / "report.json"),
+              "commit": run(["git", "rev-parse", "--short", "HEAD"], project).stdout.strip(),
               "base_package": base, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
               "days": args.days, "build_note": note, "test_contexts": test_contexts(project),
-              "modules": summarise(findings, churned, density), "findings": findings}
+              "modules": summarise(findings, churned, density, test_counts(project, base)), "findings": findings,
+              "work_items": work_items(findings)}
 
-    out = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="springboot-assess-"))
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     (out / "report.html").write_text(render(report), encoding="utf-8")
@@ -382,6 +495,11 @@ def main():
     if note:
         print(note)
     print(f"Report: {out / 'report.html'}\nData:   {out / 'report.json'}")
+    if args.check:
+        previous = json.loads(Path(args.against).read_text(encoding="utf-8"))
+        passed, lines = check(report, previous, [item.strip() for item in args.check.split(",") if item.strip()])
+        print("\n".join(lines))
+        sys.exit(0 if passed else 1)
 
 
 if __name__ == "__main__":

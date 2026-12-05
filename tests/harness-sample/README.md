@@ -11,7 +11,7 @@ A small Spring Boot 4.1.1 project with two modules (`catalog`, marked `@NullMark
 - `UnusedCodeTests` lets through a setter only a test calls, and `BuildSetupTests` a test-only HTTP client starter unless main code builds a client with it;
 - `ConfigurationKeysTests` fails on Actuator endpoints exposed on the public port, `LogLeakCheck` on a logged email address, and `CodeRulesTests` on `printStackTrace` and a hand-built OpenTelemetry bean;
 - `HandledFailureFilter` logs sync and async handled failures on a real server, and its test fails on a filter that skips async dispatches;
-- `assess.py`, run on a commit with a test that sleeps, a `System.out` and a `TODO`, reports all three in the `orders` module from a worktree, and leaves the checkout, its uncommitted change and its worktrees as they were;
+- `assess.py`, run on a commit with a test that sleeps, a `System.out` and a `TODO`, reports all three in the `orders` module from a worktree, and leaves the checkout, its uncommitted change and its worktrees as they were, and its `--check` passes the sleep item once the test waits without sleeping and fails it when the test is deleted instead;
 - rerunning `apply_harness.py` changes nothing;
 - on a copy that formats with Spring Java Format, the harness adds no Spotless and `verify` passes;
 - the Stop hook, on a real build, blocks a class that calls its own `@Async` method and lets the fixed code through;

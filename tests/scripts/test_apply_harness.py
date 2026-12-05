@@ -285,6 +285,8 @@ class ApplyHarnessTests(unittest.TestCase):
             rule = (root / skills_dir / "add-rule/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("src/test/java/com/acme/orders/<Rule>ArchRuleTests.java", rule)
             self.assertIn('resideOutsideOfPackage("com.acme.orders.access..")', rule)
+            audit = (root / skills_dir / "fix-audit/SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("Run `./mvnw verify`.", audit)
 
     def test_migration_skill_is_added_only_for_flyway_projects(self):
         root = self.project(STANDARD.replace("spring-boot-starter-webmvc", "spring-boot-starter-flyway"))
