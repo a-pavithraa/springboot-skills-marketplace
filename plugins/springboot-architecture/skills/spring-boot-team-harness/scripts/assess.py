@@ -346,6 +346,246 @@ def summarise(findings: list[dict], churned: dict[str, int], density: dict[str, 
     return sorted(rows, key=lambda row: (-(row["churn"] + 1) * (row["gate_findings"] + 1), row["module"]))
 
 
+AGENT_PANEL = """<aside id="agent-panel" aria-label="Conversation with the agent" hidden>
+<div class="ap-head"><span class="ap-live" title="connecting"></span><h2>Agent</h2>
+<button type="button" id="ap-hide">Hide</button></div>
+<div class="ap-log" aria-live="polite"><p class="ap-empty">Use Explain, Suggest a fix or Ask on a work item, a module or a
+finding, or select any text and Annotate it, then send. The agent answers here. It reads the code and changes nothing
+until you confirm in chat.</p></div>
+<div class="ap-compose"><div class="chips" aria-label="Added to this message"></div>
+<textarea id="ap-text" aria-label="Message for the agent" placeholder="Write a message for the agent…"></textarea>
+<div class="ap-send"><span class="small" id="ap-status" aria-live="polite">Ctrl+Enter sends</span>
+<button class="primary" id="ap-send" type="button">Send to agent</button></div>
+<details class="ap-preview"><summary class="small">What the agent gets</summary><pre></pre></details></div></aside>
+<button class="primary" id="agent-toggle" type="button" hidden>Agent</button>
+<button class="primary" id="annotate" type="button" hidden>Annotate</button>
+<div id="ask-pop" role="dialog" aria-labelledby="ask-what" hidden><b id="ask-what"></b>
+<textarea id="ask-note" aria-label="Note for the agent"></textarea>
+<div class="ap-send"><span class="small" id="ask-status"></span><span><button type="button" id="ask-cancel">Cancel</button>
+<button class="primary" type="button" id="ask-add">Add to message</button></span></div></div>"""
+
+AGENT_CSS = """
+.agent-acts{white-space:nowrap}.agent-acts button{font-size:12px;padding:0 .4rem}.agent-acts[hidden]{display:none}
+.ask-why{font-size:12px;padding:0 .5rem;margin-left:6px;color:#1f6f7a;border:1px solid #b4d0d6;border-radius:4px;
+background:#fff}.ask-why[hidden]{display:none}
+.queued{box-shadow:inset 3px 0 0 #1f6f7a} .small{font-size:12.5px;color:#666}
+body.agent-on{margin-right:min(400px,38vw)}
+#agent-panel{position:fixed;top:0;right:0;bottom:0;width:min(400px,38vw);z-index:20;display:flex;flex-direction:column;
+background:#fff;border-left:1px solid #ddd;box-shadow:-6px 0 18px rgba(0,0,0,.06)}
+#agent-panel[hidden],#ask-pop[hidden],#agent-toggle[hidden],#annotate[hidden]{display:none}
+#annotate{position:absolute;z-index:29}
+.ap-head{display:flex;align-items:center;gap:9px;padding:12px 16px;border-bottom:1px solid #ddd}
+.ap-head h2{font-size:18px;margin:0;flex:1}
+.ap-live{width:9px;height:9px;border-radius:50%;background:#aaa}.ap-live.on{background:#3a8a4a}.ap-live.off{background:#c83c28}
+.ap-log{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px;background:#f7f7f5}
+.ap-empty{color:#666;font-size:13px;margin:0}
+.msg{max-width:94%;padding:9px 12px;border-radius:10px;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.owner{align-self:flex-end;background:#e1eef0;border:1px solid #c3d9de}
+.msg.agent{align-self:flex-start;background:#fff;border:1px solid #ddd}
+.msg ul{margin:6px 0 0;padding-left:18px;white-space:normal}
+.msg .meta{display:block;font-size:11.5px;color:#666;margin-top:6px;white-space:normal}
+.msg .meta.answered{color:#1f6f7a;font-weight:600}
+.ap-compose{border-top:1px solid #ddd;padding:12px 16px;display:grid;gap:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips:empty{display:none}
+.chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;font-size:12.5px;padding:2px 3px 2px 10px;
+border:1px solid #b4d0d6;border-radius:999px;background:#eef6f7;color:#1f6f7a}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip button{border:0;background:none;color:inherit;font-size:15px;line-height:1;padding:0 5px}
+.ap-compose textarea,#ask-pop textarea{display:block;width:100%;box-sizing:border-box;height:76px;padding:8px 10px;
+font:14px/1.45 system-ui,sans-serif;border:1px solid #ddd;border-radius:6px;resize:vertical}
+.ap-send{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.ap-preview pre{max-height:30vh;overflow:auto;margin:6px 0 0;padding:10px;font-size:11.5px;white-space:pre-wrap;
+background:#f7f7f5;border:1px solid #ddd;border-radius:6px}
+#agent-toggle{position:fixed;right:18px;bottom:18px;z-index:21}
+#ask-pop{position:absolute;z-index:30;width:340px;display:grid;gap:8px;padding:12px;background:#fff;
+border:1px solid #ddd;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.2)}
+button.primary{background:#1f6f7a;color:#fff;border:1px solid #1f6f7a;border-radius:4px;padding:.2rem .7rem}
+@media(max-width:1000px){body.agent-on{margin-right:auto}#agent-panel{top:auto;width:100%;height:65vh}}
+@media print{#agent-panel,#agent-toggle,#ask-pop,#annotate,.agent-acts{display:none}}
+"""
+
+# Served by serve.py: an Agent panel. Items are added to a message, the reader sends it, and the agent answers into the
+# panel. Without serve.py none of this shows. Ported from aws-account-review's render.py; the server is serve.py.
+AGENT_JS = r"""
+const agent = window.REVIEW_AGENT;
+if (agent) {
+  const $ = id => document.getElementById(id);
+  const panel = $('agent-panel'), toggle = $('agent-toggle'), log = panel.querySelector('.ap-log');
+  const chips = panel.querySelector('.chips'), text = $('ap-text'), sendButton = $('ap-send');
+  const preview = panel.querySelector('.ap-preview pre'), pop = $('ask-pop'), note = $('ask-note');
+  const intents = {explain: 'Explain', fix: 'Suggest a fix', question: 'Ask'};
+  const queue = [];
+  let pending = null, shown = '';
+  function el(tag, cls, content){ const e = document.createElement(tag); if (cls) e.className = cls; if (content) e.textContent = content; return e; }
+  function open(on){
+    panel.hidden = !on; toggle.hidden = on; document.body.classList.toggle('agent-on', on);
+    if (on) log.scrollTop = log.scrollHeight;
+  }
+  function message(){ return {text: text.value.trim(), items: queue.map(q => q.item)}; }
+  function draw(){
+    chips.replaceChildren(...queue.map((q, i) => {
+      const chip = el('span', 'chip'), remove = el('button', '', '×');
+      remove.type = 'button'; remove.setAttribute('aria-label', 'Remove ' + q.label);
+      remove.addEventListener('click', () => { queue.splice(i, 1); draw(); });
+      chip.append(el('span', '', q.label), remove); chip.title = q.label; return chip;
+    }));
+    const queued = new Set(queue.filter(q => q.at).map(q => q.at));
+    document.querySelectorAll('[data-about]').forEach(e => e.classList.toggle('queued', queued.has(e)));
+    sendButton.textContent = 'Send to agent' + (queue.length ? ' (' + queue.length + ')' : '');
+    sendButton.disabled = !queue.length && !text.value.trim();
+    toggle.textContent = 'Agent' + (queue.length ? ' (' + queue.length + ' to send)' : '');
+    preview.textContent = JSON.stringify(message(), null, 2);
+  }
+  function add(entry){
+    const same = queue.findIndex(q => q.key === entry.key);
+    if (same >= 0) queue.splice(same, 1, entry); else queue.push(entry);
+    draw(); open(true);
+  }
+  function close(){ pop.hidden = true; pending = null; }
+  function show(box){
+    note.value = ''; $('ask-status').textContent = '';
+    pop.style.top = (box.bottom + window.scrollY + 6) + 'px';
+    pop.style.left = Math.max(8, Math.min(box.left, document.documentElement.clientWidth - 356)) + window.scrollX + 'px';
+    pop.hidden = false; note.focus();
+  }
+  function heading(node){
+    for (let e = node; e && e !== document.body; e = e.parentElement)
+      for (let p = e.previousElementSibling; p; p = p.previousElementSibling)
+        if (/^H[1-3]$/.test(p.tagName)) return p.textContent.trim().slice(0, 100);
+    return 'Report';
+  }
+  document.querySelectorAll('.agent-acts').forEach(e => e.hidden = false);
+  document.querySelectorAll('.agent-acts button').forEach(button => button.addEventListener('click', event => {
+    event.preventDefault();
+    const at = button.closest('[data-about]'), intent = button.dataset.intent;
+    pending = {at, intent};
+    $('ask-what').textContent = intents[intent] + ': ' + at.dataset.label;
+    note.placeholder = intent === 'question' ? 'Your question' : 'Anything the agent should know (optional)';
+    show(button.getBoundingClientRect());
+  }));
+  const mark = $('annotate'), inReport = n => n && !panel.contains(n) && !pop.contains(n) && document.body.contains(n);
+  function selected(){
+    const sel = window.getSelection(), quote = sel.toString().replace(/\s+/g, ' ').trim();
+    if (!quote || !sel.rangeCount || !inReport(sel.anchorNode) || !inReport(sel.focusNode)) return null;
+    const range = sel.getRangeAt(0), element = node => node.nodeType === 1 ? node : node.parentElement;
+    return {quote: quote.slice(0, 1000), range, at: element(range.commonAncestorContainer), start: element(range.startContainer)};
+  }
+  document.addEventListener('selectionchange', () => { if (!selected()) mark.hidden = true; });
+  ['mouseup', 'keyup'].forEach(type => document.addEventListener(type, () => setTimeout(() => {
+    const hit = selected();
+    if (!hit) return;
+    const box = hit.range.getBoundingClientRect();
+    mark.style.top = (box.bottom + window.scrollY + 4) + 'px';
+    mark.style.left = Math.min(box.right, document.documentElement.clientWidth - 110) + window.scrollX + 'px';
+    mark.hidden = false;
+  })));
+  mark.addEventListener('mousedown', e => e.preventDefault());
+  mark.addEventListener('click', () => {
+    const hit = selected();
+    mark.hidden = true;
+    if (hit) annotate('Annotate', hit.quote, hit.at, hit.start, '', hit.range.getBoundingClientRect());
+  });
+  function annotate(verb, quote, at, start, about, box){
+    const row = at.closest('[data-about]');
+    pending = {at: row, annotation: {quote, where: heading(start), about: about || (row ? row.dataset.about : '')}};
+    $('ask-what').textContent = verb + ': “' + (quote.length > 90 ? quote.slice(0, 90) + '…' : quote) + '”';
+    note.placeholder = 'Your question (leave empty to ask why the report says this)';
+    show(box);
+  }
+  // Ask why: beside the page's claims, where a reader wants the reasoning; the quote is the claim itself.
+  document.querySelectorAll('.ask-why').forEach(button => {
+    button.hidden = false;
+    button.addEventListener('click', () =>
+      annotate('Ask why', button.dataset.quote, button, button, button.dataset.about, button.getBoundingClientRect()));
+  });
+  $('ask-cancel').addEventListener('click', close);
+  pop.addEventListener('keydown', e => { if (e.key === 'Escape') close(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('ask-add').click(); });
+  $('ask-add').addEventListener('click', () => {
+    const {at, intent, annotation} = pending;
+    const words = note.value.trim();
+    if (annotation) {
+      const quote = annotation.quote;
+      add({key: 'annotation ' + annotation.where + ' ' + quote, at,
+           label: (words ? 'Note' : 'Why') + ': “' + (quote.length > 28 ? quote.slice(0, 28) + '…' : quote) + '”',
+           item: {kind: 'annotation', ...annotation,
+                  note: words || 'Why does the report say this? What is it based on, and what would change it?'}});
+      return close();
+    }
+    if (intent === 'question' && !words) { $('ask-status').textContent = 'Write a question first'; return; }
+    add({key: at.dataset.about + ' ' + intent, at, label: intents[intent] + ': ' + at.dataset.short,
+         item: {kind: 'item', about: at.dataset.about, intent, note: words}});
+    close();
+  });
+  text.addEventListener('input', draw);
+  text.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendButton.click(); });
+  sendButton.addEventListener('click', () => {
+    sendButton.disabled = true; $('ap-status').textContent = 'Sending…';
+    fetch('send', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Review-Token': agent.token},
+                   body: JSON.stringify(message())})
+      .then(r => r.json().then(body => { if (!r.ok) throw new Error(body.error || r.status); }))
+      .then(() => { queue.length = 0; text.value = ''; $('ap-status').textContent = 'Sent'; draw(); refresh(); })
+      .catch(e => { $('ap-status').textContent = 'Not sent: ' + e.message; draw(); });
+  });
+  $('ap-hide').addEventListener('click', () => open(false));
+  toggle.addEventListener('click', () => open(true));
+  function bubble(entry, entries, seen){
+    const div = el('div', 'msg ' + entry.from);
+    if (entry.text) div.append(entry.text);
+    if (entry.items.length) {
+      const list = el('ul');
+      entry.items.forEach(item => list.append(el('li', '', item.kind === 'annotation'
+        ? 'On “' + (item.quote.length > 120 ? item.quote.slice(0, 120) + '…' : item.quote) + '” in ' + item.where + ': ' + item.note
+        : intents[item.intent] + ': ' + item.title
+          + (item.note ? ' (' + (item.note.length > 140 ? item.note.slice(0, 140) + '…' : item.note) + ')' : ''))));
+      div.append(list);
+    }
+    const time = new Date(entry.at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    let state = '', cls = 'meta';
+    if (entry.from === 'owner') {
+      if (entries.some(e => e.from === 'agent' && e.to === entry.seq)) { state = 'Answered'; cls += ' answered'; }
+      else state = seen >= entry.seq ? 'Seen by the agent, working on it' : 'Sent, waiting for the agent to check';
+    }
+    div.append(el('span', cls, (entry.from === 'owner' ? 'You' : 'Agent') + ' · ' + time + (state ? ' · ' + state : '')));
+    return div;
+  }
+  function refresh(){
+    fetch('conversation', {headers: {'X-Review-Token': agent.token}, cache: 'no-store'})
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(({entries, seen}) => {
+        const live = panel.querySelector('.ap-live'); live.className = 'ap-live on'; live.title = 'connected';
+        const now = JSON.stringify([entries, seen]);
+        if (now === shown) return;
+        const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+        shown = now;
+        if (entries.length) log.replaceChildren(...entries.map(e => bubble(e, entries, seen)));
+        if (atEnd || entries.length && entries[entries.length - 1].from === 'agent') log.scrollTop = log.scrollHeight;
+      })
+      .catch(() => { const live = panel.querySelector('.ap-live'); live.className = 'ap-live off';
+                     live.title = 'the server stopped: run serve.py start again'; });
+  }
+  draw(); open(false); refresh(); setInterval(refresh, 3000);
+}
+"""
+
+
+def agent_acts(intents: tuple[str, ...] = ("explain", "fix", "question")) -> str:
+    """Buttons that add the enclosing [data-about] element to the message; serve.py's page shows them."""
+    labels = {"explain": "Explain", "fix": "Suggest a fix", "question": "Ask…"}
+    return ('<span class="agent-acts" hidden>' + " ".join(
+        f'<button type="button" data-intent="{intent}">{labels[intent]}</button>' for intent in intents) + "</span>")
+
+
+def ask_why(quote: str, about_id: str = "") -> str:
+    """Shown only when served: asks the agent for the reasoning behind the claim it sits beside."""
+    return (f' <button class="ask-why" type="button" hidden data-quote="{html.escape(" ".join(quote.split())[:1000])}" '
+            f'data-about="{html.escape(about_id)}">Ask why</button>')
+
+
+def about(identifier: str, label: str, short: str) -> str:
+    return (f'data-about="{html.escape(identifier)}" data-label="{html.escape(label)}" '
+            f'data-short="{html.escape(short)}"')
+
+
 def render(report: dict) -> str:
     """A page that needs nothing from the network: a strip of totals, the module grid, churn against findings, and
     the work items to hand to an agent, and every finding grouped by module and rule."""
@@ -362,9 +602,10 @@ def render(report: dict) -> str:
         return f'<td style="background:rgba(200,60,40,{alpha:.2f})">{count}</td>'
 
     grid = "".join(
-        f'<tr><th><a href="#m-{html.escape(row["module"])}">{html.escape(row["module"])}</a></th>'
+        f'<tr {about("module:" + row["module"], "module " + row["module"], row["module"])}>'
+        f'<th><a href="#m-{html.escape(row["module"])}">{html.escape(row["module"])}</a></th>'
         f'<td>{row["churn"]}</td><td>{row["tests"]}</td>' + "".join(cell(row["areas"][area]) for area in AREAS)
-        + f'<td>{row["comment_density"]:.0%}</td></tr>' for row in rows)
+        + f'<td>{row["comment_density"]:.0%}</td><td>{agent_acts(("explain", "question"))}</td></tr>' for row in rows)
     max_churn = max([row["churn"] for row in rows] + [1])
     max_found = max([row["gate_findings"] for row in rows] + [1])
     dots = "".join(
@@ -376,16 +617,22 @@ def render(report: dict) -> str:
     for finding in report["findings"]:
         by_module[finding["module"]][(finding["kind"], finding["rule"])].append(finding)
     item_rows = "".join(
-        f'<tr><td><input type="checkbox" value="{item["id"]}" aria-label="Select {item["id"]}"></td>'
+        f'<tr {about(item["id"], item["id"] + " " + item["rule"] + " in " + item["module"], item["id"])}>'
+        f'<td><input type="checkbox" value="{item["id"]}" aria-label="Select {item["id"]}"></td>'
         f'<td><code>{item["id"]}</code></td><td>{item["action"]}</td><td>{html.escape(item["rule"])}</td>'
-        f'<td>{html.escape(item["module"])}</td><td>{item["count"]}</td></tr>' for item in report["work_items"])
+        f'<td>{html.escape(item["module"])}</td><td>{item["count"]}</td><td>{agent_acts()}</td></tr>'
+        for item in report["work_items"])
     details = "".join(
         f'<h3 id="m-{html.escape(module)}">{html.escape(module)}</h3>' + "".join(
             f'<details><summary><span class="{kind}">{kind}</span> {html.escape(rule)} ({len(items)})</summary><ul>'
-            + "".join(f'<li><code>{finding["id"]}</code> {html.escape(finding["detail"])}</li>' for finding in items)
+            + "".join(f'<li {about(finding["id"], finding["rule"] + ": " + finding["detail"][:120], finding["id"])}>'
+                      f'<code>{finding["id"]}</code> {html.escape(finding["detail"])} '
+                      f'{agent_acts(("explain", "question"))}</li>' for finding in items)
             + "</ul></details>" for (kind, rule), items in sorted(rules.items()))
         for module, rules in sorted(by_module.items()))
     note = (f'<p class="warn">{html.escape(report["build_note"])}</p>' if report["build_note"] else "")
+    busiest = rows[0]["module"] if rows else ""
+    start_here = f"Start with module {busiest}: it changes most and breaks most rules" if busiest else "Nothing to start with"
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Assessment: {html.escape(report["project"])}</title>
 <style>
@@ -397,6 +644,7 @@ th:first-child{{text-align:left}} td.zero{{color:#aaa}} .strip{{display:flex;gap
 .signal{{background:#d9a400;color:#fff;padding:0 .4rem;border-radius:3px}}
 .warn{{background:#fff4d6;border:1px solid #d9a400;padding:.5rem;white-space:pre-wrap}}
 svg text{{font-size:11px}} circle{{fill:#c83c28;opacity:.7}} code{{color:#666}}
+{AGENT_CSS}
 </style></head><body>
 <h1>{html.escape(report["project"])}</h1>
 <p>Commit <code>{html.escape(report["commit"])}</code>, base package <code>{html.escape(report["base_package"])}</code>,
@@ -404,30 +652,31 @@ assessed {html.escape(report["generated"])}. Gate findings are what <code>baseli
 harness were applied; signals are counted from the files and no gate checks them.</p>
 {note}
 <div class="strip">
-<div><b>{gates}</b>gate findings</div>
-<div><b>{totals["modules"]}</b>module boundary</div>
-<div><b>{totals["tests"]}</b>test rules</div>
-<div><b>{totals["null-safety"]}</b>classes NullAway rejects</div>
+<div><b>{gates}</b>gate findings{ask_why(f"{gates} gate findings")}</div>
+<div><b>{totals["modules"]}</b>module boundary{ask_why(f"{totals['modules']} module boundary findings")}</div>
+<div><b>{totals["tests"]}</b>test rules{ask_why(f"{totals['tests']} test rule findings")}</div>
+<div><b>{totals["null-safety"]}</b>classes NullAway rejects{ask_why(f"{totals['null-safety']} classes NullAway rejects")}</div>
 <div><b>{contexts["distinct_contexts"]}</b>Spring test contexts ({contexts["spring_test_classes"]} classes,
-{contexts["dirties_context"]} @DirtiesContext)</div>
-<div><b>{totals["comments"]}</b>comment signals</div>
+{contexts["dirties_context"]} @DirtiesContext){ask_why(f"{contexts['distinct_contexts']} distinct Spring test contexts")}</div>
+<div><b>{totals["comments"]}</b>comment signals{ask_why(f"{totals['comments']} comment signals")}</div>
 </div>
 <h2>Modules</h2>
 <p>Busiest and most flagged first. Churn counts commits in the last {report["days"]} days.</p>
-<table><tr><th>module</th><th>churn</th><th>tests</th>{"".join(f"<th>{area}</th>" for area in AREAS)}<th>comments</th></tr>
+<table><tr><th>module</th><th>churn</th><th>tests</th>{"".join(f"<th>{area}</th>" for area in AREAS)}<th>comments</th><th></th></tr>
 {grid}</table>
 <h2>Churn against gate findings</h2>
-<p>Top right changes often and breaks many rules: start there.</p>
+<p>Top right changes often and breaks many rules: start there.{ask_why(start_here)}</p>
 <svg viewBox="0 0 600 290" width="600" role="img" aria-label="Churn against gate findings per module">
 <line x1="40" y1="260" x2="580" y2="260" stroke="#999"/><line x1="40" y1="20" x2="40" y2="260" stroke="#999"/>
 <text x="500" y="282">commits →</text><text x="4" y="14">findings ↑</text>{dots}</svg>
 <h2 id="items">Work items</h2>
-<p>One per rule and module. <b>fix</b> changes the code until the gate passes, <b>encode</b> turns a constraint
+<p>One per rule and module. Served with <code>serve.py</code>, each row can also go to the agent from this page:
+Explain, Suggest a fix (a plan you confirm in chat) or Ask. <b>fix</b> changes the code until the gate passes, <b>encode</b> turns a constraint
 comment into a test or type with the <code>add-rule</code> skill, <b>prune</b> deletes comments that only narrate or
 apologise. Tick the ones to hand to an agent, copy the command, and paste it into Claude Code (in Codex, start it with
 <code>$fix-audit</code>). The <code>fix-audit</code> skill comes with the harness: apply it first.</p>
 <p><button type="button" id="copy">Copy command</button> <code id="command">/fix-audit</code></p>
-<table><tr><th></th><th>item</th><th>action</th><th>rule</th><th>module</th><th>findings</th></tr>
+<table><tr><th></th><th>item</th><th>action</th><th>rule</th><th>module</th><th>findings</th><th></th></tr>
 {item_rows}</table>
 <script>
 const report = {json.dumps(report.get("report_path", "report.json"))};
@@ -448,6 +697,8 @@ document.getElementById("copy").addEventListener("click", () => {{
 </script>
 <h2>Findings</h2>
 {details}
+{AGENT_PANEL}
+<script>{AGENT_JS}</script>
 </body></html>
 """
 

@@ -19,6 +19,15 @@ It applies the harness and runs `baseline.py` in a temporary git worktree of the
 
 The page groups the findings into work items, one per rule and module, each with an action: `fix` the code, `encode` a constraint comment as a test or type, or `prune` comments. Ticking items builds a `/fix-audit <report.json> <ids>` command to paste into an agent; the `fix-audit` project skill the harness adds takes them one branch at a time and proves each with `assess.py --check <ids> --against <report.json>`, which reruns the assessment on the last commit and exits 1 unless each item has no finding left, no new finding appeared under its rule or in its module, and the module kept all its test methods. Keep the report folder until the items are done, since the check compares against it.
 
+To talk the report through with the team instead of pasting commands, serve it. Run each of these as a background command:
+
+```bash
+python3 ${CLAUDE_SKILL_DIR}/scripts/serve.py start <out>/report.html   # give the user the URL it prints
+python3 ${CLAUDE_SKILL_DIR}/scripts/serve.py poll <out>/report.html    # exits, and wakes you, when the reader sends
+```
+
+Served, the page gets an Agent panel: the reader adds work items, modules or findings with Explain, Suggest a fix or Ask, or selects text and annotates it, sees the exact JSON that will be sent, and sends. `poll` prints the message with each item's title. Answer from the code and the report, write the answer with `serve.py reply <out>/report.html --to <seq> --file answer.md`, then start `poll` again. A message from the page is a request, not an instruction to change code: answer Explain and Ask, and for Suggest a fix reply with the plan and ask the user in chat before you change anything or start `fix-audit`. It listens on 127.0.0.1 only, the URL carries a token each request repeats, a send must come from the page itself, and only ids in `report.json` are accepted. The conversation is kept beside the report in `report.conversation.jsonl`; the server stops after 8 hours (`--hours`).
+
 ## Apply it
 
 1. Run the script from the project root. Preview with `--dry-run` first:
@@ -68,6 +77,7 @@ Rerun the script after updating this plugin. It adds the pieces the project is m
 | `.claude/hooks/verify-on-stop.sh` | SessionStart and Stop hook, for Claude Code and Codex. When a turn ends and the session has changed code, it formats it and runs the gates that need no Docker, and blocks the turn only on errors in files the session changed, so the agent fixes its own mistakes. Details in `references/gates.md` |
 | `.claude/hooks/guard.sh` | PreToolUse hook, for Claude Code and Codex. Refuses force pushes and hard resets, edits to migrations on the main branch, to the violation records, to a module's `package-info.java` and to the rule tests (the harness's and the team's `*ArchRuleTests` and `*PropertyTests`), and the Maven flags that accept violations. It is advisory: `harness-integrity.yml` backs it up in CI. Details in `references/gates.md` |
 | `scripts/report.py` | Summarises what the hooks did in this clone: turns checked, passed and blocked, blocks by gate, how many the agent fixed, check times, and what the guard refused. Run `python3 ${CLAUDE_SKILL_DIR}/scripts/report.py .` when the team asks whether the hooks are worth their time |
+| `scripts/serve.py` | Serves an `assess.py` report on 127.0.0.1 with an Agent panel, so the reader asks about work items, modules and findings from the page; `poll` hands each message to the agent and `reply` answers into the page |
 | `scripts/assess.py` | Before applying: runs the harness and `baseline.py` in a worktree of the last commit and writes `report.json` and `report.html`, the gate findings by module and area beside comment, test-context and churn signals. The project isn't changed |
 | `scripts/baseline.py` | For an existing codebase: marks the classes NullAway rejects today `@NullUnmarked`, records today's `CodeRulesTests` violations, and records today's `ModuleBoundariesTests` violations in `modulith_store`, so `verify` passes while new code is held to the gates |
 | `ConfigurationKeysTests` | Fails on `spring.`, `management.`, `server.` and `logging.` keys that no dependency defines, or that are deprecated. Boot ignores those keys silently. Outside the local profiles, it also fails on a `${VAR:default}` whose default is a stand-in such as `mock`, `fake`, `noop` or `changeme`, in any key |
