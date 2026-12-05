@@ -1414,6 +1414,52 @@ else fail "HandledFailureFilter: sync or async failure missed"; grep -E "Tests r
 perl -pi -e 's|return false;|return true;|' src/main/java/com/acme/shop/HandledFailureFilter.java
 expect_failure "HandledFailureTests: a filter that skips async dispatches" 'aHandledAsyncFailure' test -Dtest=HandledFailureTests -Dsurefire.failIfNoSpecifiedTests=false
 
+# assess.py reports what the harness would record on a commit, from a worktree, and leaves the checkout alone. The
+# commit already holds violation records from the checks above; assess.py reports past them.
+cat > src/main/java/com/acme/shop/orders/Loud.java <<'JAVA'
+package com.acme.shop.orders;
+
+class Loud {
+    // TODO stop shouting
+    void shout() {
+        System.out.println("hi");
+    }
+}
+JAVA
+mkdir -p src/test/java/com/acme/shop/orders
+cat > src/test/java/com/acme/shop/orders/SleepyTests.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.junit.jupiter.api.Test;
+
+class SleepyTests {
+    @Test
+    void waits() throws InterruptedException {
+        Thread.sleep(1);
+    }
+}
+JAVA
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm planted
+echo "// uncommitted" >> src/main/java/com/acme/shop/orders/Loud.java
+before=$(git status --porcelain)
+assessed=$(mktemp -d)
+if python3 "$HARNESS/assess.py" . --out "$assessed" > "$assessed/assess.log" 2>&1 \
+  && python3 - "$assessed/report.json" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+found = {(f["rule"], f["module"]) for f in report["findings"]}
+wanted = {("CodeRulesTests.testsWaitForWhatTheyNeed", "orders"), ("CodeRulesTests.codeLogsInsteadOfPrinting", "orders"),
+          ("workaround-comment", "orders")}
+missing = wanted - found
+assert not missing, f"missing {missing}; found {sorted(found)}; note {report['build_note']}"
+assert not report["build_note"], report["build_note"]
+PY
+then pass "assess.py: reports the planted test and print rules and the TODO from a worktree"
+else fail "assess.py: report incomplete"; tail -30 "$assessed/assess.log"; fi
+if [ "$(git status --porcelain)" = "$before" ] && [ "$(git worktree list | wc -l)" -eq 1 ]; then pass "assess.py: leaves the checkout and its worktrees as they were"
+else fail "assess.py: changed the checkout or left a worktree"; git status --porcelain; git worktree list; fi
+git reset -q --hard HEAD~1 && git clean -qfd && rm -rf "$assessed"
+
 # A project on Spring Java Format keeps it: the harness adds no Spotless, and its formatter's own check passes.
 FORMATTED=$(mktemp -d)
 cp -r "$HERE/project/." "$FORMATTED/"
