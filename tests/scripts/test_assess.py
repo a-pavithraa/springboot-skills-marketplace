@@ -6,12 +6,15 @@ Run from the repository root:
 
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[2] / (
     "plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/assess.py")
@@ -39,6 +42,13 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(assess.module_of_path(root / "src/test/java/com/acme/shop/catalog/T.java", root, BASE), "catalog")
         self.assertEqual(assess.module_of_path(root / "src/main/java/com/acme/shop/App.java", root, BASE), "(root)")
         self.assertIsNone(assess.module_of_path(root / "pom.xml", root, BASE))
+
+    def test_a_package_that_only_groups_modules_is_looked_through(self):
+        root = Path(tempfile.mkdtemp())
+        self.assertEqual(assess.module_of_class("com.acme.shop.modules.billing.service.Invoices", BASE), "billing")
+        self.assertEqual(assess.module_of_class("com.acme.shop.modules.Shared", BASE), "modules")
+        self.assertEqual(assess.module_of_path(root / "src/main/java/com/acme/shop/features/auth/Login.java", root,
+                                               BASE), "auth")
 
 
 class GateFindingTests(unittest.TestCase):
@@ -69,7 +79,8 @@ class GateFindingTests(unittest.TestCase):
             "src/test/resources/archunit_store/9b1c": "Class <com.acme.shop.Odd> is strange\n",
             "src/test/resources/modulith_store": "cycle|catalog,orders\ndependency|billing|orders\n"
                                                 "internal|Module 'billing' depends on non-exposed type x\n"})
-        self.output = ("NullAway: marked 1 classes @NullUnmarked\n  src/main/java/com/acme/shop/orders/Ledger.java\n"
+        self.output = ("NullAway: marked @NullUnmarked in 1 files: 0 whole classes, 2 methods or constructors\n"
+                       "  src/main/java/com/acme/shop/orders/Ledger.java: total, Ledger\n"
                        "ArchUnit: recorded today's violations\n")
         self.findings = assess.gate_findings(self.root, BASE, self.output)
 
@@ -94,6 +105,34 @@ class GateFindingTests(unittest.TestCase):
                                    ("ModuleBoundariesTests.internal", "billing")])
         self.assertEqual([(finding["module"], finding["area"]) for finding in self.by_rule("NullAway")],
                          [("orders", "null-safety")])
+        self.assertEqual("src/main/java/com/acme/shop/orders/Ledger.java is rejected by NullAway today",
+                         self.by_rule("NullAway")[0]["detail"])
+        explained = assess.gate_findings(self.root, BASE, self.output + (
+            "NullAway: first error per file\n  src/main/java/com/acme/shop/orders/Ledger.java:12: "
+            "dereferenced expression total() is @Nullable\n"))
+        self.assertEqual("src/main/java/com/acme/shop/orders/Ledger.java:12: NullAway: dereferenced expression "
+                         "total() is @Nullable", [f for f in explained if f["rule"] == "NullAway"][0]["detail"])
+        whole = assess.gate_findings(self.root, BASE, "NullAway: marked @NullUnmarked in 1 files: 1 whole classes, "
+                                     "0 methods or constructors\n  src/main/java/com/acme/shop/orders/Ledger.java (class)\n")
+        self.assertEqual(["src/main/java/com/acme/shop/orders/Ledger.java is rejected by NullAway today"],
+                         [f["detail"] for f in whole if f["rule"] == "NullAway"])
+
+    def test_a_modulith_violation_belongs_to_the_calling_class_inside_a_container_package(self):
+        write(self.root, {"src/test/resources/modulith_store":
+                          "internal|Module 'modules' depends on non-exposed type com.acme.shop.common.web.Page within "
+                          "module 'common'! Method <com.acme.shop.modules.billing.Invoices.list()> calls method "
+                          "<com.acme.shop.common.web.Page.of()>\n"
+                          "internal|Module 'bootstrap' depends on non-exposed type x! Field <com.acme.shop.Seed.users> "
+                          "has type <y>\ncycle|common,modules\n"
+                          "internal|Module 'modules.agent' depends on non-exposed type com.acme.shop.common.Audit within "
+                          "module 'common'! AgentService declares constructor AgentService(Audit)\n"
+                          "leak|com.acme.shop.modules.ai.Assist.<init>(com.acme.shop.modules.client.Clients)\n"
+                          "cycle|modules.billing,modules.orders\n"})
+        modules = [finding["module"] for finding in assess.gate_findings(self.root, BASE, "")
+                   if finding["area"] == "modules"]
+        self.assertEqual(modules, ["billing", "bootstrap", "common", "agent", "ai", "billing"])
+        self.assertEqual(assess.first_class("Method <com.acme.shop.orders.Order$Line.total()>", BASE),
+                         "com.acme.shop.orders.Order")
 
     def test_ids_are_stable_and_distinct(self):
         again = assess.gate_findings(self.root, BASE, self.output)
@@ -129,6 +168,136 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(density["orders"]["comments"], 4)
         self.assertTrue(findings[0]["detail"].startswith("src/main/java/com/acme/shop/orders/Ledger.java:5: "))
 
+    def test_prose_is_not_code_and_a_temporary_password_is_not_a_workaround(self):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Ledger.java": """\
+            package com.acme.shop.orders;
+
+            class Ledger {
+                // A user given a temporary password must change it first.
+                // @PostLoad guard still enforces isolation for anything that is loaded.
+                // for this agent (W-01); otherwise fall back to the proxy
+                // mechanism changes. (its PK is IDENTITY, so Hibernate can't batch its inserts;
+                // get customer input (plays the menu prompt on voice) -> per-digit branch
+                // a temporary fix until the provider sends the field
+                // orders.forEach(order -> ledger.add(order));
+                // return total;
+                @SuppressWarnings("unchecked")
+                Object a;
+                @SuppressWarnings("unchecked")
+                Object b;
+            }
+            """})
+        findings, _ = assess.comment_signals(self.root, BASE)
+        self.assertEqual([(finding["rule"], finding["detail"].split(":")[1]) for finding in findings],
+                         [("workaround-comment", "9"), ("commented-out-code", "10"), ("commented-out-code", "11"),
+                          ("suppression", "12"), ("suppression", "14")])
+        self.assertEqual(len({finding["id"] for finding in findings}), len(findings))
+
+    def test_comments_that_repeat_the_code_or_name_code_that_is_gone_and_decisions_are_counted(self):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Ledger.java": """            package com.acme.shop.orders;
+
+            class Ledger {
+                // save the order
+                orderRepository.save(order);
+                int orderTotal = 0; // the order total
+                // ---- Totals ----
+                int totals() { return 0; }
+                /** Saves the order. */
+                void saveOrder() {}
+                // Getters
+                int getTotal() { return total; }
+                // See {@link OldLedger} and {@link Ledger#total}, {@link java.time.Clock}.
+                // Keep the sum in cents because floats round.
+                // sum the order lines, ideally in one query
+                long sum;
+            }
+            """})
+        findings, density = assess.comment_signals(self.root, BASE)
+        self.assertEqual([(finding["rule"], finding["detail"].split(":")[1]) for finding in findings],
+                         [("tautology-comment", "4"), ("tautology-comment", "6"), ("tautology-comment", "11"),
+                          ("stale-comment", "13"), ("workaround-comment", "15")])
+        self.assertIn("(OldLedger is not in the code)", findings[3]["detail"])
+        self.assertEqual(density["orders"]["decisions"], 1)
+
+    def test_tests_that_assert_little_are_signals(self):
+        write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": """            package com.acme.shop.orders;
+
+            class OrderTests {
+                @Test
+                void placesAnOrder() {
+                    orders.place(order);
+                }
+
+                @Test
+                void totalComesFromTheMock() {
+                    when(prices.total()).thenReturn(42);
+                    assertEquals(42, orders.total());
+                }
+
+                @Test
+                void totalAddsTax() {
+                    when(prices.total()).thenReturn(40);
+                    assertEquals(42, orders.total());
+                }
+
+                @Test
+                void rejectsBadInput() {
+                    try {
+                        orders.place(null);
+                    } catch (IllegalArgumentException expected) {
+                        // fine
+                    }
+                    assertThrows(Exception.class, () -> orders.place(null));
+                }
+
+                @Test
+                void runsOnLinux() {
+                    assumeTrue(isLinux());
+                    checkPlaced(orders.place(order));
+                }
+
+                private void checkPlaced(Order order) {
+                    assertThat(order.placed()).isTrue();
+                }
+
+                @Property
+                boolean holds(@ForAll int a) {
+                    return a == a;
+                }
+
+                @Test
+                void modulesKeepToThemselves() {
+                    MODULES.check(productionClasses);
+                }
+
+                @Test
+                void callsTheApi() {
+                    client.get("http://shop.test/orders"); assertThat(client.calls()).isOne();
+                }
+
+                @Test(expected = IllegalStateException.class)
+                public void refusesAClosedOrder() {
+                    orders.place(closed);
+                }
+
+                @ParameterizedTest
+                @ValueSource(booleans = {true, false})
+                void togglesTheFlag(boolean on) {
+                    orders.toggle(on);
+                }
+            }
+            """})
+        findings = assess.test_signals(self.root, BASE)
+        self.assertEqual([(finding["rule"], finding["detail"].split(": ")[1]) for finding in findings],
+                         [("test-without-assertion", "OrderTests.placesAnOrder()"),
+                          ("test-echoes-mock", "OrderTests.totalComesFromTheMock()"),
+                          ("test-swallows-exception", "OrderTests.rejectsBadInput()"),
+                          ("test-expects-any-exception", "OrderTests.rejectsBadInput()"),
+                          ("test-assumes", "OrderTests.runsOnLinux()"),
+                          ("test-without-assertion", "OrderTests.togglesTheFlag()")])
+        self.assertEqual({finding["area"] for finding in findings}, {"tests"})
+        self.assertEqual(findings[0]["detail"].split(":")[1], "4")
+
     def test_each_distinct_test_configuration_is_a_context(self):
         write(self.root, {
             "src/test/java/com/acme/shop/ATests.java": "@SpringBootTest\nclass ATests {}\n",
@@ -139,6 +308,12 @@ class SignalTests(unittest.TestCase):
             "src/test/java/com/acme/shop/Plain.java": "class Plain {}\n"})
         self.assertEqual(assess.test_contexts(self.root),
                          {"spring_test_classes": 4, "distinct_contexts": 3, "dirties_context": 1})
+        # Profiles over several lines are told apart; the same profile spaced differently is one configuration.
+        write(self.root, {
+            "src/test/java/com/acme/shop/ETests.java": '@SpringBootTest\n@ActiveProfiles({\n    "a"\n})\nclass ETests {}\n',
+            "src/test/java/com/acme/shop/FTests.java": '@SpringBootTest\n@ActiveProfiles({\n    "b"\n})\nclass FTests {}\n',
+            "src/test/java/com/acme/shop/GTests.java": '@SpringBootTest\n@ActiveProfiles({ "a" })\nclass GTests {}\n'})
+        self.assertEqual(assess.test_contexts(self.root)["distinct_contexts"], 5)
 
     def test_churn_counts_commits_per_module(self):
         def commit(files: dict[str, str]):
@@ -152,9 +327,18 @@ class SignalTests(unittest.TestCase):
                 "README.md": "r"})
         self.assertEqual(assess.churn(self.root, BASE, 90), {"orders": 2, "catalog": 1})
 
+    def test_churn_counts_a_project_in_a_subfolder_of_its_repository(self):
+        write(self.root, {"backend/src/main/java/com/acme/shop/orders/A.java": "a", "frontend/app.ts": "f"})
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"],
+                       cwd=self.root, check=True)
+        self.assertEqual(assess.churn(self.root / "backend", BASE, 90), {"orders": 1})
+
 
 def finding(rule: str, module: str, number: int, kind: str = "gate") -> dict:
-    return {"id": f"{rule}-{module}-{number}", "kind": kind, "area": "tests", "module": module, "rule": rule,
+    area = "comments" if kind == "signal" and not rule.startswith("test-") else "tests"
+    return {"id": f"{rule}-{module}-{number}", "kind": kind, "area": area, "module": module, "rule": rule,
             "detail": f"{rule} {number}"}
 
 
@@ -176,6 +360,20 @@ class WorkItemTests(unittest.TestCase):
         self.assertEqual(items[0]["id"], assess.work_items([finding("CodeRulesTests.x", "orders", 9)])[0]["id"])
         self.assertTrue(items[0]["id"].startswith("W-"))
 
+    def test_the_comments_to_prune_in_a_module_are_one_item_whose_id_survives_partial_fixes(self):
+        both = assess.work_items([finding("workaround-comment", "orders", 1, "signal"),
+                                  finding("commented-out-code", "orders", 1, "signal"),
+                                  finding("suppression", "orders", 1, "signal")])
+        self.assertEqual([(item["rule"], item["count"], item["action"]) for item in both],
+                         [("comments.prune", 3, "prune")])
+        left = assess.work_items([finding("suppression", "orders", 1, "signal")])
+        self.assertEqual(left[0]["id"], both[0]["id"])
+        self.assertEqual(assess.rule_catalog()["comments.prune"]["title"], "Comments to prune")
+        tests = assess.work_items([finding("test-assumes", "orders", 1, "signal"),
+                                   finding("test-without-assertion", "orders", 1, "signal")])
+        self.assertEqual([(item["rule"], item["action"], item["area"]) for item in tests],
+                         [("tests.strengthen", "strengthen", "tests")])
+
     def test_test_methods_are_counted_per_module(self):
         root = Path(tempfile.mkdtemp())
         write(root, {"src/test/java/com/acme/shop/orders/OrderTests.java":
@@ -183,6 +381,48 @@ class WorkItemTests(unittest.TestCase):
                      "src/test/java/com/acme/shop/catalog/CatalogTests.java":
                          "class CatalogTests {\n    @Test void a() {}\n}\n"})
         self.assertEqual(assess.test_counts(root, BASE), {"orders": 2, "catalog": 1})
+
+
+class CauseTests(unittest.TestCase):
+
+    def setUp(self):
+        def breach(number: int, module: str, reached: str) -> dict:
+            return {"id": f"m{number}", "kind": "gate", "area": "modules", "module": module,
+                    "rule": "ModuleBoundariesTests.internal",
+                    "detail": f"Module 'modules' depends on non-exposed type com.acme.shop.common.{reached} within "
+                              f"module 'common'! Method <com.acme.shop.modules.{module}.A.b()> calls it"}
+        self.findings = [breach(1, "billing", "Audit"), breach(2, "orders", "Audit"), breach(3, "orders", "Page"),
+                         finding("CodeRulesTests.timeComesFromAClock", "orders", 1),
+                         finding("CodeRulesTests.timeComesFromAClock", "billing", 1),
+                         {**finding("NullAway", "orders", 1), "detail": "src/main/java/com/acme/shop/orders/a/A.java is "
+                                                                         "rejected by NullAway today"},
+                         finding("CodeRulesTests.x", "orders", 1)]
+        self.report = {"project": "shop", "commit": "abc", "base_package": BASE, "build_note": "",
+                       "build_warning": "", "modules": [{"module": "orders"}, {"module": "billing"}],
+                       "findings": self.findings, "work_items": assess.work_items(self.findings)}
+
+    def test_findings_group_by_what_one_change_fixes(self):
+        grouped = assess.causes(self.findings)
+        self.assertEqual([(entry["rule"], entry["cause"], entry["count"]) for entry in grouped],
+                         [("CodeRulesTests.timeComesFromAClock", "everywhere", 2),
+                          ("ModuleBoundariesTests.internal", "uses Audit", 2),
+                          ("CodeRulesTests.x", "orders", 1), ("ModuleBoundariesTests.internal", "uses Page", 1),
+                          ("NullAway", "com.acme.shop.orders.a", 1)])
+        self.assertEqual(grouped[1]["modules"], {"billing": 1, "orders": 1})
+        self.assertEqual(grouped[0]["id"], assess.causes(self.findings[3:5])[0]["id"])
+
+    def test_the_brief_lists_causes_with_an_example_and_show_lists_their_findings(self):
+        text = assess.brief(self.report, limit=2)
+        self.assertIn("2 Time comes from a clock [CodeRulesTests.timeComesFromAClock]: everywhere; orders 1, billing 1",
+                      text)
+        self.assertIn("    e.g. Module 'modules' depends on non-exposed type Audit", text)
+        self.assertIn("Smaller causes, 3 in all", text)
+        self.assertIn("  ModuleBoundariesTests.internal: 1 causes, 1 findings", text)
+        cause = assess.causes(self.findings)[1]["id"]
+        self.assertEqual([line.split()[0] for line in assess.show(self.report, cause).splitlines()], ["m1", "m2"])
+        self.assertEqual(len(assess.show(self.report, "ModuleBoundariesTests").splitlines()), 3)
+        with self.assertRaises(SystemExit):
+            assess.show(self.report, "C-nothing")
 
 
 class CheckTests(unittest.TestCase):
@@ -217,17 +457,372 @@ class CheckTests(unittest.TestCase):
         self.assertFalse(assess.check(report_of([], {"orders": 5}, note="baseline.py failed"),
                                       self.previous, [self.item])[0])
 
+    def test_a_cause_is_checked_across_all_its_modules(self):
+        previous = report_of([finding("CodeRulesTests.timeComesFromAClock", "orders", 1),
+                              finding("CodeRulesTests.timeComesFromAClock", "billing", 1)], {"orders": 5, "billing": 2})
+        cause = assess.causes(previous["findings"])[0]["id"]
+        passed, lines = assess.check(report_of([], {"orders": 5, "billing": 2}), previous, [cause])
+        self.assertTrue(passed, lines)
+        self.assertEqual(lines[0], f"ok   {cause} CodeRulesTests.timeComesFromAClock (everywhere): 2 before, 0 now")
+        passed, lines = assess.check(report_of([finding("CodeRulesTests.w", "billing", 1)], {"orders": 5, "billing": 1}),
+                                     previous, [cause])
+        self.assertFalse(passed)
+        self.assertIn("FAIL new CodeRulesTests.w in billing", "\n".join(lines))
+        self.assertIn("FAIL billing has 1 test methods, 2 before", lines)
+
+    def test_a_finding_only_a_detector_found_is_inconclusive_when_that_detector_did_not_run(self):
+        judged = {**finding("stale-comment", "orders", 1), "by": "jev"}
+        previous = report_of([judged], {"orders": 5})
+        item = previous["work_items"][0]["id"]
+        passed, lines = assess.check(report_of([], {"orders": 5}), previous, [item])
+        self.assertFalse(passed)
+        self.assertEqual(lines[0], f"INCONCLUSIVE {item} stale-comment: found by jev, which this run didn't use; "
+                                   "check again with --judge jev")
+        passed, lines = assess.check({**report_of([], {"orders": 5}), "detectors": ["patterns", "jev"]}, previous,
+                                     [item])
+        self.assertTrue(passed, lines)
+
     def test_an_item_the_previous_report_lacks_fails(self):
         passed, lines = assess.check(report_of([], {}), self.previous, ["W-nothere"])
         self.assertFalse(passed)
         self.assertIn("unknown item W-nothere", lines[0])
 
 
+class CatalogTests(unittest.TestCase):
+
+    def test_rule_methods_read_as_sentences(self):
+        self.assertEqual(assess.sentence("timeComesFromAClock"), "Time comes from a clock")
+        self.assertEqual(assess.sentence("controllersDontUseRepositories"), "Controllers don't use repositories")
+        self.assertEqual(assess.sentence("testsUseJUnit5"), "Tests use JUnit5")
+        self.assertEqual(assess.sentence("recordsKeepSecretsOutOfToString"), "Records keep secrets out of toString")
+
+    def test_apply_effect_counts_in_words(self):
+        self.assertIn("Today's violation is frozen", assess.effect("tests", 1, 4))
+        self.assertIn("Nothing breaks them today", assess.effect("observability", 0, 4))
+
+    def test_every_rule_says_why_in_full(self):
+        catalog = assess.rule_catalog()
+        self.assertEqual([], [key for key, entry in catalog.items() if not entry["why"]])
+        self.assertNotIn("MAX_PARAMETERS", catalog["DesignRulesTests.parameterListsStayShort"]["why"])
+        self.assertTrue(catalog["DesignRulesTests.parameterListsStayShort"]["why"].endswith("by responsibility."))
+        self.assertEqual("determinism", catalog["CodeRulesTests.timeComesFromAClock"]["area"])
+
+    def test_details_drop_package_prefixes(self):
+        self.assertEqual(assess.shorten("Method <com.acme.shop.Orders.place(java.lang.String)> uses software.amazon.sqs"),
+                         "Method <Orders.place(String)> uses software.amazon.sqs")
+
+    def test_details_are_cut_at_a_word(self):
+        self.assertEqual(assess.clip("prints accessToken, refreshToken, tokenType", 34), "prints accessToken, refreshToken…")
+        self.assertEqual(assess.clip("prints accessToken, refreshToken, tokenType", 30), "prints accessToken…")
+        self.assertEqual(assess.clip("short", 30), "short")
+        self.assertEqual(assess.clip("x" * 40, 10), "x" * 9 + "…")
+
+    def test_a_note_about_an_sdk_is_not_a_rule(self):
+        self.assertIsNone(assess.CONSTRAINT.search("NOTE: this API wants ADF for bodies"))
+        self.assertIsNone(assess.CONSTRAINT.search("IMPORTANT: Jira paginates from 0"))
+        self.assertIsNotNone(assess.CONSTRAINT.search("leave on queue, do not delete the message"))
+
+    def test_the_agents_text_is_escaped_with_code_spans(self):
+        self.assertEqual(assess.inline("See `Orders` <b>"), "See <code>Orders</code> &lt;b&gt;")
+
+
+class ApplyPanelTests(unittest.TestCase):
+
+    def test_each_part_can_be_left_out_and_the_agents_conclusions_are_rendered_again(self):
+        folder = Path(tempfile.mkdtemp())
+        try:
+            findings = [{"id": "a1", "kind": "gate", "area": "determinism", "module": "orders",
+                         "rule": "CodeRulesTests.timeComesFromAClock", "detail": "Method <com.acme.shop.orders.A.b()> "
+                         "calls method <java.time.Instant.now()> in (A.java:3)"}]
+            report = {"project": "shop", "project_path": str(folder), "assess_script": "/h/scripts/assess.py",
+                      "report_path": str(folder / "report.json"), "commit": "abc", "base_package": "com.acme.shop",
+                      "generated": "now", "days": 90, "build_note": "",
+                      "test_contexts": {"spring_test_classes": 0, "distinct_contexts": 0, "dirties_context": 0},
+                      "modules": assess.summarise(findings, {}, {}, {}), "findings": findings,
+                      "work_items": assess.work_items(findings)}
+            page = assess.render(report)
+            for area in assess.INSTALLABLE:
+                self.assertIn(f'class="area" value="{area}" checked', page)
+            self.assertNotIn('value="comments"', page)
+            self.assertIn("Time comes from a clock", page)
+            cause = assess.causes(findings)[0]["id"]
+            self.assertIn('"CodeRulesTests.timeComesFromAClock": "A test can\'t set the time this code sees', page)
+            self.assertIn(f'"FINDINGS": {{"{cause}": [["a1", "orders", "Method <A.b()> '
+                          'calls method <Instant.now()> in (A.java:3)"]]}', page)
+            self.assertIn(f'<ul data-findings="{cause}"></ul>', page)
+            self.assertIn(f'data-about="{cause}"', page)
+            self.assertNotIn('<li id="f-a1"', page)
+            self.assertIn('apply_harness.py', page)
+            self.assertIn("Nothing yet.", page)
+            self.assertIn("Worst harm first, until the agent ranks them.", page)
+            self.assertIn("<b>0 of 1</b>", page)
+            unbuilt = assess.render({**report, "build_note": "no build wrapper", "build_warning": ""})
+            self.assertNotIn("<b>0 of 1</b>", unbuilt)
+            self.assertIn("<b>not run</b>", unbuilt)
+            self.assertIn("Not assessed: the build didn&#x27;t run.", unbuilt)
+            self.assertNotIn("frozen in archunit_store", unbuilt)
+            boot3 = assess.render({**report, "boot_version": "3.5.0"})
+            self.assertIn("Not assessed: this part needs Spring Boot 4", boot3)
+            warned = assess.render({**report, "build_warning": "No build wrapper in this commit; audited with mvn."})
+            self.assertIn("<b>0 of 1</b>", warned)
+            self.assertIn("audited with mvn.", warned)
+            item = report["work_items"][0]["id"]
+            (folder / "report.json").write_text(json.dumps(report), encoding="utf-8")
+            unchecked = subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], capture_output=True,
+                                       text=True)
+            self.assertEqual(1, unchecked.returncode)
+            self.assertIn(f"no conclusions.json: read the code behind {cause}", unchecked.stderr)
+            self.assertFalse((folder / "report.html").exists())
+            conclusions = {"author": "an agent", "verdict": "Time is read from the wall clock in `orders`.",
+                           "commit": "abc",
+                           "checked": [{"id": cause, "verdict": "bug", "why": "`now()` decides expiry.",
+                                        "where": "src/A.java:1"}],
+                           "conclusions": [{"title": "Orders can't be tested at a set time", "seen": "One call to now()",
+                                            "why": "Tests of expiry guess the time.", "check": "grep -rn now() src",
+                                            "evidence": [item, "a1", "CodeRulesTests.timeComesFromAClock",
+                                                         "src/A.java"]}],
+                           "first": [{"item": item, "why": "It blocks the expiry tests."},
+                                     {"item": "src/A.java", "why": "Read, not measured."},
+                                     {"item": "a1", "why": "The one call to fix first."},
+                                     {"item": assess.causes(findings)[0]["id"], "why": "One Clock bean."}],
+                           "questions": ["Where else is the clock read?"]}
+            write(folder, {"src/A.java": "class A {}"})
+            (folder / "conclusions.json").write_text(json.dumps(conclusions), encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
+            page = (folder / "report.html").read_text(encoding="utf-8")
+            self.assertIn('<p class="headline"><b>Time is read from the wall clock in <code>orders</code>. '
+                          '<span class="small">(1 of 1 causes checked)</span></b> '
+                          '1 rule violation today, in orders. Largest:', page)
+            self.assertNotIn('<p class="verdict">', page)
+            self.assertIn("<dt>To check</dt>", page)
+            self.assertNotIn("<dt>Not known</dt>", page)
+            cause = assess.causes(findings)[0]["id"]
+            self.assertIn(f'<a href="#{cause}">Time comes from a clock in orders</a>', page)
+            self.assertIn(f'<a href="#{cause}">Time comes from a clock</a>', page)
+            self.assertIn("Picked by the agent.", page)
+            self.assertIn('<a class="what" href="#f-a1">Method &lt;A.b()&gt;', page)
+            self.assertIn('<code class="what">src/A.java</code>', page)
+            self.assertIn('Time comes from a clock: everywhere</a><span class="how">1 finding in 1 module', page)
+            self.assertIn('<code>src/A.java</code>', page)
+            self.assertIn('"STARTERS": ["Where else is the clock read?"]', page)
+            self.assertIn('<span class="verdict-tag v-bug">Bug</span>', page)
+            self.assertIn('<b>Checked:</b> <code>now()</code> decides expiry. <code>src/A.java:1</code>', page)
+            self.assertIn("Checked against the code: 1 of 1 causes (bug: 1); each card says whether it was checked.", page)
+            for broken, problem in (
+                    ({"checked": []}, f"checked: no verdict for {cause}"),
+                    ({"commit": "def"}, "commit: def is not the assessed commit abc"),
+                    ({"checked": [{"id": "C-invented", "verdict": "maybe", "why": ""}]},
+                     "checked 1: id C-invented is not a cause of this report"),
+                    ({"checked": [{"id": cause, "verdict": "maybe", "why": ""}]},
+                     "checked 1: verdict must be one of bug, real, guarded, false-positive, unknown"),
+                    ({"checked": [{"id": cause, "verdict": "guarded", "why": "a lock"}]},
+                     "checked 1: where must be a file of the project")):
+                (folder / "conclusions.json").write_text(json.dumps({**conclusions, **broken}), encoding="utf-8")
+                refused = subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)],
+                                         capture_output=True, text=True)
+                self.assertEqual(1, refused.returncode)
+                self.assertIn(problem, refused.stderr)
+            (folder / "conclusions.json").write_text(json.dumps(
+                {**conclusions, "checked": [{"id": cause, "verdict": "unknown", "why": "Needs a run."}]}),
+                encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
+            self.assertIn('<span class="verdict-tag v-unknown">Not settled</span>',
+                          (folder / "report.html").read_text(encoding="utf-8"))
+            (folder / "conclusions.json").write_text(json.dumps(
+                {**conclusions, "checked": [{"id": cause, "verdict": "guarded", "why": "A Clock bean.",
+                                             "where": "src/A.java"}]}), encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
+            self.assertIn('<span class="small">1 ruled out</span>', (folder / "report.html").read_text(encoding="utf-8"))
+            (folder / "conclusions.json").write_text(json.dumps(
+                {**conclusions, "conclusions": [{**conclusions["conclusions"][0], "evidence": ["W-invented", "../outside.java"],
+                                                 "run": "x"}], "first": [{"item": "W-invented"}]}), encoding="utf-8")
+            refused = subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], capture_output=True,
+                                     text=True)
+            self.assertEqual(1, refused.returncode)
+            for problem in ("evidence W-invented is neither in report.json nor a file of the project",
+                            "evidence ../outside.java is neither", "unknown field run",
+                            "first 1: needs a cause, a work item, a finding id or a file of the project, and a why"):
+                self.assertIn(problem, refused.stderr)
+            self.assertIn("Picked by the agent.", (folder / "report.html").read_text(encoding="utf-8"))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+class ErrorProneTests(unittest.TestCase):
+    def test_error_prone_errors_other_than_nullaway_are_findings_once_each(self):
+        target = Path(tempfile.mkdtemp())
+        error = ("[ERROR] /C:/T/project/src/main/java/com/acme/shop/orders/Ledger.java:[12,9] [ReturnValueIgnored] "
+                 "Return value of 'orElseThrow' must be used\n")
+        output = error + error + ("[ERROR] /C:/T/project/src/main/java/com/acme/shop/orders/A.java:[3,1] [NullAway] "
+                                  "dereferenced expression is @Nullable\n")
+        findings = assess.error_prone_findings(target, BASE, output)
+        self.assertEqual([("ErrorProne.ReturnValueIgnored", "orders", "correctness")],
+                         [(f["rule"], f["module"], f["area"]) for f in findings])
+        self.assertTrue(findings[0]["detail"].startswith("src/main/java/com/acme/shop/orders/Ledger.java:12: "))
+        self.assertEqual("ErrorProne", assess.rule_key(findings[0]))
+        again = output + error.replace("[12,9]", "[26,9]") + error
+        self.assertEqual(["src/main/java/com/acme/shop/orders/Ledger.java:12", "src/main/java/com/acme/shop/orders/Ledger.java:26"],
+                         [f["detail"].split(": ")[0] for f in assess.error_prone_findings(target, BASE, again)])
+        self.assertEqual(findings[0]["id"], assess.error_prone_findings(target, BASE, again)[0]["id"])
+        shutil.rmtree(target, ignore_errors=True)
+
+
+class ContainerPackageTests(unittest.TestCase):
+
+    def test_spring_modulith_is_told_to_look_through_a_package_that_only_groups_the_modules(self):
+        root = Path(tempfile.mkdtemp())
+        try:
+            self.assertEqual(assess.container_package(root, BASE), "")
+            write(root, {"src/main/java/com/acme/shop/common/Page.java": "",
+                         "src/main/java/com/acme/shop/modules/billing/Invoices.java": ""})
+            self.assertEqual(assess.container_package(root, BASE), "modules")
+            self.assertEqual(assess.detect_modules_under(root, BASE), "com.acme.shop.AssessmentModuleDetection")
+            source = (root / "src/test/java/com/acme/shop/AssessmentModuleDetection.java").read_text(encoding="utf-8")
+            self.assertIn("package com.acme.shop;", source)
+            self.assertIn('"modules"', source)
+            self.assertIn("implements ApplicationModuleDetectionStrategy {", source)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+class JevTests(unittest.TestCase):
+
+    def setUp(self):
+        self.candidates = [{"module": "orders", "path": "src/A.java", "line": 3, "comment": "save the order",
+                            "code": "repo.save(order);"},
+                           {"module": "orders", "path": "src/A.java", "line": 7, "comment": "cents, because floats round",
+                            "code": "long total;"},
+                           {"module": "orders", "path": "src/A.java", "line": 9, "comment": "TODO tidy",
+                            "code": "int x;"}]
+
+    def test_no_configuration_value_or_string_literal_is_collected_for_jev(self):
+        root = Path(tempfile.mkdtemp())
+        try:
+            write(root, {"src/main/java/com/acme/shop/orders/A.java":
+                         "package com.acme.shop.orders;\nclass A {\n"
+                         "    @Value(\"${payment.key:sk-default}\") // the provider's key\n    String key;\n"
+                         "    // the sandbox account\n    String account = \"acct-4242\";\n}\n"})
+            candidates = []
+            assess.comment_signals(root, BASE, candidates)
+            self.assertEqual([("the sandbox account", 'String account = "…";')],
+                             [(candidate["comment"], candidate["code"]) for candidate in candidates])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_each_question_goes_to_jev_with_the_comment_and_its_code_and_answers_are_cached(self):
+        sent = []
+
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self):
+                return self.body
+
+        def urlopen(request, timeout):
+            sent.append((request.full_url, request.headers, json.loads(request.data)))
+            answers = {name: {"type": "noul", "noul": 0.9 if name == "tautology-comment" else 0.1}
+                       for name in assess.jev.QUESTIONS}
+            return Response(json.dumps({"model": "jev-1", "answers": answers}).encode("utf-8"))
+
+        cache = Path(tempfile.mkdtemp()) / "jev-judgments.json"
+        try:
+            with mock.patch.object(assess.jev.urllib.request, "urlopen", urlopen):
+                first = assess.jev.judge(self.candidates[:1], "k", cache)
+                again = assess.jev.judge(self.candidates[:1], "k", cache)
+            self.assertEqual(len(sent), 1)
+            url, headers, body = sent[0]
+            self.assertEqual(url, "https://api.typesafe.ai/v1/systemone")
+            self.assertEqual(headers["Authorization"], "Bearer k")
+            self.assertEqual(body["state"], {"comment": "save the order", "code": "repo.save(order);",
+                                             "file": "src/A.java"})
+            self.assertEqual({question["type"] for question in body["questions"].values()}, {"noul"})
+            self.assertEqual(first, again)
+            self.assertEqual(list(first.values())[0]["tautology-comment"], 0.9)
+        finally:
+            shutil.rmtree(cache.parent, ignore_errors=True)
+
+    def test_a_confident_answer_is_a_finding_unless_the_patterns_found_it_or_it_records_a_decision(self):
+        odds = {"tautology-comment": 0.95, "workaround-comment": 0.1, "stale-comment": 0.1, "decision": 0.1}
+        answers = {assess.jev.key_of(self.candidates[0]): odds,
+                   assess.jev.key_of(self.candidates[1]): {**odds, "decision": 0.9},
+                   assess.jev.key_of(self.candidates[2]): {**odds, "workaround-comment": 0.99}}
+        found = [assess.signal("workaround-comment", "orders", "src/A.java", 9, "TODO tidy")]
+        judged = assess.judged_signals(self.candidates, answers, found)
+        self.assertEqual([(finding["rule"], finding["detail"]) for finding in judged],
+                         [("tautology-comment", "src/A.java:3: save the order (Jev 0.95)")])
+        self.assertEqual("jev", judged[0]["by"])
+        rescored = assess.judged_signals(self.candidates, {key: {**value, "tautology-comment": 0.91}
+                                                            for key, value in answers.items()}, found)
+        self.assertEqual(judged[0]["id"], rescored[0]["id"])
+
+    def test_without_a_key_judging_is_refused(self):
+        refused = subprocess.run([sys.executable, str(SCRIPT), ".", "--judge", "jev", "--no-build"],
+                                 capture_output=True, text=True, env={"PATH": "", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")})
+        self.assertEqual(2, refused.returncode)
+        self.assertIn("--judge jev needs TYPESAFE_API_KEY", refused.stderr)
+
+
+class BootVersionTests(unittest.TestCase):
+    def test_the_boot_version_comes_from_the_parent_or_the_plugin(self):
+        project = Path(tempfile.mkdtemp())
+        try:
+            self.assertEqual("", assess.boot_version(project))
+            write(project, {"build.gradle.kts": 'plugins {\n    id("org.springframework.boot") version "3.5.4"\n}\n'})
+            self.assertEqual("3.5.4", assess.boot_version(project))
+            write(project, {"pom.xml": "<project><parent>\n  <groupId>org.springframework.boot</groupId>\n"
+                                       "  <artifactId>spring-boot-starter-parent</artifactId>\n"
+                                       "  <version>4.1.1</version>\n</parent></project>"})
+            self.assertEqual("4.1.1", assess.boot_version(project))
+        finally:
+            shutil.rmtree(project, ignore_errors=True)
+
+
+class WrapperTests(unittest.TestCase):
+    def test_a_project_without_a_build_wrapper_gets_a_plain_note_and_no_findings(self):
+        project = Path(tempfile.mkdtemp())
+        try:
+            (project / "pom.xml").write_text("<project/>", encoding="utf-8")
+            for command in (["init", "-q"], ["add", "."],
+                            ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"]):
+                subprocess.run(["git", *command], cwd=project, check=True)
+            with mock.patch.object(assess.shutil, "which", return_value=None):
+                findings, note, warning = assess.assess_gates(project, "com.acme")
+            self.assertEqual([], findings)
+            self.assertIn("no build wrapper", note)
+            self.assertIn("No mvn or gradle on PATH", note)
+            self.assertEqual("", warning)
+        finally:
+            shutil.rmtree(project, ignore_errors=True)
+
+    def test_a_missing_wrapper_is_made_with_the_build_tool_on_path(self):
+        project = Path(tempfile.mkdtemp())
+        try:
+            (project / "build.gradle.kts").write_text("", encoding="utf-8")
+            done = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(assess.shutil, "which", return_value="/usr/bin/gradle"), \
+                    mock.patch.object(assess, "run", return_value=done) as ran:
+                self.assertEqual(("gradle", ""), assess.system_wrapper(project))
+            ran.assert_called_once_with(["/usr/bin/gradle", "wrapper"], project)
+            failed = subprocess.CompletedProcess([], 1, "", "no network")
+            with mock.patch.object(assess.shutil, "which", return_value="/usr/bin/gradle"), \
+                    mock.patch.object(assess, "run", return_value=failed):
+                self.assertEqual(("gradle", "no network"), assess.system_wrapper(project))
+        finally:
+            shutil.rmtree(project, ignore_errors=True)
+
+
 class ReportTests(unittest.TestCase):
 
     def test_the_page_lists_modules_by_churn_and_findings_and_escapes_details(self):
         findings = [{"id": "a1", "kind": "gate", "area": "tests", "module": "orders", "rule": "CodeRulesTests.x",
-                     "detail": "Method <a> calls <b>"},
+                     "detail": "Method <a> calls </script><b>"},
                     {"id": "b2", "kind": "signal", "area": "comments", "module": "catalog", "rule": "todo",
                      "detail": "x"}]
         modules = assess.summarise(findings, {"orders": 5, "catalog": 1}, {"orders": {"lines": 10, "comments": 2}},
@@ -240,11 +835,102 @@ class ReportTests(unittest.TestCase):
                   "modules": modules, "findings": findings, "work_items": assess.work_items(findings),
                   "report_path": "/tmp/r/report.json"}
         page = assess.render(report)
-        self.assertIn("Method &lt;a&gt; calls &lt;b&gt;", page)
-        self.assertIn('value="' + report["work_items"][0]["id"] + '"', page)
-        self.assertIn('const report = "/tmp/r/report.json";', page)
-        self.assertNotIn("http", page.split("<body>")[1].split("</svg>")[0].replace("http://www.w3", ""))
+        self.assertIn(r'["a1", "orders", "Method <a> calls <\/script><b>"]', page)
+        self.assertEqual(page.count("</script>"), 2)
+        self.assertIn('<td class="num">–</td>', page)
+        self.assertIn('"REPORT_PATH": "/tmp/r/report.json"', page)
+        self.assertIn('<p class="headline"><b>1 rule violation today, in orders</b>', page)
+        self.assertNotIn("http", page.split("<body>")[1])
         json.dumps(report)
+
+    def test_the_null_fix_preview_opens_on_a_click_and_shows_the_diff_and_a_caller(self):
+        findings = [{"id": "n1", "kind": "gate", "area": "null-safety", "module": "orders", "rule": "NullAway",
+                     "detail": "src/main/java/com/acme/shop/orders/Orders.java:9: NullAway: passing @Nullable"}]
+        record = "src/main/java/com/acme/shop/orders/Agent.java"
+        preview = {"errors": 5, "classes": 2, "settled": 3, "left": 2, "decisions": 1,
+                   "components": [{"name": "Agent.email", "file": record, "errors": 3,
+                                   "sites": [{"file": "src/main/java/com/acme/shop/orders/Orders.java", "line": 9,
+                                              "code": ["        return new Agent(", '                "<id>",', "                null);"],
+                                              "argument": "null"}]},
+                                  {"name": "Agent.id", "file": record, "errors": 1,
+                                   "sites": [{"file": record, "line": 2, "code": ["x(null);"], "argument": "null"}]}],
+                   "diffs": {record: ["@@ -3,3 +3,4 @@", " import java.util.List;", "+import org.jspecify.annotations.Nullable;",
+                                      " ", "-public record Agent(String id, String email) {}",
+                                      "+public record Agent(String id, @Nullable String email) {}"]}}
+        report = {"project": "shop", "commit": "abc", "base_package": BASE, "generated": "now", "days": 90,
+                  "build_note": "", "test_contexts": {}, "findings": findings,
+                  "modules": assess.summarise(findings, {}, {}, {}), "work_items": assess.work_items(findings)}
+        self.assertNotIn('id="np-toggle"', assess.render(report))
+        page = assess.render({**report, "nullaway_preview": preview})
+        self.assertIn('<div class="np" data-about="rule:NullAway"', page)
+        self.assertIn('id="np-toggle" aria-expanded="false" aria-controls="np-body">Preview null fixes</button>', page)
+        self.assertIn('<div id="np-body" hidden>', page)
+        self.assertIn("3 of the 5 NullAway errors", page)
+        self.assertIn('<tr class="add"><td class="ln">+4</td><td class="src">import org.jspecify.annotations.Nullable;',
+                      page)
+        self.assertIn('<tr class="rem"><td class="ln">−5</td>', page)
+        self.assertIn('<td class="ln">+6</td><td class="src">public record Agent(String id, @Nullable String email) {}'
+                      '</td></tr><tr class="pin-row"><td class="ln"></td><td><div class="c-pin"><b>Gets null in 3 calls</b>',
+                      page)
+        self.assertIn('<tr class=""><td class="ln">9</td><td class="src">return new Agent(</td></tr>', page)
+        self.assertIn('<tr class="hl"><td class="ln">11</td><td class="src">        <mark>null</mark>);</td></tr>'
+                      '<tr class="pin-row"><td class="ln"></td><td><div class="c-pin"><b>Passes <code>null</code></b>',
+                      page)
+        self.assertIn('<td class="src">        &quot;&lt;id&gt;&quot;,</td>', page)
+        self.assertIn("and 2 more calls", page)
+        # Agent.id is in the same record, so its diff would repeat: it is listed, not shown again.
+        self.assertEqual(1, page.count('<figure class="np-ex">'))
+        self.assertIn("<code>Agent.id</code>", page)
+
+    def test_each_cause_is_a_card_the_filters_sort_and_search_can_read(self):
+        findings = [{"id": f"m{number}", "kind": "gate", "area": "modules", "module": module,
+                     "rule": "ModuleBoundariesTests.internal",
+                     "detail": f"Module 'modules' depends on non-exposed type com.acme.shop.common.Audit within module "
+                               f"'common'! Method <com.acme.shop.modules.{module}.A.b()> calls it"}
+                    for number, module in enumerate(("orders", "orders", "billing"))]
+        findings.append({"id": "t1", "kind": "signal", "area": "tests", "module": "orders",
+                         "rule": "test-without-assertion", "detail": "src/test/java/OrderTests.java:4: placed()"})
+        report = {"project": "shop", "commit": "abc", "base_package": BASE, "generated": "now", "days": 90,
+                  "build_note": "", "test_contexts": {},
+                  "modules": assess.summarise(findings, {"orders": 7, "billing": 2}, {}, {}), "findings": findings,
+                  "work_items": assess.work_items(findings)}
+        page = assess.render(report)
+        breach, test = assess.causes(findings)
+        self.assertEqual(page.count('<details class="cause"'), 2)
+        self.assertIn(f'<details class="cause" id="{breach["id"]}" data-order="0" data-harm="t2" '
+                      'data-action="fix" data-rule="ModuleBoundariesTests.internal" data-count="3" data-churn="9" '
+                      'data-modules="orders:2 billing:1" data-text="a module reaches into another&#x27;s internals '
+                      f'uses audit moduleboundariestests.internal {breach["id"].lower()}"', page)
+        self.assertIn(f'<input type="checkbox" value="{breach["id"]}"', page)
+        self.assertIn('<span class="cause-of">uses Audit</span>', page)
+        self.assertIn('data-action="strengthen"', page)
+        self.assertNotIn('<span class="cause-of">orders</span>', page)
+        self.assertIn('<option value="strengthen">strengthen</option>', page)
+        self.assertNotIn('<option value="prune">', page)
+        self.assertIn('<option value="orders">orders (3)</option>', page)
+        self.assertIn('<button type="button" class="link" data-module="orders"', page)
+        self.assertIn(f'<a class="what" href="#{breach["id"]}">', page)
+        for gone in ('id="items"', 'id="rules"'):
+            self.assertNotIn(gone, page)
+        # The header ranks the findings by harm, each row opening Causes filtered to it, like the AWS account review.
+        self.assertIn('<tr class="t2"><th><button type="button" data-harm="t2">', page)
+        self.assertIn('Blocks safe change</button></th><td class="num">3</td>', page)
+        self.assertIn(f'largest: <a href="#{breach["id"]}">A module reaches into another&#x27;s internals: uses Audit'
+                      '</a> (3).', page)
+        self.assertIn('<tr class="t4"><th><button type="button" data-harm="t4">', page)
+        self.assertNotIn('<tr class="t1">', page)
+        self.assertIn('<title>Blocks safe change: 3</title>', page)
+        self.assertIn('<button type="button" role="tab" id="tab-tests" data-panel="tests" aria-controls="tests">Tests'
+                      '<span class=c>1</span>', page)
+        # Each flagged test method is a row of its own, its body a click away, linked to its cause.
+        self.assertIn('<tr><td><details><summary><b>placed()</b></summary><pre></pre></details>'
+                      '<code>src/test/java/OrderTests.java:4</code></td><td>No recognized assertion</td><td>orders</td>'
+                      '<td><a href="#f-t1">Open its cause</a></td></tr>', page)
+        self.assertNotIn('data-search="test-without-assertion">Show causes', page)
+        # The units once: gates and signals add up to the findings, grouped into causes.
+        self.assertIn('<p class="scope">3 gate findings and 1 signal: 4 findings in 2 causes. No cause has been checked '
+                      'against the code.</p>', page)
+        self.assertIn('Part not assessed: observability', assess.render({**report, "boot_version": "3.5.0"}))
 
     def test_no_build_reports_signals_without_touching_the_project(self):
         root = Path(tempfile.mkdtemp())
@@ -256,14 +942,52 @@ class ReportTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"],
                        cwd=root, check=True)
         out = root.parent / (root.name + "-out")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        # Neither an untracked file nor an uncommitted edit is part of the commit, so neither is reported.
+        write(root, {"src/main/java/com/acme/shop/orders/B.java": "package com.acme.shop.orders;\n// TODO later\nclass B {}\n",
+                     "src/main/java/com/acme/shop/orders/A.java": "package com.acme.shop.orders;\n// TODO later\n"
+                                                                  "// for now\nclass A {}\n"})
+        before = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout
         result = subprocess.run([sys.executable, str(SCRIPT), str(root), "--no-build", "--out", str(out)],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads((out / "report.json").read_text(encoding="utf-8"))
         self.assertEqual([finding["rule"] for finding in report["findings"]], ["workaround-comment"])
-        self.assertTrue((out / "report.html").is_file())
+        self.assertEqual(["src/main/java/com/acme/shop/orders/A.java"],
+                         [finding["detail"].split(":")[0] for finding in report["findings"]])
+        self.assertFalse((out / "report.html").exists())
+        self.assertIn("write " + str(out / "conclusions.json") + " with a verdict for each", result.stdout)
         status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout
-        self.assertEqual(status, "")
+        self.assertEqual(before, status)
+
+
+class MustCheckTests(unittest.TestCase):
+    def test_the_largest_causes_are_chosen_by_size_whether_gate_or_signal(self):
+        findings = [finding(f"DesignRulesTests.r{n}", "orders", 1) for n in range(5)]
+        findings += [finding("test-without-assertion", "billing", n, "signal") for n in range(3)]
+        signal_cause = next(entry["id"] for entry in assess.causes(findings)
+                            if entry["rule"] == "test-without-assertion")
+        self.assertIn(signal_cause, assess.must_check({"findings": findings}))
+
+
+class RevisionTests(unittest.TestCase):
+    def test_evidence_must_be_a_file_of_the_assessed_commit(self):
+        root = Path(tempfile.mkdtemp())
+        try:
+            write(root, {"src/A.java": "class A {}\n"})
+            for command in (["init", "-q"], ["add", "."],
+                            ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"]):
+                subprocess.run(["git", *command], cwd=root, check=True)
+            revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True,
+                                      check=True).stdout.strip()
+            write(root, {"src/B.java": "class B {}\n"})
+            report = {"project_path": str(root), "revision": revision}
+            self.assertTrue(assess.source_file(report, "src/A.java"))
+            self.assertFalse(assess.source_file(report, "src/B.java"))
+            self.assertFalse(assess.source_file(report, "../outside.java"))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

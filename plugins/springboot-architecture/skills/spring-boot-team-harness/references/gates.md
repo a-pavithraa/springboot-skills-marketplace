@@ -91,6 +91,6 @@ Fails a pull request that:
 - removes a line from `.mvn/jvm.config`
 - changes or deletes the verify workflow the harness added
 - stops `LogLeakCheck` running by unregistering it or turning off extension autodetection
-- adds `@NullUnmarked` to Java code: NullAway skips the whole class from then on. `baseline.py` marks today's classes when the harness is adopted, in a pull request that needs the label anyway for the records it writes
+- adds `@NullUnmarked` to Java code: NullAway skips the marked method or class from then on. `baseline.py` marks today's failing methods when the harness is adopted, in a pull request that needs the label anyway for the records it writes
 
 whichever tool made the change. Removing fixed violations from the record and adding new migrations or rule tests pass, and so do other edits to those two JUnit files, which aren't checked at all in a project without `LogLeakCheck`. It runs the base branch's copy of the script, so a pull request can't weaken it. A maintainer accepts an intended change, such as a harness update, with the `harness-rule-change` label; the files are still listed for the reviewer. Make it a required status check and put `.github/` and the rule tests under CODEOWNERS. Added for every project, also when CI already runs Maven.

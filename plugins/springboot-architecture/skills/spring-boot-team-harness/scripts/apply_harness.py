@@ -3,7 +3,7 @@
 
 Usage:
     python3 apply_harness.py <project-dir> [--base-package com.example.app] [--nullaway all|marked] [--no-observability]
-        [--dry-run]
+        [--areas modules,design,...] [--dry-run]
 
 The pom gets NullAway (JSpecify mode, main code only; every class under the base package, or with --nullaway marked
 only @NullMarked packages) through Error Prone, Spotless with palantir-java-format,
@@ -17,6 +17,10 @@ first line, and the files the harness owns (hooks, tests, project skills, its wo
 what was written, and a rerun updates each one nobody has edited since. Running it twice changes nothing.
 It also adds the observability pack: dependencies, safe defaults, a local Grafana stack and dashboards. Telemetry
 stays off in deployments until OTLP_EXPORT_ENABLED is set. --no-observability skips it.
+
+--areas installs only some parts: of modules, design, correctness, null-safety, tests, determinism and observability.
+Without modules it is --no-modules, without null-safety --nullaway marked, without observability --no-observability;
+the rule tests keep only the rules of the areas named. A rerun without --areas keeps the rule areas installed.
 
 On a single-project Gradle build (Groovy or Kotlin DSL), the same gates live in gradle/harness.gradle, which the
 harness owns like its tests, and the build file gets one line that applies it. ./gradlew build runs them.
@@ -56,6 +60,21 @@ HOOKS = (".claude/hooks/guard.sh", ".claude/hooks/verify-on-stop.sh")
 INTEGRITY = (".github/workflows/harness-integrity.yml", ".github/harness/check-protected.sh",
              ".github/harness/check-file-size.sh")
 LOCK = ".claude/harness.lock"
+# The part of the harness each rule belongs to. --areas installs by it, and assess.py groups its findings by it.
+AREAS = ("modules", "design", "correctness", "null-safety", "tests", "determinism", "observability")
+RULE_TEST_FILES = ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java")
+TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed", "unitTestsRunTheirOwnModulesServices"}
+AREA_OF_RULE = {"timeComesFromAClock": "determinism", "threadsComeFromTheExecutor": "determinism",
+                "entryPointsAreNotTimedByHand": "observability", "openTelemetryComesFromBoot": "observability",
+                "codeLogsInsteadOfPrinting": "observability", "exceptionsGoToTheLogger": "observability"}
+AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", "UnusedCodeTests": "design"}
+# --boot3, for assess.py on a project not yet on Boot 4: rules that only hold on Boot 4, and the last Spring Modulith
+# that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
+BOOT4_ONLY_RULES = frozenset({"jsonUsesJackson3", "flywayMigrationsRun"})
+BOOT3_MODULITH = "1.4.14"
+IMPORT = re.compile(r"^import (?:static )?([\w.*]+);\n", re.M)
+TEXT_OR_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|//[^\n]*|/\*[\s\S]*?\*/')
+RULE_METHOD = re.compile(r"\n    @Test\n    void (\w+)\(\)(?: throws [\w, ]+)? \{\n.*?\n    \}\n", re.S)
 USES_JDBC = declares(r"spring-boot-starter-(?:jdbc|data-jpa|data-jdbc|jooq)")
 USES_TOMCAT = declares(r"spring-boot-starter-(?:web|webmvc)")
 OTEL_APPENDER = re.compile(r"<appender\b[^>]*OpenTelemetryAppender[^>]*?(?:/>|[^/]>.*?</appender>)", re.S)
@@ -815,8 +834,35 @@ def null_marked_packages(project: Path, base_package: str) -> tuple[int, int]:
     return len(marked), len(packages)
 
 
+def rule_area(test_class: str, rule: str) -> str:
+    return "tests" if rule in TEST_RULES else AREA_OF_RULE.get(rule, AREA_OF_CLASS.get(test_class, "design"))
+
+
+def keep_rules(text: str, test_class: str, areas: set[str] | frozenset[str],
+               dropped: frozenset[str] = frozenset()) -> str:
+    """The rule test with only the rules of the given areas, less the dropped ones, and without the imports only the
+    others used, which Spotless's check would reject."""
+    text = RULE_METHOD.sub(lambda rule: rule.group(0) if rule_area(test_class, rule.group(1)) in areas
+                           and rule.group(1) not in dropped else "", text)
+    # A name in a comment or a .because text isn't a use: "classes" is also an English word.
+    body = TEXT_OR_COMMENT.sub(" ", IMPORT.sub("", text))
+    return IMPORT.sub(lambda line: line.group(0) if line.group(1).endswith("*")
+                      or re.search(r"\b" + re.escape(line.group(1).rsplit(".", 1)[-1]) + r"\b", body) else "", text)
+
+
+def installed_rule_areas(test_dir: Path) -> set[str] | None:
+    """The areas whose rules the installed rule tests hold, or None before the first install."""
+    sources = [test_dir / name for name in RULE_TEST_FILES if (test_dir / name).exists()]
+    if not sources:
+        return None
+    # Loose on layout: a formatter run over the installed tests moves the annotation and the braces.
+    return {rule_area(source.stem, rule) for source in sources
+            for rule in re.findall(r"@Test\s+(?:public\s+)?void\s+(\w+)\s*\(\s*\)", source.read_text(encoding="utf-8"))}
+
+
 def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool = True,
-          nullaway: str | None = None, observability: bool = True) -> list[str]:
+          nullaway: str | None = None, observability: bool = True, areas: set[str] | None = None,
+          boot3: bool = False) -> list[str]:
     tool, build_file = build_of(project)
     gradle = tool == "gradle"
     app_package, app_class = find_application(project)
@@ -842,8 +888,11 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
 
     if gradle:
         template = ASSETS / "gradle" / "harness.gradle"
-        changes.own(GRADLE_SCRIPT, gradle_script(template.read_text(encoding="utf-8"), base_package, modules, nullaway,
-                                                 has_pack, declared, build_file.name), template)
+        script = gradle_script(template.read_text(encoding="utf-8"), base_package, modules, nullaway, has_pack,
+                               declared, build_file.name)
+        if boot3:
+            script = re.sub(r"(spring-modulith-bom:)[\d.]+", rf"\g<1>{BOOT3_MODULITH}", script)
+        changes.own(GRADLE_SCRIPT, script, template)
         build_text = build_file.read_text(encoding="utf-8")
         if GRADLE_SCRIPT in GRADLE_COMMENT.sub("", build_text):
             changes.keep(build_file.name, f"applies {GRADLE_SCRIPT}")
@@ -852,6 +901,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         format_name, format_apply = gradle_formatter(declared)
     else:
         patched, raised = raised_versions(patch_pom(pom, base_package, modules, nullaway, observability))
+        if boot3:
+            patched = re.sub(r"(<spring-modulith\.version>)[^<]+(</spring-modulith\.version>)",
+                             rf"\g<1>{BOOT3_MODULITH}\g<2>", patched)
+            raised = [note for note in raised if not note.startswith("spring-modulith")]
         if patched == pom:
             changes.keep("pom.xml", "harness already present")
         else:
@@ -1031,9 +1084,18 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         changes.disown((test_dir / "ModuleBoundariesTests.java").as_posix(),
                        render((ASSETS / "tests" / "ModuleBoundariesTests.java").read_text(encoding="utf-8"), True),
                        "--no-modules doesn't use it")
+    rule_areas = areas if areas is not None else installed_rule_areas(project / test_dir)
     for test in tests:
-        changes.own((test_dir / test).as_posix(), render((ASSETS / "tests" / test).read_text(encoding="utf-8")),
-                    ASSETS / "tests" / test)
+        text = render((ASSETS / "tests" / test).read_text(encoding="utf-8"))
+        if test in RULE_TEST_FILES and rule_areas is not None:
+            text = keep_rules(text, test.removesuffix(".java"), rule_areas)
+        if boot3:
+            text = keep_rules(text, test.removesuffix(".java"), frozenset(AREAS), BOOT4_ONLY_RULES)
+        changes.own((test_dir / test).as_posix(), text, ASSETS / "tests" / test)
+    if rule_areas is not None and set(AREAS) - rule_areas - {"modules", "null-safety"}:
+        changes.lines.append(f"{'note':8} rule tests leave out "
+                             f"{', '.join(sorted(set(AREAS) - rule_areas - {'modules', 'null-safety'}))}; "
+                             "rerun with --areas to add them")
 
     properties = Path("src/test/resources/archunit.properties")
     wanted = (ASSETS / "tests" / "archunit.properties").read_text(encoding="utf-8").splitlines()
@@ -1098,10 +1160,24 @@ def main():
                              "package. A rerun without the flag keeps the pom's current mode")
     parser.add_argument("--no-observability", action="store_true",
                         help="Skip the observability pack. A rerun with this flag leaves an installed pack in place")
+    parser.add_argument("--areas", help="Comma-separated parts to install, of " + ",".join(AREAS) + " (default all)")
+    parser.add_argument("--boot3", action="store_true",
+                        help="For assess.py on a Spring Boot 3 project: Spring Modulith 1.4, no observability pack, "
+                             "and none of the rules that only hold on Boot 4. Migrate to Boot 4 before applying")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
+    areas = None
+    if args.areas:
+        areas = {area.strip() for area in args.areas.split(",") if area.strip()}
+        if unknown := areas - set(AREAS):
+            parser.error(f"unknown areas {', '.join(sorted(unknown))}; choose from {', '.join(AREAS)}")
+        args.no_modules = args.no_modules or "modules" not in areas
+        args.no_observability = args.no_observability or "observability" not in areas
+        if "null-safety" not in areas:
+            args.nullaway = "marked"
+    args.no_observability = args.no_observability or args.boot3
     for line in apply(Path(args.project).resolve(), args.base_package, args.dry_run, not args.no_modules,
-                      args.nullaway, not args.no_observability):
+                      args.nullaway, not args.no_observability, areas, args.boot3):
         print(line)
     project = Path(args.project).resolve()
     tool, build_file = build_of(project)

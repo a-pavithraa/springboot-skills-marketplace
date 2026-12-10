@@ -40,7 +40,7 @@ def write_report(folder: Path) -> Path:
               "build_note": "", "report_path": str(folder / "report.json"),
               "test_contexts": {"spring_test_classes": 0, "distinct_contexts": 0, "dirties_context": 0},
               "modules": assess.summarise(findings, {"orders": 2}, {}, {"orders": 3}), "findings": findings,
-              "work_items": assess.work_items(findings)}
+              "work_items": assess.work_items(findings), "causes": assess.causes(findings)}
     (folder / "report.json").write_text(json.dumps(report), encoding="utf-8")
     page = folder / "report.html"
     page.write_text(assess.render(report), encoding="utf-8")
@@ -106,10 +106,12 @@ class ServeTest(unittest.TestCase):
         self.assertIn("<script>window.REVIEW_AGENT = {", page)
         self.assertNotIn("<script>window.REVIEW_AGENT = {", self.report.read_text(encoding="utf-8"))
         self.assertIn('<aside id="agent-panel" aria-label="Conversation with the agent" hidden>', page)
-        self.assertIn('data-intent="fix">Suggest a fix</button>', page)
-        self.assertIn(f'data-about="{self.item}"', page)
+        self.assertIn('data-intent="explain">Explain</button>', page)
+        cause = json.loads((self.tmp / "report.json").read_text(encoding="utf-8"))["causes"][0]["id"]
+        self.assertIn(f'data-about="{cause}"', page)
         self.assertIn('data-about="module:orders"', page)
-        self.assertIn('class="ask-why" type="button" hidden data-quote="1 gate findings"', page)
+        self.assertIn('class="ask-why" type="button" hidden data-quote="1 rule violation today, in orders.', page)
+        self.assertIn('"STARTERS": ["Which of these findings point at a real bug, not style?"', page)
         self.assertIn('data-quote="Start with module orders: it changes most and breaks most rules"', page)
         self.assertEqual(403, self.request("/")[0])
         self.assertEqual(403, self.request("/?t=wrong")[0])
@@ -172,6 +174,14 @@ class ServeTest(unittest.TestCase):
             with self.subTest(body=str(body)[:60], headers=headers):
                 self.assertEqual(status, self.request("/send", body, **headers)[0])
         self.assertEqual([], self.poll()[1]["messages"])
+
+    def test_a_rule_card_or_a_cause_can_be_asked_about(self):
+        known = serve.known_ids(self.report)
+        cause = json.loads((self.tmp / "report.json").read_text(encoding="utf-8"))["causes"][0]["id"]
+        self.assertEqual(known["rule:CodeRulesTests.testsWaitForWhatTheyNeed"],
+                         "rule CodeRulesTests.testsWaitForWhatTheyNeed (1 findings)")
+        self.assertIn(cause, known)
+        self.assertNotIn("rule:CodeRulesTests.invented", known)
 
     def test_poll_says_when_the_report_is_not_served(self):
         self.stop.set()

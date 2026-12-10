@@ -598,6 +598,51 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("## Modules", agents)
         self.assertNotIn("modules:", agents)
 
+    def test_areas_install_only_the_rules_of_the_parts_named(self):
+        root = self.project(STANDARD)
+        self.assertEqual(self.run_script(root, "--areas", "design,determinism").returncode, 0)
+        tests = root / "src/test/java/com/acme/orders"
+        code_rules = (tests / "CodeRulesTests.java").read_text(encoding="utf-8")
+        self.assertIn("void timeComesFromAClock()", code_rules)
+        self.assertNotIn("void testsWaitForWhatTheyNeed()", code_rules)
+        self.assertNotIn("void exceptionHandlersLiveInControllerAdvice()", code_rules)
+        self.assertIn("void parameterListsStayShort()", (tests / "DesignRulesTests.java").read_text(encoding="utf-8"))
+        body = re.sub(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*[\s\S]*?\*/', " ",
+                      re.sub(r"^import .*\n", "", code_rules, flags=re.M))
+        unused = [name for name in re.findall(r"^import (?:static )?[\w.]+\.(\w+);", code_rules, re.M)
+                  if not re.search(rf"\b{name}\b", body)]
+        self.assertEqual([], unused, "Spotless's check rejects unused imports")
+        self.assertLess(len(re.findall(r"^import ", code_rules, re.M)),
+                        len(re.findall(r"^import ", (SKILL / "assets/tests/CodeRulesTests.java").read_text(encoding="utf-8"),
+                                       re.M)))
+        self.assertFalse((tests / "ModuleBoundariesTests.java").exists())
+        self.assertFalse((root / "compose.observability.yml").exists())
+        self.assertIn("NullAway:OnlyNullMarked=true", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.run_script(root, "--no-modules", "--no-observability")
+        self.assertEqual(code_rules, (tests / "CodeRulesTests.java").read_text(encoding="utf-8"),
+                         "a rerun without --areas keeps the rule areas installed")
+        self.run_script(root, "--areas", "design,determinism,tests")
+        self.assertIn("void testsWaitForWhatTheyNeed()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+
+    def test_boot3_leaves_out_what_needs_boot_4(self):
+        root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>3.5.0</version>"))
+        self.assertEqual(self.run_script(root, "--boot3").returncode, 0)
+        tests = root / "src/test/java/com/acme/orders"
+        self.assertNotIn("void jsonUsesJackson3()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+        self.assertIn("void timeComesFromAClock()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+        build_setup = (tests / "BuildSetupTests.java").read_text(encoding="utf-8")
+        self.assertNotIn("void flywayMigrationsRun()", build_setup)
+        self.assertIn("void schemaComesFromMigrations()", build_setup)
+        patched = (root / "pom.xml").read_text(encoding="utf-8")
+        self.assertIn("<spring-modulith.version>1.4.14</spring-modulith.version>", patched)
+        self.assertNotIn("opentelemetry", patched)
+        self.assertFalse((root / "compose.observability.yml").exists())
+
+    def test_an_unknown_area_is_refused(self):
+        result = self.run_script(self.project(STANDARD), "--areas", "design,speed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown areas speed", result.stderr)
+
     def test_nullaway_checks_the_whole_base_package_by_default(self):
         root = self.project(STANDARD)
         self.assertEqual(self.run_script(root).returncode, 0)

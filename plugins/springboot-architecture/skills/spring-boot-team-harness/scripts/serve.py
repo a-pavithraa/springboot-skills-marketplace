@@ -6,12 +6,11 @@ Usage:
     python3 serve.py poll REPORT.html [--timeout SECONDS]              wait for the reader's next message; print it as JSON
     python3 serve.py reply REPORT.html (--text TEXT | --file F) [--to N]   answer in the report's Agent panel
 
-REPORT.html is what assess.py wrote; report.json beside it says which work items, findings and modules exist.
-Served this way, the report has an Agent panel. The reader adds work items, findings or modules (Explain, Suggest a
-fix, Ask) and text they select (Annotate), writes a message, and sends; the panel shows each message as sent, seen by
+REPORT.html is what assess.py wrote; report.json beside it says which causes, work items, findings and modules exist.
+Served this way, the report has an Agent panel. The reader adds causes or modules (Explain, Suggest a fix, Ask) and text they select (Annotate), writes a message, and sends; the panel shows each message as sent, seen by
 the agent, then answered. Everything lives in REPORT.conversation.jsonl, one entry a line: {seq, from: owner|agent,
 at, text, items, to}. poll prints the reader's messages it has not printed before and exits, so run it as a background
-command: it wakes the agent when the reader sends. Items: {kind: item, about: W-... | finding id | module:NAME,
+command: it wakes the agent when the reader sends. Items: {kind: item, about: C-... | W-... | finding id | module:NAME | rule:RULE,
 title, intent: explain|fix|question, note} and {kind: annotation, quote, where, about (or ""), note}. Only ids in the
 report are accepted, and no item is a command: Suggest a fix asks for a plan, which the reader confirms in chat.
 
@@ -26,6 +25,7 @@ import secrets
 import sys
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,6 +52,12 @@ def known_ids(report):
     known |= {finding["id"]: f"{finding['rule']} in {finding['module']}: {finding['detail'][:160]}"
               for finding in data["findings"]}
     known |= {f"module:{row['module']}": f"module {row['module']}" for row in data["modules"]}
+    # A rule card asks about all its findings: by its rule, or by the family a card groups (ErrorProne.X -> ErrorProne).
+    rules = Counter(finding["rule"] for finding in data["findings"])
+    rules.update(Counter(finding["rule"].split(".", 1)[0] for finding in data["findings"]
+                         if finding["rule"].startswith("ErrorProne.")))
+    known |= {f"rule:{rule}": f"rule {rule} ({count} findings)" for rule, count in rules.items()}
+    known |= {entry["id"]: f"{entry['rule']}: {entry['cause']} ({entry['count']})" for entry in data.get("causes", [])}
     return known
 
 
@@ -192,7 +198,8 @@ def handler(talk, token, port):
 def start(report, port=0, hours=8.0, ready=None):
     talk = Conversation(report)
     if not talk.report.is_file():
-        raise SystemExit(f"no report at {talk.report}")
+        raise SystemExit(f"no report at {talk.report}: the page is drawn by assess.py --render once the agent has "
+                         "written conclusions.json")
     token = secrets.token_urlsafe(24)
     server = ThreadingHTTPServer(("127.0.0.1", port), None)
     server.RequestHandlerClass = handler(talk, token, server.server_address[1])

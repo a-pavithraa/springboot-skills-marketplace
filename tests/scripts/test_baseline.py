@@ -7,6 +7,7 @@ Run from the repository root:
 import contextlib
 import importlib.util
 import io
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -19,6 +20,42 @@ SCRIPT = Path(__file__).resolve().parents[2] / (
 spec = importlib.util.spec_from_file_location("baseline", SCRIPT)
 baseline = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(baseline)
+
+
+class NullAwayOnlyTests(unittest.TestCase):
+    """Error Prone's other checks are switched off for the block and the build file is put back byte for byte."""
+
+    def project(self) -> Path:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
+    def test_maven_disables_the_other_checks_then_restores_the_pom(self):
+        project = self.project()
+        pom = b"<arg>-Xplugin:ErrorProne -Xep:NullAway:ERROR</arg>\r\n"
+        (project / "pom.xml").write_bytes(pom)
+        with self.assertRaises(RuntimeError), baseline.nullaway_only(project):
+            self.assertIn("-Xplugin:ErrorProne -XepDisableAllChecks -Xep:NullAway:ERROR",
+                          (project / "pom.xml").read_text())
+            raise RuntimeError
+        self.assertEqual(pom, (project / "pom.xml").read_bytes())
+
+    def test_gradle_disables_the_other_checks_inside_the_harness_block(self):
+        project = self.project()
+        (project / "build.gradle").write_text("plugins { id 'java' }\n")
+        (project / "gradle").mkdir()
+        script = 'options.errorprone {\n    check("NullAway", ERROR)\n}\noptions.errorprone.enabled = false\n'
+        (project / "gradle/harness.gradle").write_text(script)
+        with baseline.nullaway_only(project):
+            self.assertIn("options.errorprone {\n        disableAllChecks = true\n",
+                          (project / "gradle/harness.gradle").read_text())
+        self.assertEqual(script, (project / "gradle/harness.gradle").read_text())
+
+    def test_a_build_file_it_does_not_recognise_is_left_alone(self):
+        project = self.project()
+        (project / "pom.xml").write_text("<project/>\n")
+        with baseline.nullaway_only(project):
+            self.assertEqual("<project/>\n", (project / "pom.xml").read_text())
 
 
 class FailingFilesTests(unittest.TestCase):
@@ -34,6 +71,8 @@ class FailingFilesTests(unittest.TestCase):
         self.assertEqual(baseline.failing_files(output),
                          {Path("D:/pills/app/src/main/java/com/acme/Users.java"),
                           Path("/home/ci/app/src/main/java/com/acme/Orders.java")})
+        self.assertEqual(baseline.first_errors(output)[Path("D:/pills/app/src/main/java/com/acme/Users.java")],
+                         "22: passing @Nullable parameter")
 
 
 class MarkTests(unittest.TestCase):
@@ -68,6 +107,104 @@ class MarkTests(unittest.TestCase):
         self.assertIsNone(baseline.mark("package a;\n\n@NullUnmarked\nclass A {}\n"))
         self.assertIsNone(baseline.mark("package a;\n\n@org.jspecify.annotations.NullUnmarked\nclass A {}\n"))
 
+    def test_a_marked_method_does_not_count_as_a_marked_class(self):
+        marked = baseline.mark("package a;\n\nclass A {\n    @NullUnmarked\n    void f() {}\n}\n")
+        self.assertIn("@org.jspecify.annotations.NullUnmarked\nclass A {", marked)
+
+
+SOURCE = textwrap.dedent("""\
+    package a;
+
+    /** Users { not a block } */
+    @Service
+    public class Users {
+        private String name = "a{b";
+        static { init(); }
+
+        @SuppressWarnings({"unchecked"})
+        public Users(String n) {
+            this.n = n;
+        }
+
+        @GetMapping("/x")
+        public <T> List<T> find(@RequestParam(required = false) String q) throws IOException {
+            if (q == null) {
+                list.forEach(v -> {
+                    v.length();
+                });
+            }
+            Runnable r = new Runnable() {
+                @Override
+                public void run() {
+                    q.length();
+                }
+            };
+            return null;
+        }
+
+        record Point(int x) {
+            Point {
+                check(x);
+            }
+        }
+
+        enum Kind {
+            A(1) { int f() { return 1; } },
+            B(2);
+            Kind(int v) {}
+        }
+    }
+    """)
+
+
+class MarkErrorsTests(unittest.TestCase):
+
+    def members(self) -> dict[str, tuple[int, int]]:
+        return {member.name: (member.first_line, member.last_line)
+                for member in baseline.members(baseline.java_code(SOURCE))}
+
+    def test_finds_methods_and_constructors_but_not_statements_lambdas_initializers_or_enum_constants(self):
+        self.assertEqual({"Users": (10, 12), "find": (14, 28), "run": (22, 25), "Point": (31, 33), "Kind": (39, 39)},
+                         self.members())
+
+    def test_marks_the_innermost_method_of_each_error_and_leaves_the_rest_of_the_class_checked(self):
+        # Line 18 is inside a lambda in find, line 24 inside an anonymous class's run, line 11 in the constructor.
+        marks = baseline.mark_errors(SOURCE, [18, 24, 11, 27])
+        self.assertEqual(["Users", "find", "run"], marks.names)
+        self.assertIn('@SuppressWarnings({"unchecked"})\n    @org.jspecify.annotations.NullUnmarked\n    public Users(',
+                      marks.source)
+        self.assertIn("    @org.jspecify.annotations.NullUnmarked\n    @GetMapping", marks.source)
+        self.assertIn("        @org.jspecify.annotations.NullUnmarked\n            @Override", marks.source)
+        self.assertEqual(3, marks.source.count("NullUnmarked"))
+        self.assertEqual([10, 14, 22], marks.inserted)
+        self.assertNotIn("NullUnmarked\npublic class", marks.source)
+
+    def test_marks_a_compact_constructor(self):
+        self.assertEqual(["Point"], baseline.mark_errors(SOURCE, [32]).names)
+
+    def test_an_error_outside_a_method_marks_the_class(self):
+        marks = baseline.mark_errors(SOURCE, [18, 6])
+        self.assertEqual(["class"], marks.names)
+        self.assertIn("@Service\n@org.jspecify.annotations.NullUnmarked\npublic class Users {", marks.source)
+        self.assertEqual(1, marks.source.count("NullUnmarked"))
+        self.assertEqual([5], marks.inserted)
+
+    def test_an_error_left_in_a_marked_method_marks_the_class_and_then_nothing_is_left(self):
+        once = baseline.mark_errors(SOURCE, [18]).source
+        twice = baseline.mark_errors(once, [19])
+        self.assertEqual(["class"], twice.names)
+        self.assertIsNone(baseline.mark_errors(twice.source, [19]))
+
+    def test_keeps_windows_line_endings(self):
+        source = "package a;\r\n\r\nclass A {\r\n    void f() {\r\n        g();\r\n    }\r\n}\r\n"
+        self.assertEqual("package a;\r\n\r\nclass A {\r\n    @org.jspecify.annotations.NullUnmarked\r\n"
+                         "    void f() {\r\n        g();\r\n    }\r\n}\r\n", baseline.mark_errors(source, [5]).source)
+
+    def test_a_method_sharing_its_line_gets_the_mark_before_it_on_that_line(self):
+        marks = baseline.mark_errors("package a;\n\nclass A {\n    int x; void f() {\n        g();\n    }\n}\n", [5])
+        self.assertIn("int x; @org.jspecify.annotations.NullUnmarked void f() {", marks.source)
+        self.assertEqual([], marks.inserted)
+
 
 class MainTests(unittest.TestCase):
 
@@ -89,6 +226,53 @@ class MainTests(unittest.TestCase):
                 out.flush()
         return calls, out.buffer.getvalue().decode("utf-8")
 
+    def marking_run(self, *compiles: str, extra: tuple[str, ...] = ()) -> tuple[Path, str]:
+        """baseline.py on a project with one class, its compiles printing the given outputs in turn."""
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, True)
+        path = project / "src/main/java/a/A.java"
+        path.parent.mkdir(parents=True)
+        path.write_text("package a;\n\nclass A {\n    String s = null;\n\n    String f() {\n        return null;\n"
+                        "    }\n\n    int g() {\n        return 1;\n    }\n}\n", encoding="utf-8")
+        rounds = [output.format(path=path) for output in compiles]
+
+        def maven(_, *args):
+            if args[0] == "compile":
+                output = rounds.pop(0)
+                return (1 if output else 0), output
+            return 0, ""
+
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.object(baseline, "build", maven), mock.patch.object(baseline.Path, "resolve", lambda _: project), \
+                mock.patch.object(sys, "argv", ["baseline.py", ".", *extra]), contextlib.redirect_stdout(out):
+            baseline.main()
+        out.flush()
+        return path, out.buffer.getvalue().decode("utf-8")
+
+    def test_marks_only_the_failing_method(self):
+        path, printed = self.marking_run("[ERROR] {path}:[7,16] [NullAway] returning @Nullable expression\n", "")
+        source = path.read_text(encoding="utf-8")
+        self.assertIn("    @org.jspecify.annotations.NullUnmarked\n    String f() {", source)
+        self.assertEqual(1, source.count("NullUnmarked"))
+        self.assertIn("NullAway: marked @NullUnmarked in 1 files: 0 whole classes, 1 methods or constructors\n"
+                      "  src/main/java/a/A.java: f\n", printed.replace("\r\n", "\n"))
+        self.assertIn("NullAway: first error per file\n  src/main/java/a/A.java:7: returning @Nullable expression",
+                      printed.replace("\r\n", "\n"))
+
+    def test_an_error_outside_a_method_marks_the_class_on_the_next_round(self):
+        path, printed = self.marking_run("[ERROR] {path}:[7,16] [NullAway] returning @Nullable expression\n",
+                                         "[ERROR] {path}:[4,16] [NullAway] assigning @Nullable expression\n", "")
+        self.assertIn("@org.jspecify.annotations.NullUnmarked\nclass A {", path.read_text(encoding="utf-8"))
+        self.assertIn("in 1 files: 1 whole classes, 0 methods or constructors\n  src/main/java/a/A.java (class)\n",
+                      printed.replace("\r\n", "\n"))
+
+    def test_a_dry_run_names_the_methods_it_would_mark_and_changes_nothing(self):
+        path, printed = self.marking_run("[ERROR] {path}:[7,16] [NullAway] returning @Nullable expression\n",
+                                         extra=("--dry-run",))
+        self.assertNotIn("NullUnmarked", path.read_text(encoding="utf-8"))
+        self.assertIn("would mark @NullUnmarked in 1 files: 0 whole classes, 1 methods or constructors\n"
+                      "  src/main/java/a/A.java: f\n", printed.replace("\r\n", "\n"))
+
     def test_a_clean_run_formats_and_prints_the_next_step(self):
         calls, printed = self.run_main(0)
         self.assertEqual(calls[-1], ("spotless:apply",))
@@ -108,8 +292,17 @@ class MainTests(unittest.TestCase):
         with mock.patch.object(baseline.Path, "resolve", lambda self: project):
             calls, printed = self.run_main(0)
         self.assertIn(("test", "-Dtest=ModuleBoundariesTests", "-Dmodulith.store.record=true",
-                       "-Dsurefire.failIfNoSpecifiedTests=false"), calls)
+                       "-Dsurefire.failIfNoSpecifiedTests=false", *baseline.SKIP_FORMAT_CHECK), calls)
         self.assertIn("recorded 2 module-boundary violations", printed)
+
+    def test_recording_steps_skip_the_format_check_and_the_final_step_formats(self):
+        project = Path(tempfile.mkdtemp())
+        with mock.patch.object(baseline.Path, "resolve", lambda self: project):
+            calls, _ = self.run_main(0)
+        *recording, formatting = calls
+        for call in recording:
+            self.assertIn("-Dspotless.check.skip=true", call)
+        self.assertEqual(("spotless:apply",), formatting)
 
     def test_formats_with_spring_java_format_when_the_pom_uses_it(self):
         project = Path(tempfile.mkdtemp())

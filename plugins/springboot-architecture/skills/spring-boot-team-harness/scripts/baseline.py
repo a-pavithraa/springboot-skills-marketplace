@@ -7,8 +7,9 @@ Usage:
 Run it after apply_harness.py and the one-time formatting commit. It runs ./mvnw, or ./gradlew on a Gradle build. It holds new code to the gates and records what
 already fails:
 
-- NullAway: each class that fails today gets @NullUnmarked, so NullAway skips it while new and clean classes are checked.
-  The opt-out is visible in the code; remove it from a class once that class is fixed.
+- NullAway: each method or constructor that fails today gets @NullUnmarked, so NullAway skips it while the rest of its
+  class, and new and clean classes, are checked. An error outside a method, such as a field initialised to null, marks
+  the whole class. The opt-out is visible in the code; remove it once the code is fixed.
 - ArchUnit: CodeRulesTests, DesignRulesTests and UnusedCodeTests run once and record today's violations in src/test/resources/archunit_store. New
   violations fail; fixed ones drop out of the record. Only this script creates the record: without it, every violation
   fails, so a fresh checkout or CI never records violations by itself. A rule the record doesn't list fails in full
@@ -21,22 +22,32 @@ already fails:
 """
 
 import argparse
+import contextlib
 import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 ANNOTATION = "@org.jspecify.annotations.NullUnmarked"
+MARKED = re.compile(r"@(?:org\.jspecify\.annotations\.)?NullUnmarked\b")
+JAVA_NON_CODE = re.compile(r'//[^\r\n]*|/\*.*?\*/|"""(?:\\.|(?!""").)*"""|"(?:\\.|[^"\\])*"|'
+                           r"'(?:\\.|[^'\\])*'", re.S)
+STATEMENTS = {"if", "for", "while", "switch", "catch", "synchronized", "try", "do", "else", "return", "throw", "yield",
+              "assert", "case", "default", "new"}
 # Maven prints "[ERROR] path:[line,column] [NullAway]", Gradle "path:line: error: [NullAway]".
-NULLAWAY_ERROR = re.compile(r"^(?:\[ERROR\] (?P<maven>.+?\.java):\[\d+,\d+\]|(?P<gradle>\S.*?\.java):\d+: error:) \[NullAway\]",
-                            re.M)
+NULLAWAY_ERROR = re.compile(r"^(?:\[ERROR\] (?P<maven>.+?\.java):\[(?P<mline>\d+),\d+\]|"
+                            r"(?P<gradle>\S.*?\.java):(?P<gline>\d+): error:) \[NullAway\] ?(?P<message>.*)$", re.M)
 TYPE_DECLARATION = re.compile(
     r"^(?:(?:public|protected|private|abstract|final|sealed|non-sealed|static|strictfp)\s+)*"
     r"(?:class|interface|enum|record)\s+\w", re.M)
 MAX_ROUNDS = 10
 BOUNDARY_TEST = "ModuleBoundariesTests.java"
 RECORD_FLAG = "modulith.store.record=true"
+# The recording steps build code the formatter hasn't run on yet (the harness's own tests, the @NullUnmarked marks);
+# a format check bound to compile or test would fail them before anything is recorded. main() formats at the end.
+SKIP_FORMAT_CHECK = ("-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true")
 MODULITH_STORE = "src/test/resources/modulith_store"
 
 
@@ -61,24 +72,158 @@ def format_goal(project: Path) -> str:
     return "spotless:apply"
 
 
-def failing_files(output: str) -> set[Path]:
-    """Source files with NullAway errors in the build's output. Maven prints Windows paths as /D:/..."""
-    paths = set()
+def nullaway_errors(output: str) -> dict[Path, list[str]]:
+    """Each source file with NullAway errors in the build's output, and its errors as "line: message", each once:
+    Maven repeats them in its summary. Maven prints Windows paths as /D:/..."""
+    found = {}
     for match in NULLAWAY_ERROR.finditer(output):
         path = match.group("maven") or match.group("gradle")
-        paths.add(Path(path[1:] if re.match(r"/[A-Za-z]:/", path) else path))
-    return paths
+        found.setdefault(Path(path[1:] if re.match(r"/[A-Za-z]:/", path) else path), {})[
+            f"{match['mline'] or match['gline']}: {match['message'].strip()}"] = None
+    return {path: list(errors) for path, errors in found.items()}
+
+
+def first_errors(output: str) -> dict[Path, str]:
+    """Each source file with NullAway errors in the build's output, and its first one as "line: message"."""
+    return {path: errors[0] for path, errors in nullaway_errors(output).items()}
+
+
+def shown(path: Path, project: Path) -> str:
+    return path.relative_to(project).as_posix() if path.is_relative_to(project) else str(path)
+
+
+def failing_files(output: str) -> set[Path]:
+    """Source files with NullAway errors in the build's output."""
+    return set(first_errors(output))
+
+
+def java_code(source: str) -> str:
+    """Hide comments and literals while preserving positions used to edit the original source."""
+    return JAVA_NON_CODE.sub(lambda match: re.sub(r"[^\r\n]", " ", match[0]), source)
 
 
 def mark(source: str) -> str | None:
     """The source with its top-level type marked @NullUnmarked, or None if it's already marked or has no type."""
-    if re.search(r"@(org\.jspecify\.annotations\.)?NullUnmarked\b", source):
-        return None
-    declaration = TYPE_DECLARATION.search(source)
-    if declaration is None:
+    code = java_code(source)
+    declaration = TYPE_DECLARATION.search(code)
+    if declaration is None or MARKED.search(code, code.rfind(";", 0, declaration.start()) + 1, declaration.start()):
         return None
     line_end = "\r\n" if "\r\n" in source else "\n"
     return source[:declaration.start()] + ANNOTATION + line_end + source[declaration.start():]
+
+
+@dataclass(frozen=True)
+class Member:
+    """A method or constructor with a body: where a mark goes, and the lines it covers."""
+    name: str
+    insert_at: int
+    first_line: int
+    last_line: int
+    marked: bool
+
+
+def member_name(header: str, parent: str) -> str | None:
+    """The method or constructor a block header declares inside a type body whose header is parent, or None for a
+    statement, lambda, initializer or type."""
+    type_name = re.search(r"\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)", parent)
+    if type_name is None and not re.search(r"\bnew\s+[\w$.<>?,\s]+\(.*\)\s*$", parent, re.S):
+        return None
+    text = re.sub(r"\s+throws\s+[\w$.<>?,\s]+$", "", header.rstrip())
+    if not text.endswith(")"):
+        # A record's compact constructor: the record's name and no parameter list.
+        bare = re.sub(r"@[\w$.]+(?:\s*\([^)]*\))?|\b(?:public|protected|private)\b", " ", text).strip()
+        return bare if type_name and bare == type_name[1] and re.search(r"\brecord\s", parent) else None
+    depth = 0
+    for index in range(len(text) - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(text[index], 0)
+        if depth == 0:
+            break
+    before = text[:index].rstrip()
+    name = re.search(r"[A-Za-z_$][\w$]*$", before)
+    if name is None or name[0] in STATEMENTS:
+        return None
+    preceding = before[:name.start()].strip()
+    if re.search(r"(?:\bnew|\b(?:class|interface|enum|record)|[.,])$", preceding):
+        return None
+    # Only a constructor has no type before its name; an enum constant with a body has none either.
+    if not preceding and not (type_name and name[0] == type_name[1]):
+        return None
+    return name[0]
+
+
+def members(code: str) -> list[Member]:
+    """Each method and constructor with a body in code, comments and literals already hidden by java_code."""
+    found, open_blocks = [], []  # each enclosing block: (header start, header text, member name or None)
+    boundary = -1
+    for index, char in enumerate(code):
+        if char == "{":
+            header = code[boundary + 1:index]
+            parent = open_blocks[-1][1] if open_blocks else ""
+            open_blocks.append((boundary + 1, header, member_name(header, parent)))
+            boundary = index
+        elif char == "}":
+            if open_blocks:
+                start, header, name = open_blocks.pop()
+                if name:
+                    skipped = re.match(r"[\s)]*", header).end()
+                    found.append(Member(name, start + skipped, line_of_offset(code, start + skipped),
+                                        line_of_offset(code, index),
+                                        MARKED.search(header) is not None))
+            boundary = index
+        elif char == ";":
+            boundary = index
+    return found
+
+
+@dataclass(frozen=True)
+class Marks:
+    source: str
+    names: list[str]          # "class", or the methods and constructors marked
+    inserted: list[int]       # the original lines a new line was put before, to map NullAway's line numbers
+
+
+def mark_errors(source: str, lines: list[int]) -> Marks | None:
+    """The source with each method or constructor holding an error line marked @NullUnmarked. An error outside a
+    method, or in one already marked, marks the top-level type instead. None if nothing is left to mark."""
+    code = java_code(source)
+    candidates = members(code)
+    chosen: dict[int, Member] = {}
+    for number in lines:
+        enclosing = [member for member in candidates if member.first_line <= number <= member.last_line]
+        innermost = min(enclosing, key=lambda member: member.last_line - member.first_line, default=None)
+        if innermost is None or innermost.marked:
+            whole = mark(source)
+            if whole is None:
+                return None
+            return Marks(whole, ["class"], [line_of_offset(code, TYPE_DECLARATION.search(code).start())])
+        chosen[innermost.insert_at] = innermost
+    line_end = "\r\n" if "\r\n" in source else "\n"
+    inserted = []
+    for at in sorted(chosen, reverse=True):
+        line_start = source.rfind("\n", 0, at) + 1
+        indent = source[line_start:at]
+        if indent.strip():
+            source = source[:at] + ANNOTATION + " " + source[at:]
+        else:
+            source = source[:line_start] + indent + ANNOTATION + line_end + source[line_start:]
+            inserted.append(chosen[at].first_line)
+    return Marks(source, [chosen[at].name for at in sorted(chosen)], sorted(inserted))
+
+
+def line_of_offset(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def marks_summary(marked: dict[Path, list[str]], project: Path, verb: str) -> str:
+    """One heading line, then a line per file: "path (class)" or "path: method, method"."""
+    classes = sum(names == ["class"] for names in marked.values())
+    methods = sum(len(names) for names in marked.values() if names != ["class"])
+    lines = [f"NullAway: {verb} @NullUnmarked in {len(marked)} files: {classes} whole classes, "
+             f"{methods} methods or constructors"]
+    for path in sorted(marked):
+        names = marked[path]
+        lines.append(f"  {shown(path, project)}" + (" (class)" if names == ["class"] else ": " + ", ".join(names)))
+    return "\n".join(lines)
 
 
 def build(project: Path, *args: str) -> tuple[int, str]:
@@ -93,6 +238,27 @@ def build(project: Path, *args: str) -> tuple[int, str]:
     return result.returncode, result.stdout + result.stderr
 
 
+@contextlib.contextmanager
+def nullaway_only(project: Path):
+    """Error Prone's other checks off while the block runs, the build file put back after. On a real codebase a
+    compile with NullAway alone took 74 s against 236 s with every default check. A build file the harness didn't
+    write is left as it is, only slower."""
+    gradle = gradle_build_file(project) is not None
+    path = project / ("gradle/harness.gradle" if gradle else "pom.xml")
+    anchor, replacement = (("options.errorprone {", "options.errorprone {\n        disableAllChecks = true") if gradle
+                           else ("-Xplugin:ErrorProne ", "-Xplugin:ErrorProne -XepDisableAllChecks "))
+    original = path.read_bytes() if path.is_file() else None
+    text = original.decode("utf-8") if original is not None else ""
+    if text.count(anchor) != 1:
+        yield
+        return
+    path.write_bytes(text.replace(anchor, replacement).encode("utf-8"))
+    try:
+        yield
+    finally:
+        path.write_bytes(original)
+
+
 def steps(project: Path) -> dict[str, tuple[str, ...]]:
     """The build arguments for each step. gradle/harness.gradle turns -Pharness.record=true into both record flags,
     since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date."""
@@ -101,11 +267,12 @@ def steps(project: Path) -> dict[str, tuple[str, ...]]:
                 "rules": ("test", "--rerun", "--tests", "*.CodeRulesTests", "--tests", "*.DesignRulesTests", "--tests", "*.UnusedCodeTests",
                           "-Pharness.record=true"),
                 "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", "-Pharness.record=true")}
-    return {"compile": ("compile",),
+    return {"compile": ("compile", *SKIP_FORMAT_CHECK),
             "rules": ("test", "-Dtest=CodeRulesTests,DesignRulesTests,UnusedCodeTests",
-                      "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dsurefire.failIfNoSpecifiedTests=false"),
+                      "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dsurefire.failIfNoSpecifiedTests=false",
+                      *SKIP_FORMAT_CHECK),
             "modules": ("test", "-Dtest=ModuleBoundariesTests", f"-D{RECORD_FLAG}",
-                        "-Dsurefire.failIfNoSpecifiedTests=false")}
+                        "-Dsurefire.failIfNoSpecifiedTests=false", *SKIP_FORMAT_CHECK)}
 
 
 def wrapper_and_verify(project: Path) -> tuple[str, str]:
@@ -132,31 +299,39 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     project = Path(args.project).resolve()
 
-    marked: list[Path] = []
+    # A mark goes on each method or constructor with an error, so the rest of its class stays checked. An error
+    # outside a method, or one a method mark didn't silence, marks the class on the next round.
+    marked: dict[Path, list[str]] = {}
+    errors: dict[Path, str] = {}
     for _ in range(MAX_ROUNDS):
-        code, output = build(project, *steps(project)["compile"])
-        files = failing_files(output)
-        if code == 0 or not files:
-            break
-        if args.dry_run:
-            marked = sorted(files)
+        with nullaway_only(project):
+            code, output = build(project, *steps(project)["compile"])
+        found = nullaway_errors(output)
+        errors = {**{path: lines[0] for path, lines in found.items()}, **errors}
+        if code == 0 or not found:
             break
         progress = False
-        for path in sorted(files):
+        for path in sorted(found):
             with path.open(encoding="utf-8", newline="") as source:
-                updated = mark(source.read())
-            if updated is not None:
-                path.write_text(updated, encoding="utf-8", newline="")
-                marked.append(path)
-                progress = True
+                marks = mark_errors(source.read(), [int(error.split(":")[0]) for error in found[path]])
+            if marks is None:
+                continue
+            if not args.dry_run:
+                path.write_text(marks.source, encoding="utf-8", newline="")
+            marked[path] = ["class"] if "class" in marks.names else [*marked.get(path, []), *marks.names]
+            progress = True
+        if args.dry_run:
+            break
         if not progress:
             sys.exit("ERROR: NullAway still fails in classes that are already marked:\n"
-                     + "\n".join(f"  {path}" for path in sorted(files)))
+                     + "\n".join(f"  {path}" for path in sorted(found)))
 
-    verb = "would mark" if args.dry_run else "marked"
-    print(f"NullAway: {verb} {len(marked)} classes @NullUnmarked")
-    for path in marked:
-        print(f"  {path.relative_to(project).as_posix() if path.is_relative_to(project) else path}")
+    print(marks_summary(marked, project, "would mark" if args.dry_run else "marked"))
+    # Why each file was marked, for whoever settles it later: the mark itself says nothing.
+    if marked:
+        print("NullAway: first error per file")
+        for path in sorted(marked):
+            print(f"  {shown(path, project)}:{errors.get(path, '?: not reported')}")
     if args.dry_run:
         return
     if code != 0:

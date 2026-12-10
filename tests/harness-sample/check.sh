@@ -1254,9 +1254,9 @@ printf 'package com.acme.shop.catalog.internal;\n\npublic class Discounts {\n   
 perl -pi -e 's|return catalog|int legacy = com.acme.shop.catalog.internal.Discounts.percent();\n        return catalog|' \
   src/main/java/com/acme/shop/orders/Orders.java
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm legacy
-if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked 1 classes" baseline.log \
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked @NullUnmarked in 1 files: 0 whole classes, 1 methods" baseline.log \
   && grep -q "recorded 1 module-boundary violations" baseline.log; then
-  pass "baseline.py: marks the legacy class and records the legacy violations"
+  pass "baseline.py: marks the legacy method and records the legacy violations"
 else fail "baseline.py failed"; tail -30 baseline.log; fi
 rm -f baseline.log
 if "$MVN" -B verify > out.log 2>&1; then pass "baseline: verify passes on the legacy code"
@@ -1475,6 +1475,23 @@ elif grep -Eq "FAIL orders has [0-9]+ test methods" "$assessed/check.log"; then 
 else fail "assess.py --check: failed for another reason"; tail -20 "$assessed/check.log"; fi
 git reset -q --hard HEAD~1
 git reset -q --hard HEAD~1 && git clean -qfd && rm -rf "$assessed"
+
+# --areas installs only some parts: the rule tests keep only those parts' rules, and verify passes on them.
+# The sample's own module tests need Spring Modulith's test starter, which comes with the modules part.
+PARTIAL=$(mktemp -d)
+cp -r "$HERE/project/." "$PARTIAL/"
+cp mvnw "$PARTIAL/"
+if (
+  cd "$PARTIAL" \
+    && git init -q && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm sample \
+    && python3 "$HARNESS/apply_harness.py" . --areas modules,design,determinism \
+    && rules=$(find src/test/java -name CodeRulesTests.java) \
+    && grep -q "void timeComesFromAClock" "$rules" && ! grep -q "void testsWaitForWhatTheyNeed" "$rules" \
+    && "$MVN" -B -q spotless:apply \
+    && "$MVN" -B verify
+) > partial.log 2>&1; then pass "--areas: only the chosen parts' rules are installed, and verify passes"
+else fail "--areas: wrong rules installed or verify failed"; tail -40 partial.log; fi
+rm -rf "$PARTIAL" partial.log
 
 # A project on Spring Java Format keeps it: the harness adds no Spotless, and its formatter's own check passes.
 FORMATTED=$(mktemp -d)
