@@ -293,7 +293,8 @@ def rule_catalog() -> dict[str, dict]:
             why = "".join(literal.replace('\\"', '"') or constant(source, name_) for literal, name_ in parts)
             test_class = name.removesuffix(".java")
             catalog[f"{test_class}.{method.group(1)}"] = {
-                "title": sentence(method.group(1)), "area": rule_area(test_class, method.group(1)),
+                "title": sentence(method.group(1)), "problem": f"Breaks “{sentence(method.group(1))}”",
+                "area": rule_area(test_class, method.group(1)),
                 "why": why[:1].upper() + why[1:] + ("" if why.endswith(".") or not why else ".")}
     for key, (title, why) in FIXED_RULES.items():
         area = ("null-safety" if key == "NullAway" else "modules" if key.startswith("ModuleBoundaries")
@@ -657,10 +658,10 @@ def snapshot(project: Path, rev: str):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def assess_gates(target: Path, base: str) -> tuple[list[dict], str, str]:
+def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, str]:
     """Applies the harness and runs baseline.py on target, a checkout of the assessed commit it may change, and reads
     what they recorded: the findings, why they are missing or incomplete, and a warning that doesn't make them less
-    complete."""
+    complete. baseline.py saves the whole output of a failed build to log."""
     wrappers = [target / wrapper for wrapper in ("mvnw", "gradlew") if (target / wrapper).exists()]
     warning = ""
     if not wrappers:
@@ -686,9 +687,9 @@ def assess_gates(target: Path, base: str) -> tuple[list[dict], str, str]:
                   target)
     if applied.returncode != 0:
         return [], "apply_harness.py failed:\n" + (applied.stdout + applied.stderr)[-2000:], warning
-    env, container = None, container_package(target, base)
+    env, container = {**os.environ, "HARNESS_BUILD_LOG": str(log)}, container_package(target, base)
     if container:
-        env = {**os.environ, "SPRING_MODULITH_DETECTION_STRATEGY": detect_modules_under(target, base)}
+        env["SPRING_MODULITH_DETECTION_STRATEGY"] = detect_modules_under(target, base)
         warning = " ".join(filter(None, (warning, (
             f"Spring Modulith checked each package under {container} as a module, in the worktree only. Applied, "
             f"the harness's ModuleBoundariesTests sees {container} as one module until the project sets "
@@ -717,11 +718,19 @@ def assess_gates(target: Path, base: str) -> tuple[list[dict], str, str]:
     if bugs:
         return gate_findings(target, base, output) + bugs, (
             "" if baselined.returncode == 0 else
-            "baseline.py failed, so the gate findings are incomplete:\n" + output[-2000:]), warning
+            "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output)), warning
     if baselined.returncode != 0:
         return (gate_findings(target, base, output),
-                "baseline.py failed, so the gate findings are incomplete:\n" + output[-2000:], warning)
+                "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
     return gate_findings(target, base, output), "", warning
+
+
+def baseline_failure(output: str) -> str:
+    """baseline.py's whole message: its headline, the known causes, where the build output was saved and its last
+    lines, which a cut from the end would lose."""
+    saved = output.rfind("\nFull build output: ")
+    start = output.rfind("ERROR: ", 0, saved) if saved >= 0 else -1
+    return output[start:] if start >= 0 else output[-2000:]
 
 
 def nullaway_preview(target: Path) -> dict | None:
@@ -1989,7 +1998,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                                       if name in (entry["rule"], rule_key(entry)))
 
     def title(finding: dict) -> str:
-        return catalog.get(rule_key(finding), {}).get("title", finding["rule"])
+        """What is wrong: a signal's title already says, a gate rule's title is the rule, so it is named as broken."""
+        rule = catalog.get(rule_key(finding), {})
+        return rule.get("problem") or rule.get("title", finding["rule"])
 
     def cell(count: int, area: str) -> str:
         if not count:
@@ -2457,7 +2468,7 @@ def main():
                  "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
                      "*.java")), "tests": test_counts(source, base)}
         # The gates change the checkout, so they run after everything else has read it.
-        findings, note, warning = ([], "The build was skipped (--no-build), so there are no gate findings.", "")             if args.no_build else assess_gates(source, base)
+        findings, note, warning = ([], "The build was skipped (--no-build), so there are no gate findings.", "")             if args.no_build else assess_gates(source, base, out / "build.log")
         # One more compile in the baselined worktree, for the page's preview; --check only compares findings.
         preview = (nullaway_preview(source) if not (args.no_build or note or args.check)
                    and any(finding["rule"] == "NullAway" for finding in findings) else None)

@@ -544,7 +544,7 @@ class ApplyPanelTests(unittest.TestCase):
             for area in assess.INSTALLABLE:
                 self.assertIn(f'class="area" value="{area}" checked', page)
             self.assertNotIn('value="comments"', page)
-            self.assertIn("Time comes from a clock", page)
+            self.assertIn("<b>Breaks “Time comes from a clock”</b>", page)
             cause = assess.causes(findings)[0]["id"]
             self.assertIn('"CodeRulesTests.timeComesFromAClock": "A test can\'t set the time this code sees', page)
             self.assertIn(f'"FINDINGS": {{"{cause}": [["a1", "orders", "Method <A.b()> '
@@ -597,12 +597,12 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn("<dt>To check</dt>", page)
             self.assertNotIn("<dt>Not known</dt>", page)
             cause = assess.causes(findings)[0]["id"]
-            self.assertIn(f'<a href="#{cause}">Time comes from a clock in orders</a>', page)
-            self.assertIn(f'<a href="#{cause}">Time comes from a clock</a>', page)
+            self.assertIn(f'<a href="#{cause}">Breaks “Time comes from a clock” in orders</a>', page)
+            self.assertIn(f'<a href="#{cause}">Breaks “Time comes from a clock”</a>', page)
             self.assertIn("Picked by the agent.", page)
             self.assertIn('<a class="what" href="#f-a1">Method &lt;A.b()&gt;', page)
             self.assertIn('<code class="what">src/A.java</code>', page)
-            self.assertIn('Time comes from a clock: everywhere</a><span class="how">1 finding in 1 module', page)
+            self.assertIn('Breaks “Time comes from a clock”: everywhere</a><span class="how">1 finding in 1 module', page)
             self.assertIn('<code>src/A.java</code>', page)
             self.assertIn('"STARTERS": ["Where else is the clock read?"]', page)
             self.assertIn('<span class="verdict-tag v-bug">Bug</span>', page)
@@ -665,6 +665,13 @@ class ErrorProneTests(unittest.TestCase):
                          [f["detail"].split(": ")[0] for f in assess.error_prone_findings(target, BASE, again)])
         self.assertEqual(findings[0]["id"], assess.error_prone_findings(target, BASE, again)[0]["id"])
         shutil.rmtree(target, ignore_errors=True)
+
+    def test_a_baseline_failure_keeps_its_headline_and_cause_however_long_the_build_output(self):
+        message = ("ERROR: the ArchUnit rule tests failed while recording today's violations.\nA JVM ran out of heap."
+                   "\nFull build output: /out/build.log\nIts last lines:\n" + "[ERROR] stack\n" * 400)
+        failure = assess.baseline_failure("NullAway: marked 3 methods\nERROR: an earlier round\n" + message)
+        self.assertEqual(message, failure)
+        self.assertEqual("x" * 2000, assess.baseline_failure("y" + "x" * 2000))
 
 
 class ContainerPackageTests(unittest.TestCase):
@@ -793,7 +800,7 @@ class WrapperTests(unittest.TestCase):
                             ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"]):
                 subprocess.run(["git", *command], cwd=project, check=True)
             with mock.patch.object(assess.shutil, "which", return_value=None):
-                findings, note, warning = assess.assess_gates(project, "com.acme")
+                findings, note, warning = assess.assess_gates(project, "com.acme", project / "build.log")
             self.assertEqual([], findings)
             self.assertIn("no build wrapper", note)
             self.assertIn("No mvn or gradle on PATH", note)

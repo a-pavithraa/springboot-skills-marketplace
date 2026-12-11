@@ -314,10 +314,27 @@ class MainTests(unittest.TestCase):
         self.assertEqual(calls[-1], ("spring-javaformat:apply",))
 
     def test_a_formatting_failure_stops_with_the_formatter_output(self):
-        with self.assertRaises(SystemExit) as stopped:
+        log = Path(tempfile.mkdtemp()) / "build.log"
+        self.addCleanup(shutil.rmtree, log.parent, True)
+        with self.assertRaises(SystemExit) as stopped, mock.patch.dict(baseline.os.environ, HARNESS_BUILD_LOG=str(log)):
             self.run_main(1)
         self.assertIn("spotless:apply failed", str(stopped.exception))
         self.assertIn("bad formatter config", str(stopped.exception))
+        self.assertIn("bad formatter config", log.read_text(encoding="utf-8"))
+
+    def test_a_failure_names_the_known_causes_and_saves_the_whole_output(self):
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, True)
+        output = "[ERROR] Java heap space\n" + "x" * 5000
+        message = baseline.failure(project, "the rule tests failed.", output)
+        log = project / "target" / "harness-build.log"
+        self.assertEqual(output, log.read_text(encoding="utf-8"))
+        self.assertTrue(message.startswith("ERROR: the rule tests failed.\nA JVM ran out of heap."))
+        self.assertIn(f"Full build output: {log}", message)
+        self.assertNotIn("Lombok", message)
+        self.assertTrue(message.endswith("\n" + "x" * 3000))
+        lombok = "Fatal error compiling: java.lang.ExceptionInInitializerError: com.sun.tools.javac.code.TypeTag :: UNKNOWN"
+        self.assertIn("Raise lombok.version", baseline.failure(project, "it doesn't compile.", lombok))
 
     def gradle_project(self, build: str = "plugins { id 'java' }\n", script: str = "spotless {\n}\n") -> Path:
         project = Path(tempfile.mkdtemp())

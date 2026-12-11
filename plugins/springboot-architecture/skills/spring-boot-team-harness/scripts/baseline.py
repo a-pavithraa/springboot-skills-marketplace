@@ -49,6 +49,16 @@ RECORD_FLAG = "modulith.store.record=true"
 # a format check bound to compile or test would fail them before anything is recorded. main() formats at the end.
 SKIP_FORMAT_CHECK = ("-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true")
 MODULITH_STORE = "src/test/resources/modulith_store"
+# What a failed build's last lines often hide, found in the whole output, and what to do about each.
+KNOWN_FAILURES = (
+    ("TypeTag :: UNKNOWN", "An annotation processor is older than the JDK running the build: Lombok before 1.18.40 "
+     "fails like this on JDK 25. Raise lombok.version, or build on JDK 21.0.8 or later."),
+    ("Java heap space", "A JVM ran out of heap. If it was the test fork, which loads every class for the rule tests, "
+     "rerun with -DargLine=-Xmx2g (Maven) or set test.maxHeapSize (Gradle); if it was the compiler, raise -Xmx in "
+     "MAVEN_OPTS or org.gradle.jvmargs."),
+    ("The forked VM terminated without properly saying goodbye", "The test JVM was killed, usually because the "
+     "machine or container ran out of memory. Give it more memory, or lower the heaps."),
+)
 
 
 def gradle_build_file(project: Path) -> Path | None:
@@ -226,6 +236,17 @@ def marks_summary(marked: dict[Path, list[str]], project: Path, verb: str) -> st
     return "\n".join(lines)
 
 
+def failure(project: Path, headline: str, output: str) -> str:
+    """The message for a failed build: the known causes found anywhere in its output and where the whole output was
+    saved, since the last lines are often only the build tool's stack trace. HARNESS_BUILD_LOG names the file."""
+    log = Path(os.environ.get("HARNESS_BUILD_LOG")
+               or project / ("build" if gradle_build_file(project) else "target") / "harness-build.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(output, encoding="utf-8")
+    causes = "".join(f"\n{advice}" for signature, advice in KNOWN_FAILURES if signature in output)
+    return f"ERROR: {headline}{causes}\nFull build output: {log}\nIts last lines:\n{output[-3000:]}"
+
+
 def build(project: Path, *args: str) -> tuple[int, str]:
     if gradle_build_file(project):
         command = [str(project / "gradlew.bat")] if os.name == "nt" else ["./gradlew"]
@@ -284,8 +305,8 @@ def record_module_violations(project: Path):
         return
     code, output = build(project, *steps(project)["modules"])
     if code != 0:
-        sys.exit("ERROR: ModuleBoundariesTests failed while recording today's module-boundary violations:\n"
-                 + output[-3000:])
+        sys.exit(failure(project, "ModuleBoundariesTests failed while recording today's module-boundary violations.",
+                         output))
     store = project / MODULITH_STORE
     count = len(store.read_text(encoding="utf-8").splitlines()) if store.exists() else 0
     print(f"Spring Modulith: recorded {count} module-boundary violations in {MODULITH_STORE}")
@@ -335,20 +356,20 @@ def main():
     if args.dry_run:
         return
     if code != 0:
-        sys.exit("ERROR: the project still doesn't compile, for reasons other than NullAway:\n" + output[-3000:])
+        sys.exit(failure(project, "the project still doesn't compile, for reasons other than NullAway.", output))
 
     code, output = build(project, *steps(project)["rules"])
     if code != 0:
-        sys.exit("ERROR: the ArchUnit rule tests failed while recording today's violations:\n" + output[-3000:])
+        sys.exit(failure(project, "the ArchUnit rule tests failed while recording today's violations.", output))
     print("ArchUnit: recorded today's violations in src/test/resources/archunit_store")
     record_module_violations(project)
     goal = format_goal(project)
     wrapper, verify = wrapper_and_verify(project)
     code, output = build(project, goal)
     if code != 0:
-        sys.exit(f"ERROR: {goal} failed, so the marked classes may not be formatted. The NullAway marks and the "
-                 f"ArchUnit record are in place; fix the formatter error, rerun {wrapper} {goal}, then commit:\n"
-                 + output[-3000:])
+        sys.exit(failure(project, f"{goal} failed, so the marked classes may not be formatted. The NullAway marks "
+                         f"and the ArchUnit record are in place; fix the formatter error, rerun {wrapper} {goal}, then "
+                         "commit.", output))
     print(f"\nNext: {verify}, then commit the marked classes, archunit_store and modulith_store.")
 
 
