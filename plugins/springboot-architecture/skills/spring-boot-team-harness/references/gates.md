@@ -30,7 +30,7 @@ IntelliJ IDEA Ultimate's Spring Modulith plugin flags internal-type access and d
 
 ArchUnit rules for mistakes that compile and pass most tests:
 
-- a class calling its own `@Transactional`, `@Async`, `@Cacheable` or `@Retryable` method (the proxy is skipped)
+- a class calling its own `@Transactional`, `@Async`, `@Cacheable` or `@Retryable` method (the proxy is skipped). A call into a `@Transactional` method that would only have joined the caller's transaction passes: the caller is `@Transactional`, and the callee sets nothing but a joining propagation and `readOnly`, and isn't a writer called from a read-only transaction
 - controllers that start transactions, use repositories (Spring Data, `@Repository` classes, or an interface one of them implements), or take or return JPA entities
 - `@Retryable` or `@ConcurrencyLimit` with nothing switching them on
 - `@ManyToMany` fields that aren't a `Set` (with a `List`, removing one element rewrites every join row)

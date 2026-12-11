@@ -18,6 +18,7 @@ import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaEnumConstant;
 import com.tngtech.archunit.core.domain.JavaField;
 import com.tngtech.archunit.core.domain.JavaFieldAccess;
@@ -237,6 +238,9 @@ class CodeRulesTests {
 
     private static final List<String> TRANSACTIONAL = List.of(
             "org.springframework.transaction.annotation.Transactional", "jakarta.transaction.Transactional");
+
+    /** Spring's Propagation and Jakarta's TxType values that run inside the caller's transaction. */
+    private static final Set<String> JOINING_PROPAGATIONS = Set.of("REQUIRED", "SUPPORTS", "MANDATORY");
 
     private static final String PRIMARY = "org.springframework.context.annotation.Primary";
 
@@ -1107,7 +1111,7 @@ class CodeRulesTests {
                     }
                     call.getTarget()
                             .resolveMember()
-                            .flatMap(method -> skippedAnnotation(javaClass, method))
+                            .flatMap(method -> skippedAnnotation(javaClass, call.getOrigin(), method))
                             .ifPresent(annotation -> events.add(SimpleConditionEvent.violated(
                                     call,
                                     call.getDescription() + " skips the proxy, so @"
@@ -1359,13 +1363,50 @@ class CodeRulesTests {
                 .map(value -> ((JavaEnumConstant) value).name());
     }
 
+    /**
+     * Through the proxy, the callee's @Transactional would only have joined the caller's transaction, so skipping it
+     * changes nothing. Any other attribute (a new transaction, an isolation, a rollback rule, another manager) or a
+     * writer called from a read-only transaction still counts as skipped.
+     */
+    private static boolean joinsTheCallersTransaction(JavaCodeUnit caller, JavaMethod callee) {
+        if (!(caller instanceof JavaMethod method) || !transactional(method)) {
+            return false;
+        }
+        boolean callerReadOnly = readOnly(method.isAnnotatedWith(TRANSACTIONAL.get(0))
+                ? method.tryGetAnnotationOfType(TRANSACTIONAL.get(0)).flatMap(CodeRulesTests::readOnlyFlag)
+                : method.getOwner().tryGetAnnotationOfType(TRANSACTIONAL.get(0)).flatMap(CodeRulesTests::readOnlyFlag));
+        return TRANSACTIONAL.stream()
+                .flatMap(type -> callee.tryGetAnnotationOfType(type).stream())
+                .allMatch(annotation -> joins(annotation, callerReadOnly));
+    }
+
+    private static boolean joins(JavaAnnotation<?> annotation, boolean callerReadOnly) {
+        String propagation = annotation.getRawType().getName().equals(TRANSACTIONAL.get(0)) ? "propagation" : "value";
+        boolean onlyJoinsOrReads = annotation.getProperties().keySet().stream()
+                .filter(name -> annotation.tryGetExplicitlyDeclaredProperty(name).isPresent())
+                .allMatch(name -> name.equals(propagation) || name.equals("readOnly"));
+        return onlyJoinsOrReads
+                && enumValue(annotation, propagation).map(JOINING_PROPAGATIONS::contains).orElse(true)
+                && (!callerReadOnly || readOnly(readOnlyFlag(annotation)));
+    }
+
+    private static Optional<Object> readOnlyFlag(JavaAnnotation<?> annotation) {
+        return annotation.tryGetExplicitlyDeclaredProperty("readOnly");
+    }
+
+    private static boolean readOnly(Optional<Object> flag) {
+        return flag.filter(Boolean.TRUE::equals).isPresent();
+    }
+
     private static String simpleName(String annotation) {
         return annotation.substring(annotation.lastIndexOf('.') + 1);
     }
 
-    private static Optional<String> skippedAnnotation(JavaClass owner, JavaMethod method) {
+    private static Optional<String> skippedAnnotation(JavaClass owner, JavaCodeUnit caller, JavaMethod method) {
         return APPLIED_BY_PROXY.stream()
                 .filter(method::isAnnotatedWith)
+                .filter(annotation ->
+                        !annotation.endsWith(".Transactional") || !joinsTheCallersTransaction(caller, method))
                 .findFirst()
                 .or(() -> method.getModifiers().contains(JavaModifier.PUBLIC)
                         ? APPLIED_BY_PROXY_ON_CLASS.stream().filter(owner::isAnnotatedWith).findFirst()

@@ -250,7 +250,54 @@ class ClockConfig {
     }
 }
 JAVA
+cat > src/main/java/com/acme/shop/orders/Ledger.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Ledger {
+    public void close() {
+        post();
+    }
+
+    @Transactional
+    public void settle() {
+        balance();
+        post();
+    }
+
+    @Transactional(readOnly = true)
+    public void audit() {
+        post();
+    }
+
+    @Transactional
+    public void reverse() {
+        journal();
+    }
+
+    @Transactional
+    public void post() {}
+
+    @Transactional(readOnly = true)
+    public long balance() {
+        return 0;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void journal() {}
+}
+JAVA
 "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+for caller in close audit reverse; do
+  if grep -qF "Ledger.$caller()> calls method" out.log; then pass "CodeRulesTests: Ledger.$caller skips the callee's transaction"
+  else fail "CodeRulesTests: Ledger.$caller's self-call was not reported"; fi
+done
+if grep -qF "Ledger.settle()> calls method" out.log; then fail "CodeRulesTests: a self-call that joins the caller's transaction was rejected"
+else pass "CodeRulesTests: a self-call that joins the caller's transaction passes"; fi
 for rule in catchAllHandlersKeepTheExceptionServerSide httpClientsComeFromTheBuilder transactionsDontWaitOnRemoteCalls proxiedMethodsCanBeIntercepted \
     asyncAndSchedulingAreSwitchedOn oldCodeIsDeletedNotDeprecated servicesDontUseHttpTypes toOneAssociationsAreLazy \
     enumColumnsAreStoredByName controllersDontUseRepositories exceptionHandlersLiveInControllerAdvice \
