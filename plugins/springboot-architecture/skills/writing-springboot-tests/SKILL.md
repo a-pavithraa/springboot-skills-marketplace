@@ -41,6 +41,8 @@ Take the mechanics (annotations, wiring, stubbing, polling) from them; take the 
 
 A single-instance test can't show that a counter, a cache, an in-memory limiter or an unlocked `@Scheduled` job breaks on the second replica, and in a real codebase these were the fixes that reached production. When a change touches state the whole service shares (a cap, a limit, a claim, a once-only job, a setting read from a cache), write the test from `two-instances-test.java`: two object graphs over one database, one clock, both acting at once. Assert the rule on the database, not on either instance. Force the interleaving rather than hoping two futures overlap: the template's first instance holds the row lock, starts the second instance's call and waits (`pg_stat_activity`) until that call is queued behind the lock before continuing. That needs an overridable repository method; adding one is a seam, not a test-only hack.
 
+For a table of deliveries claimed by a scheduled job (webhooks, an outbox), take the cases from "Outbound webhooks and outbox delivery" in `../code-reviewer/references/architecture-patterns.md`.
+
 ## Domain rules as properties
 
 Example tests written by the agent that wrote the code test the inputs it already thought of. For calculations, value objects, state transitions, and parsing or formatting code, also state the rule that holds for every input and check it on generated inputs. Write the property from the requirement before the code. Three shapes cover most domain rules:

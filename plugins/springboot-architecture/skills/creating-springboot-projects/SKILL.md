@@ -48,8 +48,10 @@ Use this matrix as the default decision aid. If the choice is not obvious, read 
 
 Pick the generator:
 
-- **Progen** (preferred when installed): check with `command -v progen`. Read `references/progen-integration.md` before you use it, and run it with JDK 25: on JDK 27 its output doesn't compile. Progen deletes `./<app-name>/` if it exists, so always run it through `scripts/progen_config.py`, which validates values and refuses to overwrite.
-- **Spring Initializr**: use it when progen is not installed and the user does not want it, or the project does not fit progen (see the reference).
+- **Spring Initializr** (the default): a production service starts with only what it needs. Built twice from one brief, the progen project came out with a login, a `users` module, CORS open to `*` and a local `flyway.clean()` that had to be removed, and cost more time and tokens than the Initializr one.
+- **Progen**: when the user asks for it, or wants a quick demo with its login, Thymeleaf or Angular templates. Read `references/progen-integration.md` before you use it, and run it with JDK 25: on JDK 27 its output doesn't compile. Progen deletes `./<app-name>/` if it exists, so always run it through `scripts/progen_config.py`, which validates values and refuses to overwrite.
+
+Use the CLI (`curl https://start.spring.io/starter.zip -d ...`), not the web page. Take `bootVersion` from the ids in `https://start.spring.io/metadata/client`, which end in `.RELEASE` (`4.1.3.RELEASE`); the pom gets `4.1.3`.
 
 For Spring Initializr, capture the baseline:
 
@@ -70,7 +72,8 @@ Baseline dependencies for most projects:
 
 Optional dependencies based on architecture or features:
 
-- Spring Modulith for modular monolith or tomato designs
+- Spring Modulith for modular monolith or tomato designs. When modules talk through events, check that the pom has an event publication registry (`spring-modulith-starter-jdbc` with a Flyway-managed table): without one an event is lost if the app stops before the listener finishes. Then follow "Event publication in production" in `../code-reviewer/references/architecture-patterns.md`
+- `spring-boot-starter-restclient` with the first outbound HTTP call: Boot 4 configures `RestClient.Builder` and `spring.http.clients.*` only with it
 - ArchUnit rules (`CodeRulesTests`, Step 6) for every project
 - Additional Spring Boot 4 features only when the use case needs them
 
@@ -193,7 +196,7 @@ When the user asks for a plan or scaffold recommendation, return:
 - Why:
 
 ## Initial setup
-- Generator: progen or Spring Initializr
+- Generator: Spring Initializr, or progen when asked
 - Build tool:
 - Java version:
 - Spring Boot version:

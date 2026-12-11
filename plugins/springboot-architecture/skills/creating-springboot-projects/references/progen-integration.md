@@ -4,11 +4,11 @@
 
 Progen has no architecture option. Its layout is always package-by-module with Spring Modulith (`config/`, `shared/`, `users/`).
 
-Tested with progen v1.0.4 on 2026-10-31 (REST, Maven, PostgreSQL). Progen pins Spring Boot 4.1.2 and Java 25. v1.0.4 (2026-10-24) changed `ArchUnitTests` and has not been tested here.
+Tested with progen v1.0.4 on 2026-12-11 (REST, Maven, PostgreSQL): `progen_config.py --run`, then the harness and `./mvnw verify`, passed 73 tests with no edit by hand. Progen pins Spring Boot 4.1.2 and Java 25.
 
 ## When to use progen
 
-Use progen when all of these are true:
+Use progen only when the user asks for it, or wants a quick demo with its login or templates. A production service starts from Spring Initializr: progen's scaffold adds security, a `users` module, CORS open to `*`, a local `FlywayConfig` that runs `flyway.clean()`, BootUI and devtools, which then have to be removed. When progen is chosen, all of these must be true:
 
 - `command -v progen` finds it, or the user agrees to install it.
 - The project is a REST API, a server-rendered web app (Thymeleaf), or a Spring Boot + Angular app.
@@ -22,9 +22,9 @@ Install: `go install github.com/sivaprasadreddy/progen@latest`, or download a bi
 ## Safety rules
 
 - **Progen deletes `./<AppName>/` before it generates.** Never run it where that directory exists. The helper script refuses to run in that case.
-- **Run progen with JDK 25 on `PATH`.** On JDK 27 the formatting step always fails with `NoSuchFieldError ... JCCompilationUnit`: Spotless 3.10.4 (progen pins 3.10.0) fixes its unused-imports step, but palantir-java-format fails on JDK 27 in every version up to 2.102.0 (checked 2026-10-21). The project then doesn't compile, because the step that failed is the one that removes an unused `AntPathRequestMatcher` import (Spring Security 7 removed the class) from `config/WebSecurityConfig.java`. The helper script stops with exit code 6 on a JDK newer than 25. If you're stuck on JDK 27: pass `--ignore-jdk-check`, delete that import and build with `-Dspotless.check.skip=true`. On JDK 25 progen's output passes `./mvnw verify` as generated (10 tests).
+- **Run progen with JDK 25 on `PATH`.** On JDK 27 the formatting step always fails with `NoSuchFieldError ... JCCompilationUnit`: Spotless 3.10.4 (progen pins 3.10.0) fixes its unused-imports step, but palantir-java-format fails on JDK 27 in every version up to 2.102.0 (checked 2026-10-21). The project then doesn't compile, because the step that failed is the one that removes an unused `AntPathRequestMatcher` import (Spring Security 7 removed the class) from `config/WebSecurityConfig.java`. The helper script stops with exit code 6 on a JDK newer than 25. If you're stuck on JDK 27: pass `--ignore-jdk-check`, delete that import and build with `-Dspotless.check.skip=true`. On JDK 25 progen's output passes `./mvnw verify` as generated.
 - Progen does not validate most values. An invalid value becomes the default, with only a WARNING. Use the helper script. It rejects invalid values.
-- Progen runs `spotless:apply` (Maven) or `spotlessApply` (Gradle) at the end. This needs Java on `PATH` and network access on the first run. If only that step fails, progen prints "failed to format project code" and exits with 1, but the files exist; the script reports this as a warning. Any other progen failure stops the script with exit code 4. 
+- Progen runs `spotless:apply` (Maven) or `spotlessApply` (Gradle) at the end. This needs Java on `PATH` and network access on the first run. If only that step fails, progen prints "failed to format project code" and exits with 1, but the files exist; the script then runs the formatter itself with the project's wrapper, and warns only when that fails too. On Windows progen's own step always fails this way: its shell can't find `mvnw.cmd`. Any other progen failure stops the script with exit code 4. 
 
 ## Step 1: Map the assessment to progen options
 
@@ -92,7 +92,7 @@ Keep `src/test/java/<base>/ArchUnitTests.java` as progen generates it. The harne
 What `ArchUnitTests` checks depends on the progen version:
 
 - v1.0.3 uses Taikai: name suffixes (`Controller`, `Service`, `Repository`, `Config`), package-private controllers and test classes, the `LOG` logger convention, no generic `throws Exception`, no import cycles, and layer-direction and `@Disabled` rules.
-- v1.0.4 uses ArchUnit directly: no access from `domain` to `web` packages, package-private repositories and JPA entities, and `@Service` classes used only from their own module. Check that its `BASE_PACKAGE` constant is the project's base package. In the template it is a fixed `dev.sivalabs.feedbackhub`, which matches no other project.
+- v1.0.4 uses ArchUnit directly: no access from `domain` to `web` packages, package-private repositories and JPA entities, and `@Service` classes used only from their own module. Its `BASE_PACKAGE` constant is a fixed `dev.sivalabs.feedbackhub` in the template; `align_progen_project.py` sets it to the project's base package. v1.0.4 also generates `TaikaiTests`, which keeps v1.0.3's Taikai rules, such as `@Transactional` methods being public.
 
 Change a rule only when it conflicts with the chosen architecture:
 
@@ -103,9 +103,11 @@ Change a rule only when it conflicts with the chosen architecture:
 ### Other differences
 
 - Progen creates `V001__create_users_table.sql`. Start new Flyway files at `V002__`. Flyway reads `V1` and `V001` as the same version and fails.
-- Progen sets `spring.modulith.events.republish-outstanding-events-on-restart=true` and `spring.modulith.events.jdbc.schema-initialization.enabled=true`. Spring Modulith advises against both for production: republishing duplicates events when several instances run, and the table should come from a Flyway migration. Tell the user before production use.
+- Progen sets `spring.modulith.events.republish-outstanding-events-on-restart=true` and `spring.modulith.events.jdbc.schema-initialization.enabled=true`. Spring Modulith advises against both for production: republishing duplicates events when several instances run, and the table should come from a Flyway migration. Before production, remove both, copy the table from the Modulith jar into a migration (`unzip -p spring-modulith-events-jdbc-<version>.jar org/springframework/modulith/events/jdbc/schemas/v2/schema-postgresql.sql`), resubmit failed publications on a schedule with `IncompleteEventPublications.resubmitIncompletePublicationsOlderThan(...)` (so listeners must be idempotent), and remove completed ones (`BuildSetupTests.completedEventPublicationsAreRemoved`). Tell the user.
 - Progen sets `spring.threads.virtual.enabled=true`. This skill enables virtual threads only with workload evidence. Tell the user, and keep or remove it based on their answer.
 - Progen adds BootUI, devtools, springdoc, JWT (for REST), Spotless, JaCoCo, and git-commit-id. Remove what the user does not want.
+- git-commit-id fails the build in a repository with no commit ("Could not get HEAD Ref"), whatever `failOnNoGitDirectory` says. Make the first commit before the first `./mvnw verify`, or pass `-Dmaven.gitcommitid.skip=true` until then.
+- Progen's REST template has no `RestClient`. Add `spring-boot-starter-restclient` with the first outbound call: Boot 4 configures `RestClient.Builder` and `spring.http.clients.*` only with it, and without it the context fails to start.
 
 ## Step 4: Verify
 
@@ -125,5 +127,11 @@ Run `ArchUnitTests` and `ModularityTests` first. They run without Docker and cat
 | `config/GlobalExceptionHandler` | Returns a generic detail from the catch-all handler | `CodeRulesTests.catchAllHandlersKeepTheExceptionServerSide` |
 | `config/GlobalExceptionHandler` | Leaves the logging of failures to `HandledFailureFilter` | Each 5xx is logged once |
 | `users/AuthController`, `users/UserRestController` | Removes the email address from log lines | `LogLeakCheck` |
+| `users/UserEntity` | Makes the entity package-private | progen's own `ArchUnitTests.entities_must_not_be_public` |
+| `users/UserService` | Removes `setCreatedAt(Instant.now())`, which `BaseEntity`'s `@CreatedDate` already sets | `CodeRulesTests.timeComesFromAClock` |
+| Every record with a credential component (`ApplicationProperties`, `AuthToken`, `CreateUserCmd`, the login and registration requests) | Adds a `toString` that prints `***` in its place | `CodeRulesTests.recordsKeepSecretsOutOfToString` |
+| `ArchUnitTests` | Sets `BASE_PACKAGE` to the project's base package | The template's package matches no project, so its rules check nothing |
+| `application.properties`, `compose.yml` | Reads `app.jwt.secret` from `JWT_SECRET`; the generated secret stays in `application-local.properties` and the test profile | A secret in the repository signs tokens in every environment |
+| `V001__create_users_table.sql` | Moves the sample users, whose passwords are `admin` and `password`, to `db/local/R__local_users.sql`, which only the `local` profile runs | They exist in every environment otherwise; the tests seed their own from `test-data.sql` |
 
-Each edit matches exact generated text. If the script prints `skipped`, the generated code differs: check it against these rules, then update the script. Checked on progen v1.0.4 with REST, Maven, JPA and PostgreSQL.
+Each edit matches exact generated text, except the record `toString`s, which follow the rule's word list. If the script prints `skipped`, the generated code differs: check it against these rules, then update the script. Checked on progen v1.0.4 with REST, Maven, JPA and PostgreSQL.
