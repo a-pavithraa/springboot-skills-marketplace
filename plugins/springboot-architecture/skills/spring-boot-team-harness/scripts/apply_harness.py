@@ -272,7 +272,9 @@ def gradle_nullaway_mode(script: str) -> str:
 
 
 def gradle_script(template: str, base_package: str, modules: bool, nullaway: str, observability: bool,
-                  declared: str, build_file: str) -> str:
+                  declared: str, build_file: str, appender_version: str | None = None) -> str:
+    if appender_version:
+        template = re.sub(r"(opentelemetry-logback-appender-1\.0:)[\w.-]+", rf"\g<1>{appender_version}", template)
     # A build with its own Spotless keeps it, as on Maven: loading the plugin twice fails at configuration time.
     spotless = gradle_formatter(declared)[0] == "Spotless"
     own_spotless = bool(GRADLE_SPOTLESS.search(declared))
@@ -357,7 +359,8 @@ def plugin_span(pom: str, path: tuple[str, ...]) -> tuple[int, int] | None:
     return None
 
 
-def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all", observability: bool = True) -> str:
+def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all", observability: bool = True,
+              appender_version: str | None = None) -> str:
     if configures_compiler(pom):
         pom = compiler_plugin_managed(pom)
     declared = declared_part(pom)
@@ -372,6 +375,9 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
                               "rules-dependencies", "observability-dependencies")}
     if not modules:
         fragments["properties"] = re.sub(r".*spring-modulith\.version.*\n", "", fragments["properties"])
+    if appender_version:
+        fragments["properties"] = re.sub(rf"(<{OTEL_APPENDER_PROPERTY}>)[^<]+", rf"\g<1>{appender_version}",
+                                         fragments["properties"])
     if formatter(pom)[0] != "Spotless":
         fragments["plugins"] = re.sub(r" *<plugin>\n *<groupId>com\.diffplug\.spotless</groupId>.*?</plugin>\n", "",
                                       fragments["plugins"], flags=re.S)
@@ -424,13 +430,25 @@ def version_key(version: str) -> tuple[int, ...]:
     return tuple(int(number) for number in re.findall(r"\d+", version.split("-")[0]))
 
 
-def raised_versions(pom: str) -> tuple[str, list[str]]:
+# opentelemetry-logback-appender 2.N is built against OpenTelemetry API 1.(N+34). Boot manages the API, so the appender
+# follows the Boot line: on another line the context fails with NoClassDefFoundError io/opentelemetry/api/internal/...
+OTEL_APPENDER_BY_BOOT = {"4.0": "2.21.0-alpha", "4.1": "2.28.1-alpha", "4.2": "2.34.0-alpha"}
+OTEL_APPENDER_PROPERTY = "opentelemetry-logback-appender.version"
+
+
+def otel_appender_version(boot_version: str) -> str | None:
+    """The appender built for this Boot line's OpenTelemetry API, or None when this release doesn't know the line."""
+    return OTEL_APPENDER_BY_BOOT.get(".".join(boot_version.split(".")[:2]))
+
+
+def raised_versions(pom: str, pinned: dict[str, str] | None = None) -> tuple[str, list[str]]:
     """Raise the versions the harness pinned in its own pom blocks to this release's, and name each one it raised.
-    A version the team raised past the harness's is kept."""
+    A version the team raised past the harness's is kept. pinned overrides a shipped version for this project."""
     notes = []
     for block, pattern in VERSIONED:
         shipped = {match["name"]: match["version"]
                    for match in pattern.finditer((ASSETS / "pom" / f"{block}.xml").read_text(encoding="utf-8"))}
+        shipped |= {name: version for name, version in (pinned or {}).items() if name in shipped}
 
         def raise_one(match: re.Match) -> str:
             wanted = shipped.get(match["name"])
@@ -873,6 +891,12 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     # A rerun with --no-observability leaves an installed pack in place, so its dependencies and docs stay.
     has_pack = observability or (project / "docs" / "observability.md").exists()
     if gradle:
+        boot_version = gradle_value(declared, (r"org\.springframework\.boot[\"')]*\s+version\s*\(?\s*[\"']([^\"']+)",
+                                               r"^\s*spring-?boot\s*=\s*\"([^\"]+)\""), "4")
+    else:
+        boot_version = pom_value(pom, r"<parent>.*?<version>([^<]+)</version>", "4")
+    appender_version = otel_appender_version(boot_version)
+    if gradle:
         check_gradle_build(project, declared)
         nullaway = nullaway or gradle_nullaway_mode(script_path.read_text(encoding="utf-8")
                                                     if script_path.exists() else "")
@@ -889,7 +913,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if gradle:
         template = ASSETS / "gradle" / "harness.gradle"
         script = gradle_script(template.read_text(encoding="utf-8"), base_package, modules, nullaway, has_pack,
-                               declared, build_file.name)
+                               declared, build_file.name, appender_version)
         if boot3:
             script = re.sub(r"(spring-modulith-bom:)[\d.]+", rf"\g<1>{BOOT3_MODULITH}", script)
         changes.own(GRADLE_SCRIPT, script, template)
@@ -900,7 +924,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.write(build_file.name, line_added(build_text, "\n" + gradle_apply_line(build_file)), "patched")
         format_name, format_apply = gradle_formatter(declared)
     else:
-        patched, raised = raised_versions(patch_pom(pom, base_package, modules, nullaway, observability))
+        patched, raised = raised_versions(patch_pom(pom, base_package, modules, nullaway, observability, appender_version),
+                                          {OTEL_APPENDER_PROPERTY: appender_version} if appender_version else None)
         if boot3:
             patched = re.sub(r"(<spring-modulith\.version>)[^<]+(</spring-modulith\.version>)",
                              rf"\g<1>{BOOT3_MODULITH}\g<2>", patched)
@@ -918,6 +943,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                  "Test compiles run without compilerArgs, yours included: add any a test needs to the "
                                  "default-testCompile execution")
         format_name, format_apply = formatter(patched)
+    if has_pack and appender_version is None and not boot3:
+        changes.lines.append(f"{'note':8} Spring Boot {boot_version} is a line this harness doesn't know: set "
+                             f"{OTEL_APPENDER_PROPERTY} to the opentelemetry-logback-appender-1.0 release built for the "
+                             "opentelemetry.version Boot manages (appender 2.N for API 1.(N+34))")
     if nullaway == "marked":
         marked, total = null_marked_packages(project, base_package)
         changes.lines.append(f"{'note':8} NullAway checks only @NullMarked packages: {marked} of {total} under "
@@ -931,13 +960,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         settings = "\n".join((project / name).read_text(encoding="utf-8")
                              for name in ("settings.gradle.kts", "settings.gradle") if (project / name).exists())
         project_name = gradle_value(settings, (r"rootProject\.name\s*=\s*[\"']([^\"']+)",), project.name)
-        boot_version = gradle_value(declared, (r"org\.springframework\.boot[\"')]*\s+version\s*\(?\s*[\"']([^\"']+)",
-                                               r"^\s*spring-?boot\s*=\s*\"([^\"]+)\""), "4")
         java_version = gradle_value(declared, (r"JavaLanguageVersion\.of\(\s*(\d+)\s*\)",
                                                r"sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?[\"']?(\d+)"), "25")
     else:
         project_name = pom_value(pom, r"</parent>.*?<artifactId>([^<]+)</artifactId>", project.name)
-        boot_version = pom_value(pom, r"<parent>.*?<version>([^<]+)</version>", "4")
         java_version = pom_value(pom, r"<java.version>([^<]+)</java.version>", "25")
     values = {
         "{{PROJECT_NAME}}": project_name,

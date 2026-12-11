@@ -111,6 +111,12 @@ public class Shipping {
         transactions.executeWithoutResult(status -> dispatch.send());
     }
 
+    public void track(TransactionTemplate transactions, Dispatch dispatch) {
+        Runnable notifyCarrier = () -> dispatch.send();
+        notifyCarrier.run();
+        transactions.executeWithoutResult(status -> {});
+    }
+
     @Scheduled(fixedDelay = 60000)
     public void poll() {}
 
@@ -134,6 +140,26 @@ public class Dispatch {
 
     public void send() {
         carrier.post().uri("/pickups").retrieve().toBodilessEntity();
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Labels.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.stereotype.Component;
+
+@Component
+class Labels {
+    private final Dispatch dispatch;
+    private final int copies;
+
+    Labels(Dispatch dispatch) {
+        this(dispatch, 1);
+    }
+
+    Labels(Dispatch dispatch, int copies) {
+        this.dispatch = dispatch;
+        this.copies = copies;
     }
 }
 JAVA
@@ -301,7 +327,7 @@ else pass "CodeRulesTests: a self-call that joins the caller's transaction passe
 for rule in catchAllHandlersKeepTheExceptionServerSide httpClientsComeFromTheBuilder transactionsDontWaitOnRemoteCalls proxiedMethodsCanBeIntercepted \
     asyncAndSchedulingAreSwitchedOn oldCodeIsDeletedNotDeprecated servicesDontUseHttpTypes toOneAssociationsAreLazy \
     enumColumnsAreStoredByName controllersDontUseRepositories exceptionHandlersLiveInControllerAdvice \
-    timeComesFromAClock; do
+    timeComesFromAClock beansHaveAConstructorSpringCanChoose; do
   if grep -q "CodeRulesTests.$rule" out.log; then pass "CodeRulesTests: $rule"; else fail "CodeRulesTests: $rule did not fail"; fi
 done
 for case in "RestClient.builder()" "which makes a remote call, inside a transaction"; do
@@ -313,6 +339,8 @@ if grep "Shipping.resend(" out.log | grep -qF "Dispatch.send()"; then pass "Code
 else fail "CodeRulesTests: a remote call inside a TransactionTemplate callback was not reported"; fi
 if grep "Shipping.resend(" out.log | grep -qF "RestClient"; then fail "CodeRulesTests: a remote call before the TransactionTemplate was rejected"
 else pass "CodeRulesTests: a remote call before the TransactionTemplate passes"; fi
+if grep -qF "Shipping.track(" out.log; then fail "CodeRulesTests: a remote call in a lambda above the TransactionTemplate was rejected"
+else pass "CodeRulesTests: a remote call in a lambda above the TransactionTemplate passes"; fi
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
@@ -1171,6 +1199,25 @@ jobs() {  # the annotation line of the second job; the shutdown settings keep ba
 build_setup() {
   "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1
 }
+event_registry() {
+  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-starter-jdbc</artifactId></dependency>|' pom.xml
+}
+event_registry
+expect_failure "BuildSetupTests: the event publication registry keeps completed publications" \
+  'event_publication table grows' test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
+event_registry
+printf 'spring.modulith.events.completion-mode=delete\n' >> src/main/resources/application.properties
+if build_setup; then pass "BuildSetupTests: completion-mode=delete removes completed publications"
+else fail "BuildSetupTests: completion-mode=delete was rejected"; tail -40 out.log; fi
+reset
+event_registry
+printf 'package com.acme.shop.orders;\n\nimport java.time.Duration;\nimport org.springframework.modulith.events.CompletedEventPublications;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass EventCleanup {\n    private final CompletedEventPublications completed;\n\n    EventCleanup(CompletedEventPublications completed) {\n        this.completed = completed;\n    }\n\n    @Scheduled(cron = "0 0 3 * * *")\n    void purge() {\n        completed.deletePublicationsOlderThan(Duration.ofDays(7));\n    }\n}\n' \
+  > src/main/java/com/acme/shop/orders/EventCleanup.java
+printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\n' >> src/main/resources/application.properties
+if build_setup; then pass "BuildSetupTests: a job that deletes old completed publications"
+else fail "BuildSetupTests: a job that deletes old completed publications was rejected"; tail -40 out.log; fi
+reset
+
 # A class that only names TaskScheduler in a comment and a string still leaves Boot's one thread in charge.
 jobs '@Scheduled(cron = "0 0 * * * *")'
 printf 'package com.acme.shop.orders;\n\n// Not a TaskScheduler.\nclass Notes {\n    String note = "TaskScheduler";\n}\n' > src/main/java/com/acme/shop/orders/Notes.java

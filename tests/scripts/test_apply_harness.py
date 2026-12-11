@@ -294,6 +294,29 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertTrue((root / ".claude/skills/db-migration/SKILL.md").exists())
         self.assertTrue((root / ".agents/skills/db-migration/SKILL.md").exists())
 
+    def test_logback_appender_matches_the_opentelemetry_api_of_the_boot_line(self):
+        appender = "<opentelemetry-logback-appender.version>{}</opentelemetry-logback-appender.version>"
+        for boot, version in (("4.1.1", "2.28.1-alpha"), ("4.2.0", "2.34.0-alpha"), ("4.0.10", "2.21.0-alpha")):
+            root = self.project(STANDARD.replace("<version>4.1.1</version>", f"<version>{boot}</version>"))
+            self.assertEqual(self.run_script(root).returncode, 0)
+            self.assertIn(appender.format(version), (root / "pom.xml").read_text(encoding="utf-8"), boot)
+
+    def test_rerun_raises_an_appender_pinned_for_an_older_boot_line(self):
+        root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>4.1.3</version>"))
+        self.run_script(root)
+        pom = root / "pom.xml"
+        pom.write_text(pom.read_text(encoding="utf-8").replace("<version>4.1.3</version>", "<version>4.2.0</version>"),
+                       encoding="utf-8")
+        result = self.run_script(root)
+        self.assertIn("opentelemetry-logback-appender.version 2.28.1-alpha -> 2.34.0-alpha", result.stdout)
+
+    def test_an_unknown_boot_line_keeps_the_default_appender_and_says_so(self):
+        root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>4.9.0</version>"))
+        result = self.run_script(root)
+        self.assertIn("Spring Boot 4.9.0 is a line this harness doesn't know", result.stdout)
+        self.assertIn("<opentelemetry-logback-appender.version>2.28.1-alpha<",
+                      (root / "pom.xml").read_text(encoding="utf-8"))
+
     def test_observability_comes_by_default_and_once(self):
         root = self.project(STANDARD)
         self.run_script(root)
@@ -1321,6 +1344,11 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         script = self.read(root, "gradle/harness.gradle")
         self.assertNotIn("spring-modulith", script)
         self.assertNotIn("opentelemetry", script)
+
+    def test_logback_appender_follows_the_boot_plugin_version(self):
+        root = self.project(GROOVY_BUILD.replace("version '4.1.1'", "version '4.2.0'"))
+        self.run_script(root)
+        self.assertIn("opentelemetry-logback-appender-1.0:2.34.0-alpha", self.read(root, "gradle/harness.gradle"))
 
     def test_a_rerun_without_observability_keeps_the_installed_packs_dependencies(self):
         root = self.project(GROOVY_BUILD)

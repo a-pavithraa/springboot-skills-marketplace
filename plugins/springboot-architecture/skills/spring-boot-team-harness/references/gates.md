@@ -36,7 +36,7 @@ ArchUnit rules for mistakes that compile and pass most tests:
 - `@ManyToMany` fields that aren't a `Set` (with a `List`, removing one element rewrites every join row)
 - `@ManyToOne` and `@OneToOne` without `fetch = LAZY`
 - enum columns stored by position
-- a `@Transactional` method calling an HTTP client, an HTTP interface or an AWS SDK client, directly or through the project's own classes (it holds a database connection for the whole call)
+- a `@Transactional` method calling an HTTP client, an HTTP interface or an AWS SDK client, directly or through the project's own classes (it holds a database connection for the whole call); likewise a call in a lambda of a method that opens a `TransactionTemplate`, unless the lambda sits above the template's first `execute` call, where the callback can't be
 - `RestClient.create()`, `WebClient.create()`, `new RestTemplate()`, or the static `builder()` in a class that sets no request factory (no timeouts)
 - proxy annotations on private, final or static methods
 - `@Async` or `@Scheduled` with nothing switching them on
@@ -45,6 +45,7 @@ ArchUnit rules for mistakes that compile and pass most tests:
 - `Clock.systemUTC()`, `Clock.systemDefaultZone()`, `Clock.system(..)` or a no-argument `now()` on the `java.time` types outside `@Configuration` classes (inject a `Clock` bean, so a test can set the time)
 - `@Deprecated` code outside controllers (update the callers and delete it)
 - `@Autowired` fields, `System.out`, Jackson 2 (Boot 4 ignores it), Spring's deprecated nullness annotations
+- a `@Component` with several constructors, none `@Autowired` (or `@Inject`) and none without parameters: Spring can't choose, so the context fails to start while a test that builds the class with `new` passes. `@ConfigurationProperties` classes are left out
 - JUnit 4 tests (never run) and `@Disabled` tests
 - `Thread.sleep` or `TimeUnit.sleep` called in a test method (deslop-please's `time-in-test`): the test guesses how long the work takes. A helper that polls a condition with a deadline passes, since it waits for the thing itself
 - a Mockito `@Mock` field whose type is a `@Service` of the test's own module (the first package under the base package): the test splits the module in pieces and misses how they call each other. Clients, gateways, repositories, event publishers and other modules' services stay mockable, and a slice test's `@MockitoBean` isn't checked
