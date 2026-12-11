@@ -964,7 +964,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(["src/main/java/com/acme/shop/orders/A.java"],
                          [finding["detail"].split(":")[0] for finding in report["findings"]])
         self.assertFalse((out / "report.html").exists())
-        self.assertIn("write " + str(out / "conclusions.json") + " with a verdict for each", result.stdout)
+        self.assertIn("write " + str(out.resolve() / "conclusions.json") + " with a verdict for each", result.stdout)
         status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout
         self.assertEqual(before, status)
 
