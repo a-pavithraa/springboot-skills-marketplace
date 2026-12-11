@@ -125,6 +125,29 @@ class RunningProgen(ProgenConfigTestCase):
         result = self.run_script("--app-name", "shop", "--base-package", "com.acme.shop", "--run")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("formatting step failed", result.stdout)
+        self.assertIn("later", result.stdout)
+
+    def test_formatter_progen_failed_to_run_is_run_with_the_wrapper(self):
+        wrapper = ("mkdir -p shop && printf '%s' '#!/bin/sh\necho \"$@\" > formatted\n' > shop/mvnw"
+                   " && chmod +x shop/mvnw")
+        if os.name == "nt":
+            wrapper += f" && printf '%s\\r\\n' '@\"{SH}\" \"%~dp0mvnw\" %*' > shop/mvnw.cmd"
+        self.fake_progen(f"""
+            mkdir -p shop && printf '%s' '{POM}' > shop/pom.xml
+            {wrapper}
+            echo "failed to format project code: exit status 1"
+            exit 1
+            """)
+        result = self.run_script("--app-name", "shop", "--base-package", "com.acme.shop", "--run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.out / "shop" / "formatted").read_text().split(), ["-q", "spotless:apply"])
+        self.assertNotIn("later", result.stdout)
+
+    def test_run_leaves_only_the_project_in_the_out_dir(self):
+        self.fake_progen(f"mkdir -p shop && printf '%s' '{POM}' > shop/pom.xml\n")
+        result = self.run_script("--app-name", "shop", "--base-package", "com.acme.shop", "--run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["shop"])
 
     def test_unexpected_failure_with_build_file_is_an_error(self):
         self.fake_progen(f"""
@@ -184,12 +207,17 @@ class JdkCheck(ProgenConfigTestCase):
         java = jdk25 / "bin" / "java"
         java.write_text("#!/bin/sh\necho 'openjdk version \"25.0.4.1\" 2026-08-18 LTS' >&2\n", encoding="utf-8")
         java.chmod(0o755)
+        if os.name == "nt":
+            if SH is None:
+                self.skipTest("the fakes need sh on Windows (Git for Windows)")
+            (jdk25 / "bin" / "java.cmd").write_text(f'@"{SH}" "%~dp0java" %*\r\n', encoding="utf-8")
         env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", JAVA_HOME=str(jdk25))
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--out-dir", str(self.out),
              "--app-name", "shop", "--base-package", "com.acme.shop", "--run"],
             capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("java is not on PATH", result.stdout)
 
     def test_older_jdk_than_target_is_a_warning(self):
         self.fake_java('openjdk version "21.0.5" 2024-10-15')

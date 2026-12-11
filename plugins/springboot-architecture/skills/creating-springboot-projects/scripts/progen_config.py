@@ -157,8 +157,9 @@ def patch_java_version(project_dir: Path, version: int) -> bool:
 def jdk_major_version():
     """Major version of the JDK the Maven/Gradle wrapper will use (JAVA_HOME first, as the wrappers do)."""
     java_home = os.environ.get("JAVA_HOME")
-    java = str(Path(java_home) / "bin" / "java") if java_home else shutil.which("java")
-    if not java or not Path(java).exists():
+    # which() adds .exe or .cmd on Windows, where JAVA_HOME/bin/java doesn't exist as such
+    java = shutil.which("java", path=str(Path(java_home) / "bin")) if java_home else shutil.which("java")
+    if not java:
         return None
     try:
         result = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=30)
@@ -187,6 +188,19 @@ def check_jdk(java_version: int):
               f"The build will fail until JAVA_HOME points at a JDK {java_version}.")
 
 
+def format_project(project_dir: Path, build_tool: str) -> bool:
+    """Run the formatter progen failed to run. On Windows progen can't find mvnw.cmd from its own shell."""
+    name, goal = ("mvnw", "spotless:apply") if build_tool == "Maven" else ("gradlew", "spotlessApply")
+    wrapper = shutil.which(name, path=str(project_dir))
+    if wrapper is None:
+        return False
+    print(f"progen's formatting step failed; running {name} {goal} in {project_dir}")
+    try:
+        return subprocess.run([wrapper, "-q", goal], cwd=project_dir, timeout=900).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def run_progen(out_dir: Path, config: dict, java_version: int, check_java: bool = True) -> int:
     project_dir = out_dir / config["AppName"]
     progen = shutil.which("progen")
@@ -208,6 +222,8 @@ def run_progen(out_dir: Path, config: dict, java_version: int, check_java: bool 
         print(line, end="")
         output.append(line)
     returncode = process.wait()
+    # Keep the generated project the only thing progen leaves in --out-dir; the config was printed above.
+    (out_dir / ".progen.json").unlink(missing_ok=True)
 
     build_file = project_dir / ("pom.xml" if config["BuildTool"] == "Maven" else "build.gradle")
     if not build_file.exists():
@@ -216,10 +232,11 @@ def run_progen(out_dir: Path, config: dict, java_version: int, check_java: bool 
         if not any(FORMAT_FAILURE_MARKER in line for line in output):
             fail(f"progen exited with {returncode} and did not report a formatting failure; "
                  f"the project in {project_dir} may be incomplete. Check the output above.", code=4)
-        formatter = "./mvnw spotless:apply" if config["BuildTool"] == "Maven" \
-            else "./gradlew spotlessApply"
-        print(f"WARNING: progen generated the project, but its formatting step failed "
-              f"(it needs Java and network access). Run '{formatter}' in {project_dir} later.")
+        if not format_project(project_dir, config["BuildTool"]):
+            formatter = "./mvnw spotless:apply" if config["BuildTool"] == "Maven" \
+                else "./gradlew spotlessApply"
+            print(f"WARNING: progen generated the project, but its formatting step failed "
+                  f"(it needs Java and network access). Run '{formatter}' in {project_dir} later.")
     if java_version != JAVA_VERSION_DEFAULT and not patch_java_version(project_dir, java_version):
         fail(f"Project generated at {project_dir}, but the Java version is still "
              f"{JAVA_VERSION_DEFAULT}.", code=5)
