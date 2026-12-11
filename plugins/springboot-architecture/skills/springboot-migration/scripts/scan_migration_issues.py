@@ -39,6 +39,25 @@ def _is_project_file(path: Path, root: Path) -> bool:
     return not any(part in _SKIP_DIRS or part.startswith('.') for part in parts)
 
 
+_STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+
+
+def _is_test_source(rel_path: Path) -> bool:
+    parts = rel_path.parts
+    return any(part == 'src' and parts[i + 1:i + 2] == ('test',) for i, part in enumerate(parts))
+
+
+def _client_use(lines, client: str, rel_path: Path):
+    """The first line of code, outside imports, comments and string literals, that names the client."""
+    for number, line in enumerate(lines, 1):
+        code = _STRING_LITERAL_RE.sub('""', line.strip())
+        if code.startswith(('//', '*', '/*', 'import ')):
+            continue
+        if re.search(rf'\b{client}\b', code):
+            return str(rel_path), number
+    return None
+
+
 _MAVEN_DEPENDENCY_RE = re.compile(r'<(?:[\w-]+:)?dependency\b[^>]*>(.*?)</(?:[\w-]+:)?dependency>', re.S)
 
 
@@ -162,8 +181,8 @@ class MigrationScanner:
         self.modulith_in_use = False
         self.has_restclient_starter = False
         self.has_webclient_starter = False
-        self.uses_restclient = False
-        self.uses_webclient = False
+        self.uses_restclient = None
+        self.uses_webclient = None
 
     def scan(self) -> ScanResult:
         """Run full migration scan"""
@@ -228,18 +247,16 @@ class MigrationScanner:
             self.result.add_issue(
                 "Spring Boot 4 - Dependencies",
                 "CRITICAL",
-                build_file_ref,
-                0,
-                "RestClient used but spring-boot-starter-restclient not found",
+                *self.uses_restclient,
+                f"RestClient used but spring-boot-starter-restclient not found in {build_file_ref}",
                 "Boot 4 modular starters require spring-boot-starter-restclient for RestClient auto-configuration"
             )
         if self.uses_webclient and not self.has_webclient_starter:
             self.result.add_issue(
                 "Spring Boot 4 - Dependencies",
                 "CRITICAL",
-                build_file_ref,
-                0,
-                "WebClient used but spring-boot-starter-webclient not found",
+                *self.uses_webclient,
+                f"WebClient used but spring-boot-starter-webclient not found in {build_file_ref}",
                 "Boot 4 modular starters require spring-boot-starter-webclient for WebClient auto-configuration"
             )
 
@@ -614,22 +631,11 @@ class MigrationScanner:
         if any(i.startswith("org.springframework.modulith") for i in imports):
             self.modulith_in_use = True
 
-        # Track RestClient/WebClient usage for modular starter check
-        if 'RestClient' in content and not self.uses_restclient:
-            for line in lines:
-                stripped = line.strip()
-                if ('RestClient' in stripped and not stripped.startswith('//')
-                        and 'RestTestClient' not in stripped
-                        and 'import' not in stripped.lower()):
-                    self.uses_restclient = True
-                    break
-        if 'WebClient' in content and not self.uses_webclient:
-            for line in lines:
-                stripped = line.strip()
-                if ('WebClient' in stripped and not stripped.startswith('//')
-                        and 'import' not in stripped.lower()):
-                    self.uses_webclient = True
-                    break
+        # Main code needs the client starters; test code that only names a client, as an
+        # ArchUnit rule does in its messages, must not count.
+        if not _is_test_source(rel_path):
+            self.uses_restclient = self.uses_restclient or _client_use(lines, 'RestClient', rel_path)
+            self.uses_webclient = self.uses_webclient or _client_use(lines, 'WebClient', rel_path)
 
         # Check for old test annotations
         test_annotation_patterns = {
