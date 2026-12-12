@@ -33,30 +33,66 @@ function playwright() {
   const base = served ? url.split('#')[0] : url;
   const go = (page, hash) => page.goto(base + hash);
 
-  // Overview: the tiles open the Findings tab filtered to what they count.
+  // The status line opens the causes not checked yet, filtered to them.
   let page = await open({ width: 1366, height: 900 });
-  const tile = page.locator('a.tile[href="#causes?review=open"]');
-  const awaiting = +(await tile.locator('b').innerText());
-  await tile.click();
+  const open_ = page.locator('p.status a[href="#causes?review=open"]');
+  const awaiting = parseInt(await open_.innerText()) || await page.locator('details.cause').count();
+  await open_.click();
+  check(await page.locator('#causes').isVisible(), 'the status line switches to the Findings tab');
   const shown = await page.locator('#filter-shown').innerText();
-  check(shown.startsWith(awaiting + ' of '), `"Awaiting review" opens its ${awaiting} causes (${shown})`);
+  check(shown.startsWith(awaiting + ' of '), `"not checked yet" opens its ${awaiting} causes (${shown})`);
 
-  // Select for fix ticks the lead's cause into the fix command.
+  // Each fix shows its own /fix-audit command where it is read.
   await go(page, '');
-  const lead = page.locator('button[data-pick]');
-  if (await lead.count()) {
-    const id = await lead.getAttribute('data-pick');
-    await lead.click();
-    check((await page.locator('#command').innerText()).endsWith(id), `Select for fix adds ${id} to /fix-audit`);
-    // A ticked cause the filters hide is still counted.
-    await go(page, '#causes');
-    await page.fill('#filter-text', 'zzzz-matches-nothing');
-    check((await page.locator('#picked').innerText()).includes('hidden by filters'), 'a hidden ticked cause is counted');
-    await page.click('#pick-clear');
-    check(await page.locator('#picked').isHidden(), 'Clear empties the selection');
+  const fix = page.locator('#fix-1');
+  if (await fix.count()) {
+    check(await fix.isVisible() && /\/fix-audit .+ \S+$/.test(await fix.innerText()), 'Fix 1 shows its /fix-audit command');
+  }
+  // A link to a cause lands on it, even when the cause holds a thousand findings.
+  await go(page, '');
+  for (const selector of ['.lead-card h2 a[href^="#C-"]', 'details.checked-item a[href^="#C-"]']) {
+    const link = page.locator(selector).first();
+    if (!(await link.count())) continue;
+    const id = (await link.getAttribute('href')).slice(1);
+    await go(page, '');
+    if (selector.startsWith('details')) await link.evaluate(a => a.closest('details').open = true);
+    await link.click();
+    const top = await page.locator('#' + id).evaluate(card => card.getBoundingClientRect().top);
+    check(top >= 0 && top < 900 * 0.6, `${selector.split(' ')[0]} link to ${id} lands on screen (top ${Math.round(top)})`);
   }
 
-  // Prevention: the ticked parts survive a refresh, and an empty command can't be copied.
+  // A harm row lands on the causes it kept, not on the top of the tab.
+  await go(page, '#causes');
+  const row = page.locator('table.summary tbody th button[data-harm]').last();
+  const harm = await row.getAttribute('data-harm');
+  await row.click();
+  const kept = await page.locator(`.tier[data-harm="${harm}"]`).evaluate(tier => tier.getBoundingClientRect().top);
+  check(kept >= 0 && kept < 900 * 0.6, `the ${harm} harm row lands on its causes (top ${Math.round(kept)})`);
+  check(await row.evaluate(button => button.closest('tr').classList.contains('active')), 'the chosen harm row is highlighted');
+  await page.click('#filter-reset');
+  check(await page.locator('#filter-harm').inputValue() === '' && (await page.locator('#filter-shown').innerText())
+    .startsWith(await page.locator('details.cause').count() + ' of '), 'Reset filters shows every cause again');
+
+  // A search opens the rule group holding what it found.
+  await go(page, '#causes');
+  const grouped = page.locator('details.rule-group details.cause').first();
+  if (await grouped.count()) {
+    await page.fill('#filter-text', (await grouped.getAttribute('id')).toLowerCase());
+    check(await grouped.evaluate(card => card.closest('details.rule-group').open), 'a search opens the group it matches');
+    await page.fill('#filter-text', '');
+  }
+  // A ticked cause the filters hide is still counted.
+  await page.evaluate(() => document.querySelectorAll('details.rule-group').forEach(group => group.open = true));
+  check(await page.locator('#picked').isHidden(), 'the fix bar stays hidden until a cause is ticked');
+  await page.locator('details.cause summary input').first().check();
+  const bar = await page.locator('#picked').boundingBox();
+  check(bar && bar.y + bar.height > 900 - 80, 'a ticked cause brings up the fix bar at the bottom of the screen');
+  await page.fill('#filter-text', 'zzzz-matches-nothing');
+  check((await page.locator('#picked').innerText()).includes('hidden by filters'), 'a hidden ticked cause is counted');
+  await page.click('#pick-clear');
+  check(await page.locator('#picked').isHidden(), 'Clear empties the selection');
+
+  // Setting up the harness: the ticked parts survive a refresh, and an empty command can't be copied.
   await go(page, '#apply');
   await page.locator('input.area[value="design"]').uncheck();
   await page.reload();
@@ -68,10 +104,11 @@ function playwright() {
   // The Agent panel, when served: the lead can be explained, and the panel opens as it was left.
   if (served) {
     await go(page, '');
-    const explain = page.locator('.lead-card .agent-acts button[data-intent="explain"]');
-    check(await explain.isVisible(), 'the lead card has Explain');
+    const explain = page.locator('.lead-card .agent-acts button[data-intent="explain"]').first();
+    check(await explain.isVisible(), 'Fix 1 has Explain');
     await explain.click();
-    check(await page.locator('#ask-pop').isVisible(), 'Explain on the lead opens the ask box');
+    check(await page.locator('#ask-pop').isVisible(), 'Explain on Fix 1 opens the ask box');
+    check(await page.locator('#ask-send').isVisible(), 'the ask box sends in one click');
     await page.keyboard.press('Escape');
     if (await page.locator('#agent-panel').isVisible()) await page.click('#ap-hide');
     await page.reload();

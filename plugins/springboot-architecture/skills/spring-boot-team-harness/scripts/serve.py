@@ -7,11 +7,11 @@ Usage:
     python3 serve.py reply REPORT.html (--text TEXT | --file F) [--to N]   answer in the report's Agent panel
 
 REPORT.html is what assess.py wrote; report.json beside it says which causes, work items, findings and modules exist.
-Served this way, the report has an Agent panel. The reader adds causes or modules (Explain, Suggest a fix, Ask) and text they select (Annotate), writes a message, and sends; the panel shows each message as sent, seen by
+Served this way, the report has an Agent panel. The reader adds causes or modules (Explain, Suggest a fix, Prove it, Ask) and text they select (Annotate), writes a message, and sends; the panel shows each message as sent, seen by
 the agent, then answered. Everything lives in REPORT.conversation.jsonl, one entry a line: {seq, from: owner|agent,
 at, text, items, to}. poll prints the reader's messages it has not printed before and exits, so run it as a background
 command: it wakes the agent when the reader sends. Items: {kind: item, about: C-... | W-... | finding id | module:NAME | rule:RULE,
-title, intent: explain|fix|question, note} and {kind: annotation, quote, where, about (or ""), note}. Only ids in the
+title, intent: explain|fix|prove|question, note} and {kind: annotation, quote, where, about (or ""), note}. Only ids in the
 report are accepted, and no item is a command: Suggest a fix asks for a plan, which the reader confirms in chat.
 
 Local only: it listens on 127.0.0.1, the page URL carries a random token every request must repeat, and a send must
@@ -34,8 +34,8 @@ from urllib.parse import parse_qs, urlsplit
 MAX_BODY = 256 * 1024
 MAX_TEXT = 4000
 MAX_ITEMS = 50
-# what the reader asks about an item: explain it, propose the probable fix, or a question in their own words
-INTENTS = ("explain", "fix", "question")
+# what the reader asks about an item: explain it, propose the probable fix, settle it with a run, or a question
+INTENTS = ("explain", "fix", "prove", "question")
 BEAT_SECONDS = 15
 STALE_SECONDS = 60  # a server that has not beaten this long is gone
 
