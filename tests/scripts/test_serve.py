@@ -120,7 +120,7 @@ class ServeTest(unittest.TestCase):
     def test_a_message_reaches_the_agent_once_and_its_answer_reaches_the_page(self):
         sent = {"text": "  Start with the tests. ", "items": [self.ask(note="  Why is sleeping wrong here? "),
                                                              self.ask("fix", ""),
-                                                             self.ask("explain", "", "module:orders"),
+                                                             self.ask("prove", "", "module:orders"),
                                                              self.ask("explain", "", "f6e5d4c3b2")]}
         self.assertEqual(200, self.request("/send", sent)[0])
         [entry] = self.conversation()["entries"]
@@ -129,7 +129,7 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(0, code)
         [message] = out["messages"]
         self.assertEqual(("owner", "Start with the tests."), (message["from"], message["text"]))
-        self.assertEqual([("question", "Why is sleeping wrong here?"), ("fix", ""), ("explain", ""), ("explain", "")],
+        self.assertEqual([("question", "Why is sleeping wrong here?"), ("fix", ""), ("prove", ""), ("explain", "")],
                          [(i["intent"], i["note"]) for i in message["items"]])
         self.assertEqual("CodeRulesTests.testsWaitForWhatTheyNeed in orders (1)", message["items"][0]["title"])
         self.assertEqual("module orders", message["items"][2]["title"])
