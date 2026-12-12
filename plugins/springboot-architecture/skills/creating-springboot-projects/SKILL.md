@@ -1,6 +1,6 @@
 ---
 name: creating-springboot-projects
-description: "Use when starting a new Spring Boot project or service: scaffolding or bootstrapping a backend, REST API, microservice or modular monolith; choosing how to structure it (layered, package-by-module, modular monolith, tomato, DDD-hexagonal); selecting Spring Boot 4 features; generating the base project with progen or Spring Initializr; or applying the bundled templates and references in this skill. Not for migrating existing projects or for isolated JPA/repository work without broader project-creation context."
+description: "Use when starting a new Spring Boot project or service: scaffolding or bootstrapping a backend, REST API, microservice or modular monolith; choosing how to structure it (layered, package-by-module, modular monolith, tomato, DDD-hexagonal); selecting Spring Boot 4 features; generating the base project with Spring Initializr; or applying the bundled templates and references in this skill. Not for migrating existing projects or for isolated JPA/repository work without broader project-creation context."
 ---
 
 # Creating Spring Boot Projects
@@ -29,6 +29,7 @@ Collect the project constraints first:
 4. Type-safety needs: basic validation or strong value-object-heavy modeling.
 5. Bounded contexts: single domain or multiple feature areas.
 6. Persistence and infrastructure needs: database choice, migration tool, local development setup.
+7. Whether agents should check what the running app did (traces, logs, metrics, a local Grafana stack). This decides `--observability` in Step 6.
 
 ### Step 2: Choose the architecture
 
@@ -46,12 +47,7 @@ Use this matrix as the default decision aid. If the choice is not obvious, read 
 
 ### Step 3: Generate the base project
 
-Pick the generator:
-
-- **Progen** (preferred when installed): check with `command -v progen`. Read `references/progen-integration.md` before you use it, and run it with JDK 25: on JDK 27 its output doesn't compile. Progen deletes `./<app-name>/` if it exists, so always run it through `scripts/progen_config.py`, which validates values and refuses to overwrite.
-- **Spring Initializr**: use it when progen is not installed and the user does not want it, or the project does not fit progen (see the reference).
-
-For Spring Initializr, capture the baseline:
+Generate it with Spring Initializr. Capture the baseline:
 
 - Project: Maven or Gradle
 - Language: Java
@@ -82,9 +78,31 @@ Read `references/spring-boot-4-features.md` before selecting:
 - JSpecify null-safety
 - resilience features
 
+Download it from the Initializr API. Before you do, check the names, because Initializr returns HTTP 200 and silently rewrites a bad package (`1bad.pkg` becomes `_bad.pkg`, `class.demo` becomes `com.example.demo`):
+
+- `packageName`: lowercase dot-separated segments, each a Java identifier that is not a keyword (`class`, `new`, `int`...).
+- `artifactId` (also the folder name): lowercase letters, digits and `-`, starting with a letter.
+- The target folder `<out-dir>/<artifactId>/` must not exist. Stop and ask if it does; never unzip over a project.
+
+`bootVersion` takes an exact release: read the newest 4.1 one from `curl -s -H 'Accept: application/vnd.initializr.v2.3+json' https://start.spring.io | jq -r '.bootVersion.values[].id'`.
+
+```bash
+test ! -e shop || { echo "shop/ exists"; exit 1; }
+curl -sf https://start.spring.io/starter.zip -o shop.zip \
+  -d type=maven-project -d language=java -d bootVersion=4.1.3 -d javaVersion=25 \
+  -d groupId=com.acme -d artifactId=shop -d name=shop -d packageName=com.acme.shop -d baseDir=shop \
+  -d dependencies=web,validation,data-jpa,flyway,postgresql,actuator,testcontainers
+unzip -q shop.zip && rm shop.zip
+ls shop/src/main/java/com/acme/shop/*Application.java   # fails if Initializr rewrote the package
+```
+
+Use `type=gradle-project` or `gradle-project-kotlin` for Gradle.
+
+Then add the `git-commit-id` plugin from `assets/pom-additions.xml`, so `/actuator/info` shows the commit the running app was built from. An agent compares it with `git rev-parse HEAD` to know it is testing the build it just made.
+
 ### Step 4: Apply the matching assets
 
-Use the bundled templates from `assets/` and replace placeholders only after the package and module names are settled. If progen generated the project, skip the assets it already covers (see `references/progen-integration.md`).
+Use the bundled templates from `assets/` and replace placeholders only after the package and module names are settled.
 
 #### Placeholder convention
 
@@ -134,7 +152,7 @@ Read `references/architecture-guide.md` for package structure and apply the matc
 
 - `layered`: keep modules simple and avoid premature DDD abstractions
 - `package-by-module`: group by feature and keep shared code minimal
-- `modular-monolith`: add Modulith verification and explicit module APIs
+- `modular-monolith`: add Modulith verification and explicit module APIs. If an event must survive a crash, add `spring-modulith-starter-jdbc` and create the `event_publication` table in a Flyway migration: the starter doesn't create it unless `spring.modulith.events.jdbc.schema-initialization.enabled=true`
 - `tomato`: add value objects and rich domain entities where they protect important invariants
 - `ddd-hexagonal`: separate application, domain, and infrastructure explicitly
 
@@ -143,14 +161,14 @@ Read `references/architecture-guide.md` for package structure and apply the matc
 Maven projects get the shared agent setup from the `spring-boot-team-harness` skill: `AGENTS.md`, `.claude/settings.json` with its hooks, project skills, the `./mvnw verify` gates, and a CI workflow. Its `CodeRulesTests` is the project's architecture test: ArchUnit rules for proxied methods called from their own class, controllers that start transactions, use repositories or expose entities, `@Retryable` that nothing switches on, `@Autowired` fields, `System.out`, Jackson 2 and disabled tests. `BuildSetupTests` checks the pom and properties. Pass `--no-modules` for `layered` and `ddd-hexagonal`, whose subpackages are layers, not modules:
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/../spring-boot-team-harness/scripts/apply_harness.py" /path/to/project [--no-modules]
+python3 "${CLAUDE_SKILL_DIR}/../spring-boot-team-harness/scripts/apply_harness.py" /path/to/project [--no-modules] [--observability]
 ```
 
 `${CLAUDE_SKILL_DIR}` is this skill's folder. Codex doesn't set it, so there use the folder this `SKILL.md` is in.
 
-This also adds the observability pack, so every new project starts with traces, metrics, logs, a local Grafana stack and a dashboard. See `docs/observability.md` in the generated project.
+Pass `--observability` as well when the user said yes to item 7 of Step 1; a new project has no behaviour to preserve. See `docs/observability.md` in the generated project.
 
-On a progen project, it keeps what progen already set up (Spotless, Spring Modulith, `ModularityTests`, `ArchUnitTests`, `AGENTS.md`) and adds only what's missing. See `references/progen-integration.md` for the `ArchUnitTests` rules that conflict with some architectures. Then run `./mvnw spotless:apply` and `./mvnw verify`. Expect NullAway to flag progen methods that return `null` without `@Nullable`: annotate them and handle the null at the callers. Then draft the `Modules`, `Run and test` and `Team conventions` sections of `AGENTS.md` from the code, as the harness skill's step 4 describes, and go through them with the user.
+Then run `./mvnw spotless:apply` and `./mvnw verify`. Then draft the `Modules`, `Run and test` and `Team conventions` sections of `AGENTS.md` from the code, as the harness skill's step 4 describes, and go through them with the user.
 
 On a Gradle project, the harness puts the same gates in `gradle/harness.gradle` and applies it from the build file; then run `./gradlew spotlessApply` and `./gradlew build`.
 
@@ -176,11 +194,9 @@ It fails on unresolved `{{PLACEHOLDER}}` tokens, a Spring Boot version before 4.
 - Package structures, anti-patterns, and upgrade paths: `references/architecture-guide.md`
 - Spring Boot 4 feature-specific guidance: `references/spring-boot-4-features.md`
 - Java version choice, preview-API changes, JDK 26/27 runtime changes: `references/java-version-policy.md`
-- Generating the base project with progen: `references/progen-integration.md`
 
 ## Available script
 
-- `scripts/progen_config.py`: builds and validates `.progen.json`, and runs progen with `--run`.
 - `scripts/check_new_project.py`: checks the finished project against this skill (Step 7). Exit 1 means at least one failure.
 
 ## Output format
@@ -193,7 +209,7 @@ When the user asks for a plan or scaffold recommendation, return:
 - Why:
 
 ## Initial setup
-- Generator: progen or Spring Initializr
+- Generator: Spring Initializr
 - Build tool:
 - Java version:
 - Spring Boot version:

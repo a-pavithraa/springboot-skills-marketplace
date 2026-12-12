@@ -98,7 +98,7 @@ class Checks(CheckNewProjectTestCase):
         self.write("pom.xml", pom().replace("com.tngtech.archunit", "org.example"))
         self.assertFails("no com.tngtech.archunit test dependency")
 
-    def test_a_progen_taikai_test_counts(self):
+    def test_a_taikai_test_counts(self):
         self.write("pom.xml", pom().replace("com.tngtech.archunit", "com.enofex").replace(
             "<artifactId>archunit</artifactId>", "<artifactId>taikai</artifactId>"))
         (self.root / "src/test/java/com/acme/shop/CodeRulesTests.java").unlink()
@@ -107,6 +107,29 @@ class Checks(CheckNewProjectTestCase):
             import com.enofex.taikai.Taikai;
             class ArchUnitTests {}
             """)
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_archunit_from_the_harness_gradle_script_counts_while_the_build_applies_it(self):
+        (self.root / "pom.xml").unlink()
+        self.write("gradle/harness.gradle", "dependencies { testImplementation 'com.tngtech.archunit:archunit:1.5.1' }\n")
+        for name, build, apply in (("build.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' }\n",
+                                    'apply from: "gradle/harness.gradle"\n'),
+                                   ("build.gradle.kts", 'plugins { id("org.springframework.boot") version "4.1.1" }\n',
+                                    'apply(from = "gradle/harness.gradle")\n')):
+            with self.subTest(name):
+                for other in ("build.gradle", "build.gradle.kts"):
+                    (self.root / other).unlink(missing_ok=True)
+                self.write(name, build + apply)
+                result = self.check()
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.write(name, build + "// " + apply)
+                self.assertFails("no com.tngtech.archunit test dependency")
+
+    def test_archunit_declared_in_the_version_catalog_counts(self):
+        (self.root / "pom.xml").unlink()
+        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' }\n"
+                                   "dependencies { testImplementation libs.archunit }\n")
+        self.write("gradle/libs.versions.toml", '[libraries]\narchunit = "com.tngtech.archunit:archunit:1.5.1"\n')
         self.assertEqual(self.check().returncode, 0)
 
     def test_unresolved_placeholder_fails(self):

@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
@@ -513,7 +514,7 @@ class DesignRulesTests {
                         .map(dependency -> dependency.getTargetClass().getPackageName())
                         .flatMap(DesignRulesTests::vendorService)
                         .distinct()
-                        .filter(sdk -> modulesBySdk.get(sdk).size() > 1)
+                        .filter(sdk -> Objects.requireNonNull(modulesBySdk.get(sdk)).size() > 1)
                         .forEach(sdk -> events.add(SimpleConditionEvent.violated(javaClass, javaClass.getDescription()
                                 + " uses " + sdk + ", which another top-level package uses too")));
             }

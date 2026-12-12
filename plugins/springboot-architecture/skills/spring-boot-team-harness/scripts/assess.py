@@ -1667,7 +1667,7 @@ document.documentElement.classList.add('js');
         + ', across ' + modules.size + ' modules. The build still passes; only new violations fail it.'
         + (left.length ? ' Left out: ' + left.join(', ') + '.' : '');
     $('apply-command').textContent = chosen.length
-      ? APPLY.apply + (left.length ? ' --areas ' + chosen.join(',') : '') + ' && ' + APPLY.baseline : '';
+      ? APPLY.apply + ' --areas ' + chosen.join(',') + ' && ' + APPLY.baseline : '';
   }
   boxes.forEach(box => box.addEventListener('change', choose));
   choose();
@@ -2135,8 +2135,10 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         area_data[area] = {"findings": len(mine), "modules": modules}
         if not assessed:
             unassessed.append((area, effect(area, 0, 0, False)))
+        # The observability pack changes what the app does at runtime, so the team opts into it.
         box = ("" if area == "comments" else
-               f'<input type="checkbox" class="area" value="{area}" checked aria-label="Apply {area}">')
+               f'<input type="checkbox" class="area" value="{area}"{"" if area == "observability" else " checked"}'
+               f' aria-label="Apply {area}">')
         where = (", ".join(modules[:4]) + (f" and {len(modules) - 4} more" if len(modules) > 4 else "")) or "none"
         area_rows.append(
             f'<tr><td>{box}</td><td class="part"><b>{area}</b><span>{html.escape(AREA_ABOUT[area])}</span></td>'

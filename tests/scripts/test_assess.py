@@ -541,8 +541,10 @@ class ApplyPanelTests(unittest.TestCase):
                       "modules": assess.summarise(findings, {}, {}, {}), "findings": findings,
                       "work_items": assess.work_items(findings)}
             page = assess.render(report)
-            for area in assess.INSTALLABLE:
+            for area in set(assess.INSTALLABLE) - {"observability"}:
                 self.assertIn(f'class="area" value="{area}" checked', page)
+            self.assertIn('class="area" value="observability" aria-label', page)
+            self.assertIn("APPLY.apply + ' --areas ' + chosen.join(',')", page)
             self.assertNotIn('value="comments"', page)
             self.assertIn("<b>Breaks “Time comes from a clock”</b>", page)
             cause = assess.causes(findings)[0]["id"]

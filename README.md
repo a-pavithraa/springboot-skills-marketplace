@@ -4,9 +4,19 @@ Claude Code and Codex skills for Spring Boot 4 and Java 25. The main one, `sprin
 
 Every skill was trialled with and without it, and content that made no difference was cut. The results are [below](#trial-results).
 
+## Try these first
+
+| Goal | Ask |
+| --- | --- |
+| Review a branch | "Review this diff for Spring proxy and transaction bugs. Trace one failure from the request to the data it persists. Leave files unchanged." |
+| Test a change | "Prove that a failed second write rolls back the first. Show the test failing before the fix." |
+| Upgrade | "Scan this service for Boot 4 blockers. List the builds checked and propose the smallest first change." |
+| Start a service | "Create a Boot 4 orders endpoint with a passing HTTP smoke test. Preview the team setup separately." |
+| Adopt the checks | "Assess the last commit in a temporary worktree. Show three verified problems and preview the smallest set of checks that covers them." |
+
 ## The team harness
 
-`scripts/apply_harness.py` adds the harness to a Maven project or a single-project Gradle build (Groovy or Kotlin DSL). It adds only what the project lacks, so it works on existing services, on a project in a subfolder, and on top of what progen set up. On Gradle, the gates live in `gradle/harness.gradle`, which the build file applies with one line. The commands below are Maven's; on Gradle, `./gradlew build` runs the same gates. `creating-springboot-projects` runs it as its last step. Rerun it after updating the plugin.
+`scripts/apply_harness.py` adds the harness to a Maven project or a single-project Gradle build (Groovy or Kotlin DSL). It adds only what the project lacks, so it works on existing services, on a project in a subfolder, and on top of a build that already has Spotless or Spring Modulith. On Gradle, the gates live in `gradle/harness.gradle`, which the build file applies with one line. The commands below are Maven's; on Gradle, `./gradlew build` runs the same gates. `creating-springboot-projects` runs it as its last step. Rerun it after updating the plugin.
 
 It steers the agent at three points:
 
@@ -49,7 +59,7 @@ The hooks are advisory in both tools. Make both CI checks required on the main b
 
 ### Observability
 
-The harness also adds an observability pack by default, so an agent can check what a running app did, not only what it returned. A page can look right while the server fails behind it.
+With `--observability`, the harness also adds an observability pack, so an agent can check what a running app did, not only what it returned. A first install leaves it out, since it changes what the running app does; `LogLeakCheck`, which fails a test that logs an email or credential, comes with every install. A page can look right while the server fails behind it.
 
 - **Telemetry:** Boot sends traces, metrics and logs over OTLP, including SQL spans. Export is off until `OTLP_EXPORT_ENABLED=true`, and logs are capped at INFO on export. The app only knows an OTLP endpoint, so it doesn't change between a laptop, ECS and EKS.
 - **Local stack:** `compose.observability.yml` runs Grafana, Prometheus, Tempo and Loki on this machine only, and the `observability` profile sends everything to it. Boot's Docker Compose support doesn't start it, so you run it when you want it.
@@ -104,7 +114,7 @@ The marketplace also lists plugins by other authors, unchanged and pinned to a r
 | Skill | Use it to |
 |-------|-----------|
 | `spring-boot-team-harness` | Add `AGENTS.md`, build gates, hooks and CI to a project, as described above |
-| `creating-springboot-projects` | Start a service. It asks about the domain and team, picks an architecture, generates the project with [progen](https://github.com/sivaprasadreddy/progen) or Spring Initializr, and applies the team harness |
+| `creating-springboot-projects` | Start a service. It asks about the domain and team, picks an architecture, generates the project with Spring Initializr, and applies the team harness |
 | `springboot-migration` | Upgrade to Boot 4, Java 25, Spring Modulith 2 and Testcontainers 2. It scans the project, then changes dependencies, code and config in that order |
 | `writing-springboot-tests` | Test HTTP clients, retries, timeouts, transactions and Kafka listeners, with templates run against Postgres, Kafka and WireMock. Check who may call each route, with test logins that go through the app's own role mapping. Test domain rules as properties over generated inputs |
 | `code-reviewer` | Review code or tests for Boot 4 changes, architecture fit and performance traps such as N+1 queries. It proves each test finding by breaking the guarded line and showing the test stays green |
@@ -149,12 +159,10 @@ python3 -m unittest discover -s tests/scripts -v
 - Java 17 or later, Java 25 for new projects. A project with the harness needs JDK 21.0.8 or later, because Error Prone does
 - Maven or Gradle
 - Docker, for the harness's local Grafana stack
-- Optional: [progen](https://github.com/sivaprasadreddy/progen) (`go install github.com/sivaprasadreddy/progen@latest`)
 
 ## Credits
 
 - Architecture patterns: [Siva Prasad Reddy](https://github.com/sivaprasadreddy), from [spring-boot-application-architecture-patterns](https://github.com/sivaprasadreddy/spring-boot-application-architecture-patterns)
-- Project generator: [progen](https://github.com/sivaprasadreddy/progen)
 - Spring Boot 4 features: [spring-boot-4-features](https://github.com/sivaprasadreddy/spring-boot-4-features)
 - Modular monolith reference: [spring-modular-monolith](https://github.com/sivaprasadreddy/spring-modular-monolith)
 - Marketplace inspiration: [sivalabs-marketplace](https://github.com/sivaprasadreddy/sivalabs-marketplace)

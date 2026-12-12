@@ -12,13 +12,14 @@ description: "Use when asked to review, check or diagnose Spring Boot code: a pu
 - Cite a file path and line for every finding. Mark findings in code the change didn't touch as pre-existing; the author answers those, and doesn't fix them in this change.
 - When reviewing a change (a diff, branch or pull request), report a finding only when you can trace it from a supported entry point through the changed lines to a wrong result, and no earlier guard, type, constraint or caller rules it out. Zero findings is a valid review.
 - In a change review, report at most five findings, one per cause, most serious first.
+- Give each Critical and High finding a way to reproduce it: a test to run, a request, or a query, with the command. When you can't run it, name what is missing (a running database, credentials, a second instance), so the reader knows what would settle it.
 - Read the Java version from `pom.xml` or `build.gradle`. Boot 4 supports Java 17 and later, so Java 17 and 21 are not findings. Java 26 and 27 targets: `../creating-springboot-projects/references/java-version-policy.md`.
 - Recommend virtual threads, reactive code, or a new architecture only with evidence from the code: blocking I/O on request threads, a saturated pool, or a boundary that already leaks.
 - Use JSpecify as the null-safety baseline for new Boot 4 code. If the codebase is part way through moving to it, report the plan, not every legacy annotation.
 
 ## Before Step 1: say who wrote the code
 
-If you wrote or changed the code under review in this session, tell the user that a review from a fresh context is less biased and offer to run it in a general-purpose subagent, giving it the commits and uncommitted changes to review and telling it to follow this skill (`code-reviewer`). Continue only if they decline. Otherwise, review inline.
+If you wrote or changed the code under review in this session, tell the user that a review from a fresh context is less biased and offer to run it in a general-purpose subagent, giving it the commits and uncommitted changes to review and telling it to follow this skill (`code-reviewer`). Don't wait for the answer: review inline, and if they take the offer, run the subagent too and report where the two reviews differ. Otherwise, review inline.
 
 ## Step 1: Load only the references the review needs
 
@@ -99,6 +100,7 @@ Order findings by severity:
   - **File**: `path/to/File.java:123`
   - **Trace** (change reviews): Entry point → what happens → the wrong result someone sees
   - **Impact**: What can fail, leak, or regress
+  - **Reproduce** (Critical and High): The command that shows it, or what is missing to run one
   - **Fix**: Specific change to make
 
 ## High

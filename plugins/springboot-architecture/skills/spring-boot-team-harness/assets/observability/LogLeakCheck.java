@@ -8,6 +8,7 @@ import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
@@ -42,7 +43,7 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
     @SuppressWarnings("unchecked")
     public void afterEach(ExtensionContext context) {
         ListAppender<ILoggingEvent> appender =
-                (ListAppender<ILoggingEvent>) context.getStore(NAMESPACE).remove("appender");
+                (ListAppender<ILoggingEvent>) Objects.requireNonNull(context.getStore(NAMESPACE).remove("appender"));
         root().detachAppender(appender);
         for (ILoggingEvent event : List.copyOf(appender.list)) {
             if (event.getLoggerName().startsWith(BASE_PACKAGE)) {

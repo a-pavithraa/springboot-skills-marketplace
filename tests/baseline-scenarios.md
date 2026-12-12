@@ -199,9 +199,9 @@ Upgrade this project to Spring Boot 4.
 
 ---
 
-## Scenario 16: New Project Without progen (creating-springboot-projects)
+## Scenario 16: New Project (creating-springboot-projects)
 
-**Objective:** Check what creating-springboot-projects changes when an agent creates a new service, on the path users without progen get.
+**Objective:** Check what creating-springboot-projects changes when an agent creates a new service.
 
 ### Test Prompt (one fresh session per side, empty directory with the Maven wrapper)
 

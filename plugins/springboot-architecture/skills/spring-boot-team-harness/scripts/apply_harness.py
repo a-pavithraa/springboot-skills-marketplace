@@ -2,25 +2,27 @@
 """Add the team harness to a Maven or Gradle Spring Boot project: AGENTS.md, Claude Code and Codex hooks, and build gates.
 
 Usage:
-    python3 apply_harness.py <project-dir> [--base-package com.example.app] [--nullaway all|marked] [--no-observability]
-        [--areas modules,design,...] [--dry-run]
+    python3 apply_harness.py <project-dir> [--base-package com.example.app] [--nullaway all|marked] [--no-modules]
+        [--observability] [--areas modules,design,...] [--dry-run]
 
 The pom gets NullAway (JSpecify mode, main code only; every class under the base package, or with --nullaway marked
 only @NullMarked packages) through Error Prone, Spotless with palantir-java-format,
 Spring Modulith's test starter, and ArchUnit. Six tests are added: ConfigurationKeysTests, CodeRulesTests,
 DesignRulesTests, BuildSetupTests, UnusedCodeTests and ModuleBoundariesTests. A GitHub Actions workflow that runs ./mvnw verify is added when no
-workflow runs mvnw. Claude Code and Codex hooks run the fast gates when a turn ends, and block destructive git
+workflow runs it on every pull request. Claude Code and Codex hooks run the fast gates when a turn ends, and block destructive git
 commands, edits to migrations already on main, and edits to the rule tests.
 A REVIEW.md template tells reviewers what the code doesn't show; the team fills it in.
 Files that already exist are left alone and reported, except CLAUDE.md, which gets an `@AGENTS.md` import as its
 first line, and the files the harness owns (hooks, tests, project skills, its workflow): .claude/harness.lock records
 what was written, and a rerun updates each one nobody has edited since. Running it twice changes nothing.
-It also adds the observability pack: dependencies, safe defaults, a local Grafana stack and dashboards. Telemetry
-stays off in deployments until OTLP_EXPORT_ENABLED is set. --no-observability skips it.
+--observability also adds the observability pack: dependencies, safe defaults, a local Grafana stack and dashboards.
+Telemetry stays off in deployments until OTLP_EXPORT_ENABLED is set. A first install leaves it out; LogLeakCheck, a
+test check on logged emails and credentials, comes with every install.
 
 --areas installs only some parts: of modules, design, correctness, null-safety, tests, determinism and observability.
 Without modules it is --no-modules, without null-safety --nullaway marked, without observability --no-observability;
-the rule tests keep only the rules of the areas named. A rerun without --areas keeps the rule areas installed.
+the rule tests keep only the rules of the areas named. A rerun without --areas keeps the rule areas installed,
+and one without --modules or --no-modules (--observability or --no-observability) keeps the last install's choice.
 
 On a single-project Gradle build (Groovy or Kotlin DSL), the same gates live in gradle/harness.gradle, which the
 harness owns like its tests, and the build file gets one line that applies it. ./gradlew build runs them.
@@ -42,7 +44,7 @@ TAG = re.compile(r"<!--.*?-->|<(/?)([\w.:-]+)[^>]*?(/?)>", re.S)
 ITEM = re.compile(r"^ *<(?P<kind>dependency|plugin)>.*?^ *</(?P=kind)>\n|^ *<(?P<property>[\w.-]+)>[^<]*</(?P=property)>\n",
                   re.S | re.M)
 MODULE_BLOCK = re.compile(r"<!-- modules:begin -->\n(.*?)<!-- modules:end -->\n", re.S)
-PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
+PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
 BUILD_BLOCK = re.compile(r"<!-- (maven|gradle):begin -->\n(.*?)<!-- \1:end -->\n", re.S)
 GRADLE_BLOCK = re.compile(r"^ *// ([\w-]+):begin\n(.*?)^ *// \1:end\n", re.S | re.M)
 SKILL_DIRS = (".claude/skills", ".agents/skills")
@@ -72,6 +74,13 @@ AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", 
 # that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
 BOOT4_ONLY_RULES = frozenset({"jsonUsesJackson3", "flywayMigrationsRun"})
 BOOT3_MODULITH = "1.4.14"
+# Versions built for each Boot 4 line, which Boot itself doesn't manage (Maven Central, December 2026). Spring
+# Modulith 2.2 is built on Framework 7.1, and each logback appender on one OpenTelemetry API (2.28 on 1.62, Boot 4.1's;
+# 2.34 on 1.68, Boot 4.2's). A mismatch builds but fails at startup. A Boot line not listed gets the assets' versions.
+PINS_FOR_BOOT = {(4, 0): {"spring-modulith.version": "2.0.10", "opentelemetry-logback-appender.version": "2.21.0-alpha"},
+                 (4, 1): {"spring-modulith.version": "2.1.3", "opentelemetry-logback-appender.version": "2.28.1-alpha"}}
+GRADLE_PINS = {"spring-modulith.version": r"(spring-modulith-bom:)[\w.-]+",
+               "opentelemetry-logback-appender.version": r"(opentelemetry-logback-appender-1\.0:)[\w.-]+"}
 IMPORT = re.compile(r"^import (?:static )?([\w.*]+);\n", re.M)
 TEXT_OR_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|//[^\n]*|/\*[\s\S]*?\*/')
 RULE_METHOD = re.compile(r"\n    @Test\n    void (\w+)\(\)(?: throws [\w, ]+)? \{\n.*?\n    \}\n", re.S)
@@ -102,6 +111,8 @@ EXPOSED_RISKS = {"*", "env", "configprops", "beans", "heapdump", "threaddump", "
 COMPILER_PLUGIN = re.compile(r"<artifactId>\s*maven-compiler-plugin\s*</artifactId>")
 HARNESS_PLUGINS = re.compile(r"<!-- harness:begin plugins -->.*?<!-- harness:end plugins -->", re.S)
 NULLAWAY_OPTION = re.compile(r"-XepOpt:NullAway:(?:AnnotatedPackages=\S+?|OnlyNullMarked=true)(?=\s|<)")
+CHECKSTYLE = re.compile(r"maven-checkstyle-plugin|id\s*\(?\s*[\"']checkstyle[\"']|^\s*checkstyle\s*$", re.M)
+NULLABILITY_PLUGIN = re.compile(r"<artifactId>\s*nullability-maven-plugin\s*</artifactId>")
 NULL_MARKED = re.compile(r"^\s*@(?:org\.jspecify\.annotations\.)?NullMarked\b", re.M)
 # Hooks released before the lock file existed, by SHA-256 of their LF content: safe to replace on a rerun.
 RELEASED = {
@@ -176,15 +187,18 @@ def missing_items(fragment: str, pom: str) -> str:
     return begin + "".join(kept) + end
 
 
-SPRING_JAVAFORMAT = re.compile(r"<artifactId>\s*spring-javaformat-maven-plugin\s*</artifactId>")
+TEAM_FORMATTERS = ((re.compile(r"<artifactId>\s*spring-javaformat-maven-plugin\s*</artifactId>"), "Spring Java Format",
+                    "spring-javaformat:apply"),
+                   (re.compile(r"<artifactId>\s*formatter-maven-plugin\s*</artifactId>"), "formatter-maven-plugin",
+                    "formatter:format"))
 
 
 def formatter(pom: str) -> tuple[str, str]:
-    """The project's formatter and the goal that applies it. A project on Spring Java Format keeps it, since two
-    formatters disagree on every file."""
-    if SPRING_JAVAFORMAT.search(re.sub(r"<!--.*?-->", "", pom, flags=re.S)):
-        return "Spring Java Format", "spring-javaformat:apply"
-    return "Spotless", "spotless:apply"
+    """The project's formatter and the goal that applies it. A project on Spring Java Format or formatter-maven-plugin
+    keeps it, since two formatters disagree on every file."""
+    pom = re.sub(r"<!--.*?-->", "", pom, flags=re.S)
+    return next(((name, goal) for pattern, name, goal in TEAM_FORMATTERS if pattern.search(pom)),
+                ("Spotless", "spotless:apply"))
 
 
 def nullaway_scope(nullaway: str) -> str:
@@ -194,10 +208,13 @@ def nullaway_scope(nullaway: str) -> str:
 
 
 def nullaway_mode(pom: str) -> str:
-    """The mode a pom the harness already patched uses; 'all' for a pom without the harness."""
+    """The mode a pom the harness already patched uses; 'marked' for a pom on nullability-maven-plugin, which sets
+    OnlyNullMarked itself; 'all' otherwise."""
     block = HARNESS_PLUGINS.search(pom)
     option = NULLAWAY_OPTION.search(block.group(0)) if block else None
-    return "marked" if option and option.group(0).endswith("OnlyNullMarked=true") else "all"
+    if option:
+        return "marked" if option.group(0).endswith("OnlyNullMarked=true") else "all"
+    return "marked" if NULLABILITY_PLUGIN.search(re.sub(r"<!--.*?-->", "", pom, flags=re.S)) else "all"
 
 
 def nullaway_checked(nullaway: str, base_package: str) -> str:
@@ -303,6 +320,15 @@ def check_gradle_build(project: Path, declared: str):
                  f"{ASSETS / 'gradle' / 'harness.gradle'} by hand.")
 
 
+def check_pom(pom: str):
+    """Stop on a pom that already runs Error Prone, in a profile too: javac fails with 'plug-in not found:
+    ErrorProne' when the harness's argument names it a second time."""
+    if "-Xplugin:ErrorProne" in re.sub(r"<!--.*?-->", "", HARNESS_PLUGINS.sub("", pom), flags=re.S):
+        sys.exit(f"ERROR: pom.xml already runs Error Prone, which the harness brings with NullAway; javac fails on "
+                 f"two -Xplugin:ErrorProne arguments. Remove yours and rerun, or merge "
+                 f"{ASSETS / 'pom' / 'plugins.xml'} by hand.")
+
+
 def gradle_value(text: str, patterns: tuple[str, ...], default: str) -> str:
     for pattern in patterns:
         if match := re.search(pattern, text):
@@ -357,7 +383,8 @@ def plugin_span(pom: str, path: tuple[str, ...]) -> tuple[int, int] | None:
     return None
 
 
-def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all", observability: bool = True) -> str:
+def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all", observability: bool = True,
+              pins: dict[str, str] | None = None) -> str:
     if configures_compiler(pom):
         pom = compiler_plugin_managed(pom)
     declared = declared_part(pom)
@@ -372,6 +399,9 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
                               "rules-dependencies", "observability-dependencies")}
     if not modules:
         fragments["properties"] = re.sub(r".*spring-modulith\.version.*\n", "", fragments["properties"])
+    for name, version in (pins or {}).items():
+        fragments["properties"] = re.sub(rf"(<{re.escape(name)}>)[^<]+(</{re.escape(name)}>)", rf"\g<1>{version}\g<2>",
+                                         fragments["properties"])
     if formatter(pom)[0] != "Spotless":
         fragments["plugins"] = re.sub(r" *<plugin>\n *<groupId>com\.diffplug\.spotless</groupId>.*?</plugin>\n", "",
                                       fragments["plugins"], flags=re.S)
@@ -420,17 +450,25 @@ VERSIONED = (("properties", re.compile(r"(<(?P<name>[\w.-]+\.version)>)(?P<versi
                                                r"(</version>)")))
 
 
+def boot_version_of(declared: str, gradle: bool) -> str:
+    if gradle:
+        return gradle_value(declared, (r"org\.springframework\.boot[\"')]*\s+version\s*\(?\s*[\"']([^\"']+)",
+                                       r"^\s*spring-?boot\s*=\s*\"([^\"]+)\""), "4")
+    return pom_value(declared, r"<parent>.*?<version>([^<]+)</version>", "4")
+
+
 def version_key(version: str) -> tuple[int, ...]:
     return tuple(int(number) for number in re.findall(r"\d+", version.split("-")[0]))
 
 
-def raised_versions(pom: str) -> tuple[str, list[str]]:
+def raised_versions(pom: str, pins: dict[str, str] | None = None) -> tuple[str, list[str]]:
     """Raise the versions the harness pinned in its own pom blocks to this release's, and name each one it raised.
-    A version the team raised past the harness's is kept."""
+    A version the team raised past the harness's is kept. pins replace the shipped versions they name."""
     notes = []
     for block, pattern in VERSIONED:
         shipped = {match["name"]: match["version"]
                    for match in pattern.finditer((ASSETS / "pom" / f"{block}.xml").read_text(encoding="utf-8"))}
+        shipped.update({name: version for name, version in (pins or {}).items() if name in shipped})
 
         def raise_one(match: re.Match) -> str:
             wanted = shipped.get(match["name"])
@@ -511,6 +549,26 @@ BUILD_JDK = 25
 def build_jdk(release: str) -> str:
     """The JDK CI builds on: the source release, raised to one Error Prone runs on."""
     return release if release.isdigit() and int(release) > BUILD_JDK else str(BUILD_JDK)
+
+
+# A push trigger alone (often main only) checks code after it merges; pull_request_target builds the base branch.
+CI_TRIGGER = re.compile(r"^\s*(?:on\s*:.*\b(?:pull_request|merge_group)\b(?!_)|(?:pull_request|merge_group)\s*:)", re.M)
+# shortcut: a # inside a quoted string also starts a comment here; parse the YAML if that ever misleads.
+YAML_COMMENT = re.compile(r"(?:^|\s)#.*$", re.M)
+GATE_COMMAND = {False: re.compile(r"\bmvnw?\b.*\b(?:verify|install|deploy)\b"),
+                True: re.compile(r"\bgradlew?\b.*\b(?:build|check)\b")}
+SKIPS_GATES = re.compile(r"-DskipTests\b|-Dmaven\.test\.skip|-Dspotless\.check\.skip|-x\s*:?(?:test|check)\b|"
+                         r"--exclude-task\s*:?(?:test|check)\b")
+
+
+def runs_gates(workflow: str, gradle: bool, folder: str) -> bool:
+    """Whether a workflow runs the gates on every pull request: a pull_request or merge_group trigger, the build
+    through verify (Maven) or build or check (Gradle) without a flag that skips tests or checks, and the project's
+    folder named, all outside comments."""
+    workflow = YAML_COMMENT.sub("", workflow)
+    return (bool(CI_TRIGGER.search(workflow)) and (not folder or folder in workflow)
+            and any(GATE_COMMAND[gradle].search(line) and not SKIPS_GATES.search(line)
+                    for line in workflow.splitlines()))
 
 
 def old_jdks(workflow: str) -> list[str]:
@@ -725,6 +783,28 @@ def dropped_framework_meters(declared: str) -> list[tuple[str, tuple[str, ...]]]
     return [(what, meters) for pattern, what, meters in DROPPED_FRAMEWORK_METERS if pattern.search(declared)]
 
 
+def apply_leak_check(project: Path, changes: "Changes", render):
+    """LogLeakCheck runs around every test with the gates; it needs no part of the runtime pack."""
+    source = ASSETS / "observability"
+    check = Path("src/test/java", *render("{{BASE_PACKAGE}}").split("."), "LogLeakCheck.java")
+    changes.own(check.as_posix(), render((source / "LogLeakCheck.java").read_text(encoding="utf-8")),
+                source / "LogLeakCheck.java")
+    extension = "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension"
+    registered = (project / extension).read_text(encoding="utf-8") if (project / extension).exists() else ""
+    leak_check = render("{{BASE_PACKAGE}}.LogLeakCheck")
+    if leak_check not in (line.strip() for line in registered.splitlines()):
+        changes.write(extension, line_added(registered, leak_check), "patched" if registered else "added")
+    junit = project / "src" / "test" / "resources" / "junit-platform.properties"
+    current = junit.read_text(encoding="utf-8") if junit.exists() else ""
+    autodetection = AUTODETECTION.search(current)
+    if not autodetection:
+        changes.write("src/test/resources/junit-platform.properties",
+                      line_added(current, "junit.jupiter.extensions.autodetection.enabled=true"), "added")
+    elif autodetection[1].lower() != "true":
+        changes.keep("src/test/resources/junit-platform.properties",
+                     "extension autodetection is off, so LogLeakCheck doesn't run; set it to true")
+
+
 def apply_observability(project: Path, changes: "Changes", render, pom: str):
     source = ASSETS / "observability"
     for what, meters in dropped_framework_meters(pom):
@@ -768,23 +848,6 @@ def apply_observability(project: Path, changes: "Changes", render, pom: str):
         changes.own(appender.with_name("HandledFailureFilter.java").as_posix(),
                     render((source / "HandledFailureFilter.java").read_text(encoding="utf-8")),
                     source / "HandledFailureFilter.java")
-    check = Path("src/test/java", *render("{{BASE_PACKAGE}}").split("."), "LogLeakCheck.java")
-    changes.own(check.as_posix(), render((source / "LogLeakCheck.java").read_text(encoding="utf-8")),
-                source / "LogLeakCheck.java")
-    extension = "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension"
-    registered = (project / extension).read_text(encoding="utf-8") if (project / extension).exists() else ""
-    leak_check = render("{{BASE_PACKAGE}}.LogLeakCheck")
-    if leak_check not in (line.strip() for line in registered.splitlines()):
-        changes.write(extension, line_added(registered, leak_check), "patched" if registered else "added")
-    junit = project / "src" / "test" / "resources" / "junit-platform.properties"
-    current = junit.read_text(encoding="utf-8") if junit.exists() else ""
-    autodetection = AUTODETECTION.search(current)
-    if not autodetection:
-        changes.write("src/test/resources/junit-platform.properties",
-                      line_added(current, "junit.jupiter.extensions.autodetection.enabled=true"), "added")
-    elif autodetection[1].lower() != "true":
-        changes.keep("src/test/resources/junit-platform.properties",
-                     "extension autodetection is off, so LogLeakCheck doesn't run; set it to true")
     logback = project / "src" / "main" / "resources" / "logback-spring.xml"
     if logback.exists():
         text = logback.read_text(encoding="utf-8")
@@ -860,8 +923,8 @@ def installed_rule_areas(test_dir: Path) -> set[str] | None:
             for rule in re.findall(r"@Test\s+(?:public\s+)?void\s+(\w+)\s*\(\s*\)", source.read_text(encoding="utf-8"))}
 
 
-def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool = True,
-          nullaway: str | None = None, observability: bool = True, areas: set[str] | None = None,
+def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool | None = None,
+          nullaway: str | None = None, observability: bool | None = None, areas: set[str] | None = None,
           boot3: bool = False) -> list[str]:
     tool, build_file = build_of(project)
     gradle = tool == "gradle"
@@ -870,6 +933,26 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     pom = "" if gradle else build_file.read_text(encoding="utf-8")
     declared = gradle_declared(project, build_file) if gradle else pom
     script_path = project / GRADLE_SCRIPT
+    boot_version = boot_version_of(declared, gradle)
+    pins = PINS_FOR_BOOT.get(tuple(version_key(boot_version)[:2]), {})
+    # CI, Claude Code settings and hooks only work at the repository root, which can be above the build's folder.
+    root = repository_root(project)
+    changes = Changes(project, root, dry_run)
+    # A rerun without --modules or --observability keeps the last install's choice: saved in the lock, or for a lock
+    # from before that, read from the module files it owns and the pack's docs.
+    folder = project.relative_to(root).as_posix() if root != project else ""
+    options = f"options:{folder}" if folder else "options"
+    # The runtime pack changes what the app does, so a first install leaves it out until --observability asks.
+    chosen = changes.lock.get(options, {}) if changes.lock else {"modules": True, "observability": False}
+    kept = []
+    if modules is None:
+        modules = chosen.get("modules", any(key.startswith(f"{folder}/" if folder else "")
+                                            and key.endswith(("add-module/SKILL.md", "ModuleBoundariesTests.java"))
+                                            for key in changes.lock))
+        kept += [] if modules else ["--no-modules"]
+    if observability is None:
+        observability = chosen.get("observability", (project / "docs" / "observability.md").exists())
+    changes.locked[options] = {"modules": modules, "observability": observability}
     # A rerun with --no-observability leaves an installed pack in place, so its dependencies and docs stay.
     has_pack = observability or (project / "docs" / "observability.md").exists()
     if gradle:
@@ -877,11 +960,11 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         nullaway = nullaway or gradle_nullaway_mode(script_path.read_text(encoding="utf-8")
                                                     if script_path.exists() else "")
     else:
+        check_pom(pom)
         nullaway = nullaway or nullaway_mode(pom)
-    # CI, Claude Code settings and hooks only work at the repository root, which can be above the build's folder.
-    root = repository_root(project)
-    changes = Changes(project, root, dry_run)
-    folder = project.relative_to(root).as_posix() if root != project else ""
+    if kept:
+        changes.lines.append(f"{'note':8} kept {' '.join(kept)} from the last install; pass "
+                             f"{' '.join(flag.replace('--no-', '--') for flag in kept)} to add them")
 
     def at_root(relative: str | Path) -> str:
         return Path(os.path.relpath(root / relative, project)).as_posix()
@@ -892,6 +975,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                declared, build_file.name)
         if boot3:
             script = re.sub(r"(spring-modulith-bom:)[\d.]+", rf"\g<1>{BOOT3_MODULITH}", script)
+        for name, version in pins.items():
+            if not (boot3 and name == "spring-modulith.version"):
+                script = re.sub(GRADLE_PINS[name], rf"\g<1>{version}", script)
         changes.own(GRADLE_SCRIPT, script, template)
         build_text = build_file.read_text(encoding="utf-8")
         if GRADLE_SCRIPT in GRADLE_COMMENT.sub("", build_text):
@@ -900,7 +986,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.write(build_file.name, line_added(build_text, "\n" + gradle_apply_line(build_file)), "patched")
         format_name, format_apply = gradle_formatter(declared)
     else:
-        patched, raised = raised_versions(patch_pom(pom, base_package, modules, nullaway, observability))
+        patched, raised = raised_versions(patch_pom(pom, base_package, modules, nullaway, observability, pins),
+                                          pins)
         if boot3:
             patched = re.sub(r"(<spring-modulith\.version>)[^<]+(</spring-modulith\.version>)",
                              rf"\g<1>{BOOT3_MODULITH}\g<2>", patched)
@@ -918,6 +1005,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                  "Test compiles run without compilerArgs, yours included: add any a test needs to the "
                                  "default-testCompile execution")
         format_name, format_apply = formatter(patched)
+    if format_name == "Spotless" and "spotless" not in declared and CHECKSTYLE.search(declared):
+        changes.lines.append(f"{'note':8} the build runs Checkstyle: check its rules agree with palantir-java-format "
+                             "(4-space indent, 120 columns), or Spotless and Checkstyle fail each other's output")
     if nullaway == "marked":
         marked, total = null_marked_packages(project, base_package)
         changes.lines.append(f"{'note':8} NullAway checks only @NullMarked packages: {marked} of {total} under "
@@ -931,13 +1021,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         settings = "\n".join((project / name).read_text(encoding="utf-8")
                              for name in ("settings.gradle.kts", "settings.gradle") if (project / name).exists())
         project_name = gradle_value(settings, (r"rootProject\.name\s*=\s*[\"']([^\"']+)",), project.name)
-        boot_version = gradle_value(declared, (r"org\.springframework\.boot[\"')]*\s+version\s*\(?\s*[\"']([^\"']+)",
-                                               r"^\s*spring-?boot\s*=\s*\"([^\"]+)\""), "4")
         java_version = gradle_value(declared, (r"JavaLanguageVersion\.of\(\s*(\d+)\s*\)",
                                                r"sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?[\"']?(\d+)"), "25")
     else:
         project_name = pom_value(pom, r"</parent>.*?<artifactId>([^<]+)</artifactId>", project.name)
-        boot_version = pom_value(pom, r"<parent>.*?<version>([^<]+)</version>", "4")
         java_version = pom_value(pom, r"<java.version>([^<]+)</java.version>", "25")
     values = {
         "{{PROJECT_NAME}}": project_name,
@@ -963,7 +1050,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                  else "./mvnw spring-boot:run -Dspring-boot.run.profiles=observability"),
     }
     other_mode = nullaway_checked("all" if nullaway == "marked" else "marked", base_package)
-    installed = {"observability": has_pack, "failure-filter": bool(has_pack and USES_TOMCAT.search(declared))}
+    installed = {"observability": has_pack, "failure-filter": bool(has_pack and USES_TOMCAT.search(declared)),
+                 "leak-check": True}
 
     def render(text: str, with_modules: bool = modules) -> str:
         text = MODULE_BLOCK.sub(lambda match: match.group(1) if with_modules else "", text)
@@ -1112,9 +1200,11 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
 
     workflows = root / ".github" / "workflows"
     ours = next((name for name in (WORKFLOW, ".github/workflows/harness-verify.yml") if name in changes.lock), None)
-    runs_build = next((path for path in sorted(workflows.glob("*.y*ml")) if workflows.is_dir()
-                       and re.search(r"\bgradlew?\b" if gradle else r"\bmvnw?\b",
-                                     path.read_text(encoding="utf-8", errors="replace"))), None)
+    found = sorted(workflows.glob("*.y*ml")) if workflows.is_dir() else []
+    runs_build = next((path for path in found
+                       if runs_gates(path.read_text(encoding="utf-8", errors="replace"), gradle, folder)), None)
+    partial = [path.name for path in found if path != runs_build and re.search(
+        r"\bgradlew?\b" if gradle else r"\bmvnw?\b", path.read_text(encoding="utf-8", errors="replace"))]
     for integrity in INTEGRITY:
         changes.own(at_root(integrity), (ASSETS / "project" / integrity).read_text(encoding="utf-8"),
                     ASSETS / "project" / integrity)
@@ -1130,6 +1220,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         target = WORKFLOW if not (root / WORKFLOW).exists() else ".github/workflows/harness-verify.yml"
         changes.own(at_root(target), render((ASSETS / "project" / WORKFLOW).read_text(encoding="utf-8")),
                     ASSETS / "project" / WORKFLOW)
+        if partial:
+            changes.lines.append(f"{'note':8} {', '.join(partial)} runs {tool.capitalize()} but not the gates on "
+                                 f"every pull request, so {target} does")
 
     if not modules:
         text = render((ASSETS / "project-skills" / "add-module" / "SKILL.md").read_text(encoding="utf-8"), True)
@@ -1141,6 +1234,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         text = render((ASSETS / "project-skills" / skill / "SKILL.md").read_text(encoding="utf-8"))
         for skills_dir in SKILL_DIRS:
             changes.own(f"{skills_dir}/{skill}/SKILL.md", text, ASSETS / "project-skills" / skill / "SKILL.md")
+    apply_leak_check(project, changes, render)
     if observability:
         apply_observability(project, changes, render, declared)
     changes.save_lock()
@@ -1152,14 +1246,17 @@ def main():
     parser.add_argument("project")
     parser.add_argument("--base-package", help="Package NullAway checks; defaults to the @SpringBootApplication package")
     parser.add_argument("--dry-run", action="store_true", help="Report what would change without writing")
-    parser.add_argument("--no-modules", action="store_true",
-                        help="Skip Spring Modulith boundaries, for layered or hexagonal projects whose subpackages are layers")
+    parser.add_argument("--modules", action=argparse.BooleanOptionalAction,
+                        help="--no-modules skips Spring Modulith boundaries, for layered or hexagonal projects whose "
+                             "subpackages are layers. A rerun without either flag keeps the last install's choice")
     parser.add_argument("--nullaway", choices=("all", "marked"),
                         help="'all' (default for a new install) checks every class under the base package; 'marked' "
                              "checks only packages with @NullMarked, so an existing codebase adopts it package by "
                              "package. A rerun without the flag keeps the pom's current mode")
-    parser.add_argument("--no-observability", action="store_true",
-                        help="Skip the observability pack. A rerun with this flag leaves an installed pack in place")
+    parser.add_argument("--observability", action=argparse.BooleanOptionalAction,
+                        help="--observability adds the observability pack, which a first install leaves out; "
+                             "--no-observability doesn't add it, and a rerun with it leaves an installed "
+                             "pack in place. A rerun without either flag keeps the last install's choice")
     parser.add_argument("--areas", help="Comma-separated parts to install, of " + ",".join(AREAS) + " (default all)")
     parser.add_argument("--boot3", action="store_true",
                         help="For assess.py on a Spring Boot 3 project: Spring Modulith 1.4, no observability pack, "
@@ -1171,13 +1268,14 @@ def main():
         areas = {area.strip() for area in args.areas.split(",") if area.strip()}
         if unknown := areas - set(AREAS):
             parser.error(f"unknown areas {', '.join(sorted(unknown))}; choose from {', '.join(AREAS)}")
-        args.no_modules = args.no_modules or "modules" not in areas
-        args.no_observability = args.no_observability or "observability" not in areas
+        args.modules = args.modules if args.modules is not None else "modules" in areas
+        args.observability = args.observability if args.observability is not None else "observability" in areas
         if "null-safety" not in areas:
             args.nullaway = "marked"
-    args.no_observability = args.no_observability or args.boot3
-    for line in apply(Path(args.project).resolve(), args.base_package, args.dry_run, not args.no_modules,
-                      args.nullaway, not args.no_observability, areas, args.boot3):
+    if args.boot3:
+        args.observability = False
+    for line in apply(Path(args.project).resolve(), args.base_package, args.dry_run, args.modules,
+                      args.nullaway, args.observability, areas, args.boot3):
         print(line)
     project = Path(args.project).resolve()
     tool, build_file = build_of(project)

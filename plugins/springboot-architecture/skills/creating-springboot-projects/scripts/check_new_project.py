@@ -30,7 +30,7 @@ from pathlib import Path
 # Newest Spring Boot minor line (checked 2026-10-21)
 CURRENT_BOOT = (4, 1)
 # The placeholders used in assets/ (SKILL.md, "Placeholder convention"). Only these
-# count: progen's Taskfile.yml, for one, has Go template syntax such as {{else}}.
+# count: a Taskfile.yml, for one, can hold Go template syntax such as {{else}}.
 PLACEHOLDER_RE = re.compile(r"\{\{(PACKAGE|MODULE|NAME|TYPE|FIELD|TABLE_NAME|TABLE|PROJECT_NAME|name)\}\}")
 SKIP_DIRS = {"target", "build", "node_modules", "out", "bin"}
 SCANNER = (Path(__file__).resolve().parents[2] / "springboot-migration"
@@ -63,6 +63,9 @@ def boot_version(build_text: str):
         if match:
             return match.group(1)
     return None
+
+
+HARNESS_APPLIED = re.compile(r"""^\s*apply\s*\(?\s*from\s*[:=]\s*["']gradle/harness\.gradle["']""", re.M)
 
 
 class Report:
@@ -111,7 +114,7 @@ def check_boot_version(build_text: str, report: Report):
 
 
 def check_architecture_test(root: Path, build_text: str, report: Report):
-    # Taikai brings ArchUnit, so a progen project that still uses it counts.
+    # Taikai brings ArchUnit, so a project that uses it counts.
     has_dependency = re.search(r"com\.tngtech\.archunit|com\.enofex", build_text) is not None
     tests = [p for p in project_files(root / "src" / "test", "*.java")
              if re.search(r"com\.tngtech\.archunit|com\.enofex\.taikai", read(p))] \
@@ -159,6 +162,11 @@ def main():
         print(f"ERROR: no pom.xml or build.gradle(.kts) in {root}", file=sys.stderr)
         sys.exit(2)
     build_text = "\n".join(read(path) for path in build_files)
+    # The team harness puts its Gradle dependencies in a script the build applies; a catalog holds declared versions.
+    if HARNESS_APPLIED.search(build_text) and (root / "gradle" / "harness.gradle").exists():
+        build_text += "\n" + read(root / "gradle" / "harness.gradle")
+    if (root / "gradle" / "libs.versions.toml").exists() and root / "pom.xml" not in build_files:
+        build_text += "\n" + read(root / "gradle" / "libs.versions.toml")
 
     report = Report()
     check_placeholders(root, report)

@@ -175,11 +175,17 @@ if $GRADLE; then
       || block "Formatting with ./gradlew spotlessApply failed. Fix the cause, then finish:" \
         "$(printf '%s\n' "$output" | errors)" format
   fi
-elif [ -n "$to_format" ] && grep -Eq '<artifactId>[[:space:]]*spring-javaformat-maven-plugin' pom.xml 2> /dev/null; then
-  # Spring Java Format formats the whole project or nothing, so the session's files are only checked.
-  if ! output=$(./mvnw -q -B spring-javaformat:validate 2>&1); then
+elif [ -n "$to_format" ] && grep -Eq '<artifactId>[[:space:]]*(spring-javaformat|formatter)-maven-plugin' pom.xml 2> /dev/null; then
+  # The team's own formatter formats the whole project or nothing, so the session's files are only checked.
+  if grep -Eq '<artifactId>[[:space:]]*spring-javaformat-maven-plugin' pom.xml; then
+    check=spring-javaformat:validate fix=spring-javaformat:apply
+  else
+    # shortcut: formatter:validate stops at the first unformatted file, which may not be the session's.
+    check=formatter:validate fix=formatter:format
+  fi
+  if ! output=$(./mvnw -q -B "$check" 2>&1); then
     mine=$(session_unformatted "$output")
-    [ -z "$mine" ] || block "Code isn't formatted. Run ./mvnw spring-javaformat:apply, then finish:" "$mine" format
+    [ -z "$mine" ] || block "Code isn't formatted. Run ./mvnw $fix, then finish:" "$mine" format
   fi
 elif [ -n "$to_format" ]; then
   output=$(./mvnw -q -B spotless:apply -DspotlessFiles="$to_format" 2>&1) \

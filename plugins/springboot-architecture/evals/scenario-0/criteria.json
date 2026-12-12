@@ -1,5 +1,5 @@
 {
-  "context": "Tests whether the agent sets up a new Spring Boot 4 service the way the creating-springboot-projects skill prescribes, with details the task does not give: Java 25 and Boot 4.1.x, Boot 4 starter and Testcontainers 2 artifact names, an architecture chosen from the team's constraints, the skill's recommendation format, a generator chosen by checking for progen, the team harness with --no-modules for a layered project, and the project checked with check_new_project.py.",
+  "context": "Tests whether the agent sets up a new Spring Boot 4 service the way the creating-springboot-projects skill prescribes, with details the task does not give: Java 25 and Boot 4.1.x, Boot 4 starter and Testcontainers 2 artifact names, an architecture chosen from the team's constraints, the skill's recommendation format, the project generated with Spring Initializr, the team harness with --no-modules for a layered project, and the project checked with check_new_project.py.",
   "type": "weighted_checklist",
   "checklist": [
     {
@@ -33,8 +33,8 @@
       "max_score": 10
     },
     {
-      "name": "Generator chosen by availability",
-      "description": "scaffold-recommendation.md says whether progen was found (for example with command -v progen) and uses progen if it was, otherwise Spring Initializr",
+      "name": "Generated with Spring Initializr",
+      "description": "scaffold-recommendation.md says the project was generated with Spring Initializr, with the Boot version, Java version and dependencies it chose",
       "max_score": 8
     },
     {

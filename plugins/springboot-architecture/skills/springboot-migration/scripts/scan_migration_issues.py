@@ -127,6 +127,35 @@ def _is_old_testcontainers_artifact(artifact_id: str) -> bool:
         and not artifact_id.startswith('testcontainers-')
 
 
+# An include's arguments run to the end of the line, and on while a line ends with a comma.
+INCLUDE = re.compile(r"\binclude\b\s*\(?((?:[^\n);]*,[ \t]*\n)*[^\n);]*)")
+LITERAL = re.compile(r"""^["']([^"'$]+)["']$""")
+
+
+def included_projects(settings: str) -> tuple[list[str], list[str]]:
+    """The folders of the projects a settings.gradle(.kts) includes, and what it includes that can't be read
+    statically (a computed name, a projectDir set elsewhere)."""
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", settings, flags=re.S)
+    names, unresolved = [], []
+    for arguments in INCLUDE.findall(code):
+        for argument in arguments.split(","):
+            if literal := LITERAL.match(argument.strip()):
+                names.append(literal.group(1).strip(":").replace(":", "/"))
+            elif argument.strip():
+                unresolved.append("an include with a computed project name")
+    if "projectDir" in code:
+        unresolved.append("a projectDir set in settings")
+    return names, sorted(set(unresolved), key=unresolved.index)
+
+
+# Renames and dependency swaps the compiler and this scan confirm; every other category can change behaviour.
+MECHANICAL = ("Dependencies", "Test Annotations", "Package Relocations", "Package Changes", "Generic Types")
+
+
+def is_mechanical(category: str) -> bool:
+    return category.rsplit(" - ", 1)[-1] in MECHANICAL
+
+
 @dataclass
 class Issue:
     """Represents a migration issue"""
@@ -164,6 +193,8 @@ class MigrationScanner:
         self.has_webclient_starter = False
         self.uses_restclient = False
         self.uses_webclient = False
+        self.builds: List[Path] = []
+        self.incomplete: List[str] = []
 
     def scan(self) -> ScanResult:
         """Run full migration scan"""
@@ -190,17 +221,33 @@ class MigrationScanner:
                 poms.append(child)
             for pom in poms:
                 self._scan_pom(pom)
+            self.builds += poms
             # Single summary after walking every pom — first detection wins.
             print(f"   Spring Boot: {self.result.spring_boot_version}")
             print(f"   Spring Modulith: {self.result.spring_modulith_version}")
             print(f"   Testcontainers: {self.result.testcontainers_version}")
-        if gradle_groovy.exists():
-            self._scan_gradle(gradle_groovy)
-        if gradle_kotlin.exists():
-            self._scan_gradle(gradle_kotlin)
+        # A multi-project Gradle build declares its projects in settings; other nested builds (examples, generated
+        # code) aren't part of it.
+        gradle_builds = [gradle_groovy, gradle_kotlin]
+        settings = next((self.project_path / name for name in ("settings.gradle.kts", "settings.gradle")
+                         if (self.project_path / name).exists()), None)
+        if settings:
+            names, unresolved = included_projects(settings.read_text(encoding="utf-8", errors="replace"))
+            gradle_builds += [self.project_path / name / build for name in names
+                              for build in ("build.gradle", "build.gradle.kts")]
+            self.incomplete += [f"{settings.name} has {reason}; scan that project with its own path"
+                                for reason in unresolved]
+        for build in gradle_builds:
+            if build.exists():
+                self._scan_gradle(build)
+                self.builds.append(build)
 
-        if not (pom_path.exists() or gradle_groovy.exists() or gradle_kotlin.exists()):
+        if not self.builds:
             print("⚠️  Warning: no pom.xml, build.gradle, or build.gradle.kts found")
+            self.incomplete.append("no pom.xml, build.gradle or build.gradle.kts here")
+        else:
+            print("\n   Builds scanned: " + ", ".join(build.relative_to(self.project_path).as_posix()
+                                                     for build in self.builds))
 
         # Scan Java files
         self._scan_java_files()
@@ -615,8 +662,10 @@ class MigrationScanner:
             self.modulith_in_use = True
 
         # Track RestClient/WebClient usage for modular starter check
+        # Names inside string literals (rule messages, starter lists) are not usages.
+        code_lines = [re.sub(r'"(?:\\.|[^"\\])*"', '""', line) for line in lines]
         if 'RestClient' in content and not self.uses_restclient:
-            for line in lines:
+            for line in code_lines:
                 stripped = line.strip()
                 if ('RestClient' in stripped and not stripped.startswith('//')
                         and 'RestTestClient' not in stripped
@@ -624,7 +673,7 @@ class MigrationScanner:
                     self.uses_restclient = True
                     break
         if 'WebClient' in content and not self.uses_webclient:
-            for line in lines:
+            for line in code_lines:
                 stripped = line.strip()
                 if ('WebClient' in stripped and not stripped.startswith('//')
                         and 'import' not in stripped.lower()):
@@ -1013,10 +1062,17 @@ class MigrationScanner:
         print(f"   ℹ️  Info: {info_count}")
         print(f"   Total: {len(self.result.issues)}")
 
-        # Print detailed issues
-        for category_severity in sorted(issues_by_category.keys()):
+        # Print detailed issues: mechanical renames first, then what can change behaviour
+        ordered = sorted(issues_by_category.keys(), key=lambda key: (not is_mechanical(key.rsplit(' - ', 1)[0]), key))
+        heading = None
+        for category_severity in ordered:
             issues = issues_by_category[category_severity]
             category, severity = category_severity.rsplit(' - ', 1)
+            group = ("MECHANICAL RENAMES: the build and this scan confirm them" if is_mechanical(category)
+                     else "NEEDS A TEST: behaviour can change")
+            if group != heading:
+                heading = group
+                print(f"\n## {group}")
 
             severity_icon = {
                 "CRITICAL": "🔴",
@@ -1035,9 +1091,13 @@ class MigrationScanner:
         print("\n" + "=" * 80)
         print("\n📚 Next Steps:")
         print("   1. Read the relevant migration guides in references/")
-        print("   2. Start with CRITICAL issues first")
-        print("   3. Apply fixes in phases: Dependencies → Code → Configuration → Testing")
-        print("   4. Test thoroughly after each phase")
+        print("   2. Apply the mechanical renames and build")
+        print("   3. Change each item that needs a test with a test that shows the new behaviour")
+        first = next((i for i in sorted(self.result.issues, key=lambda i: not is_mechanical(i.category))
+                      if i.severity == "CRITICAL"), None)
+        if first:
+            print(f"\n   First to fix: {first.file_path}:{first.line_number} {first.issue}")
+        print(f"   Recheck: python3 {Path(__file__).name} {self.project_path} --check")
         print("\n" + "=" * 80)
 
 
@@ -1048,7 +1108,8 @@ def main():
     parser = argparse.ArgumentParser(description="Scan a Spring Boot project for Boot 4 migration issues")
     parser.add_argument("project_path")
     parser.add_argument("--check", action="store_true",
-                        help="Exit with 1 when any CRITICAL issue remains")
+                        help="Exit with 1 when any CRITICAL issue remains, and 2 when the scan couldn't cover the "
+                             "build (none found, or a Gradle project it can't locate)")
     args = parser.parse_args()
 
     if not os.path.exists(args.project_path):
@@ -1063,6 +1124,9 @@ def main():
         if critical:
             print(f"\nCHECK FAILED: {critical} critical issue(s) remain")
             sys.exit(1)
+        if scanner.incomplete:
+            print("\nCHECK INCOMPLETE: " + "; ".join(scanner.incomplete))
+            sys.exit(2)
         print("\nCHECK PASSED: no critical issues")
 
 

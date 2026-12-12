@@ -313,6 +313,15 @@ class MainTests(unittest.TestCase):
             calls, _ = self.run_main(0)
         self.assertEqual(calls[-1], ("spring-javaformat:apply",))
 
+    def test_formats_with_formatter_maven_plugin_when_the_pom_uses_it(self):
+        project = Path(tempfile.mkdtemp())
+        (project / "pom.xml").write_text("<project><build><plugins><plugin>"
+                                         "<artifactId>formatter-maven-plugin</artifactId>"
+                                         "</plugin></plugins></build></project>\n")
+        with mock.patch.object(baseline.Path, "resolve", lambda self: project):
+            calls, _ = self.run_main(0)
+        self.assertEqual(calls[-1], ("formatter:format",))
+
     def test_a_formatting_failure_stops_with_the_formatter_output(self):
         log = Path(tempfile.mkdtemp()) / "build.log"
         self.addCleanup(shutil.rmtree, log.parent, True)
