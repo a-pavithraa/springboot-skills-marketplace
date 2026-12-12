@@ -224,6 +224,17 @@ class ProjectScope(ScannerTestCase):
         severities = [i.severity for i in result.issues if "spring-boot-starter-restclient" in i.issue]
         self.assertEqual(severities, ["CRITICAL"])
 
+    def test_client_names_in_string_literals_are_not_usage(self):
+        self.write("pom.xml", pom(""))
+        self.write("src/test/java/demo/CodeRulesTests.java", """
+            class CodeRulesTests {
+                String why = "use RestClient.Builder or WebClient.Builder";
+                boolean client = owner.equals("org.springframework.web.client.RestClient");
+            }
+            """)
+        self.assertNoIssue("RestClient used")
+        self.assertNoIssue("WebClient used")
+
 
 class Jackson2Imports(ScannerTestCase):
 
@@ -275,6 +286,71 @@ class CheckMode(ScannerTestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 1)
         self.assertIn("CHECK FAILED", result.stdout)
+
+    def test_the_report_puts_mechanical_renames_before_what_needs_a_test(self):
+        self.write("pom.xml", pom(""))
+        self.write("src/main/java/demo/Audit.java", """
+            import com.fasterxml.jackson.databind.ObjectMapper;
+
+            class Audit { ObjectMapper json = new ObjectMapper(); }
+            """)
+        self.write("src/main/java/demo/RateClient.java", ProjectScope.REST_CLIENT_USE)
+        out = self.run_check().stdout
+        mechanical, behaviour = out.index("## MECHANICAL RENAMES"), out.index("## NEEDS A TEST")
+        self.assertLess(mechanical, out.index("spring-boot-starter-restclient not found"))
+        self.assertLess(mechanical, behaviour)
+        self.assertGreater(out.index("Jackson 2"), behaviour)
+        self.assertIn("First to fix: ", out)
+        self.assertIn("spring-boot-starter-restclient not found", out.split("First to fix: ", 1)[1].splitlines()[0])
+        self.assertIn("--check", out.split("Recheck: ", 1)[1].splitlines()[0])
+
+    def test_an_empty_folder_is_an_incomplete_check(self):
+        result = self.run_check()
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("CHECK INCOMPLETE: no pom.xml, build.gradle or build.gradle.kts here", result.stdout)
+
+    def test_a_broken_included_gradle_project_fails_the_check_in_both_dsls(self):
+        old = "org.testcontainers:postgresql:1.20.0"
+        for settings, root_build, app_build in (
+                ("settings.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' apply false }\n",
+                 f"dependencies {{ testImplementation '{old}' }}\n"),
+                ("settings.gradle.kts", 'plugins { id("org.springframework.boot") version "4.1.1" apply false }\n',
+                 f'dependencies {{ testImplementation("{old}") }}\n')):
+            with self.subTest(settings):
+                for stale in ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts",
+                              "app/build.gradle", "app/build.gradle.kts"):
+                    (self.root / stale).unlink(missing_ok=True)
+                kts = settings.endswith(".kts")
+                self.write(settings, 'include(":app")\n' if kts else "include 'app'\n")
+                self.write("build.gradle.kts" if kts else "build.gradle", root_build)
+                self.write("app/build.gradle.kts" if kts else "app/build.gradle", app_build)
+                result = self.run_check()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("app/build.gradle", result.stdout.split("Builds scanned:", 1)[1].splitlines()[0])
+
+    def test_a_computed_gradle_include_is_an_incomplete_check(self):
+        self.write("settings.gradle", "file('modules').eachDir { include it.name }\n")
+        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' }\n")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("an include with a computed project name", result.stdout)
+
+    def test_one_computed_name_among_literal_ones_is_an_incomplete_check(self):
+        self.write("settings.gradle.kts", 'val service = "app"\ninclude("lib", service)\n')
+        self.write("build.gradle.kts", 'plugins { id("org.springframework.boot") version "4.1.1" }\n')
+        self.write("lib/build.gradle.kts", "")
+        self.write("app/build.gradle.kts", 'dependencies { testImplementation("org.testcontainers:postgresql:1.20.0") }\n')
+        result = self.run_check()
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("an include with a computed project name", result.stdout)
+
+    def test_a_nested_build_the_settings_do_not_include_is_not_scanned(self):
+        self.write("settings.gradle", "rootProject.name = 'shop'\n")
+        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' }\n")
+        self.write("examples/demo/build.gradle", "dependencies { testImplementation 'org.testcontainers:postgresql:1.20.0' }\n")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Builds scanned: build.gradle\n", result.stdout)
 
     def test_check_passes_without_critical_issues(self):
         self.write("pom.xml", pom("""

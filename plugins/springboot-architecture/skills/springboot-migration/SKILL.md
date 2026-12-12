@@ -28,6 +28,8 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/scan_migration_issues.py" /path/to/project
 
 `${CLAUDE_SKILL_DIR}` is this skill's folder. Codex doesn't set it, so there use the folder this `SKILL.md` is in.
 
+The report lists the builds it scanned, then splits its findings: mechanical renames (starters, artifacts, test annotations, package moves), which the build confirms, and findings that need a test because behaviour can change (Jackson 3, retry, `TestRestTemplate`, the Modulith schema). It ends with the first critical finding to fix and the command that rechecks it. In the plan, keep the two kinds apart: the renames go in one change, and each behaviour change gets a test that shows the new behaviour.
+
 Use the scan output to identify:
 
 - current Spring Boot version
@@ -75,7 +77,7 @@ Use the reference guides to plan and execute in this order.
 
 #### Phase 4: Verification
 
-- run the scanner again with `--check`; it exits with 1 while any CRITICAL issue remains (a missing modular starter, for example, compiles but fails at startup):
+- run the scanner again with `--check`; it exits with 1 while any CRITICAL issue remains (a missing modular starter, for example, compiles but fails at startup), and with 2 when it couldn't cover the build: no build file, or a Gradle project `settings.gradle` includes by a computed name. It lists the builds it scanned: the root's, every nested `pom.xml`, and the Gradle projects the settings include:
 
   ```bash
   python3 "${CLAUDE_SKILL_DIR}/scripts/scan_migration_issues.py" /path/to/project --check
@@ -114,7 +116,7 @@ After each phase, report:
 
 ## Available script
 
-- `scripts/scan_migration_issues.py`: `--check` exits with 1 while CRITICAL issues remain. It skips build output and hidden directories, including project-level skill installs.
+- `scripts/scan_migration_issues.py`: `--check` exits with 1 while CRITICAL issues remain, and with 2 (`CHECK INCOMPLETE`) when it couldn't cover the build. It skips build output and hidden directories, including project-level skill installs.
 
 ## Output format
 

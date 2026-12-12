@@ -1,4 +1,4 @@
-# Scenario 16: New Project Without progen (creating-springboot-projects)
+# Scenario 16: New Project (creating-springboot-projects)
 
 **Date:** 2026-10-21
 **Claude Version:** Claude Code 2.1.306, **Sonnet**, headless (`claude -p --model sonnet --max-budget-usd 4`, `stream-json`)

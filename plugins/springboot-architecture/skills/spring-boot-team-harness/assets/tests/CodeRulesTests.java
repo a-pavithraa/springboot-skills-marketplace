@@ -18,6 +18,7 @@ import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaEnumConstant;
 import com.tngtech.archunit.core.domain.JavaField;
 import com.tngtech.archunit.core.domain.JavaFieldAccess;
@@ -154,6 +155,27 @@ class CodeRulesTests {
                             && call.getName().equals("now")
                             && call.getTarget().getRawParameterTypes().isEmpty()));
 
+    private static final DescribedPredicate<JavaMethodCall> SLEEPS = DescribedPredicate.describe(
+            "the target sleeps",
+            call -> call.getName().equals("sleep")
+                    && Set.of("java.lang.Thread", "java.util.concurrent.TimeUnit")
+                            .contains(call.getTargetOwner().getName()));
+
+    private static final DescribedPredicate<JavaMethod> TEST_METHODS = DescribedPredicate.describe(
+            "are test methods",
+            method -> Stream.of("org.junit.jupiter.api.Test", "org.junit.jupiter.params.ParameterizedTest",
+                            "org.junit.jupiter.api.RepeatedTest", "org.junit.jupiter.api.TestFactory",
+                            "org.junit.jupiter.api.TestTemplate")
+                    .anyMatch(method::isAnnotatedWith));
+
+    private static final String TIMED = "io.micrometer.core.annotation.Timed";
+
+    private static final List<String> MESSAGE_LISTENERS = List.of(
+            "org.springframework.kafka.annotation.KafkaListener",
+            "org.springframework.amqp.rabbit.annotation.RabbitListener",
+            "org.springframework.jms.annotation.JmsListener",
+            "io.awspring.cloud.sqs.annotation.SqsListener");
+
     private static final List<String> TO_ONE =List.of("jakarta.persistence.ManyToOne", "jakarta.persistence.OneToOne");
 
     /** Each of these maps an enum column its own way, so @Enumerated doesn't apply. */
@@ -216,6 +238,9 @@ class CodeRulesTests {
 
     private static final List<String> TRANSACTIONAL = List.of(
             "org.springframework.transaction.annotation.Transactional", "jakarta.transaction.Transactional");
+
+    /** Spring's Propagation and Jakarta's TxType values that run inside the caller's transaction. */
+    private static final Set<String> JOINING_PROPAGATIONS = Set.of("REQUIRED", "SUPPORTS", "MANDATORY");
 
     private static final String PRIMARY = "org.springframework.context.annotation.Primary";
 
@@ -586,6 +611,47 @@ class CodeRulesTests {
     }
 
     @Test
+    void testsWaitForWhatTheyNeed() {
+        frozenIfRecorded(methods()
+                .that(TEST_METHODS)
+                .should(notSleep())
+                .because("a test that sleeps guesses how long the work takes: too short and it fails at random, too "
+                        + "long and every run waits (deslop-please: time-in-test). Wait for the thing itself: join the "
+                        + "future, poll with Awaitility until the condition holds, or pass a Clock the test sets. A "
+                        + "helper that polls a condition with a deadline passes")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void unitTestsRunTheirOwnModulesServices() {
+        frozenIfRecorded(fields()
+                .that()
+                .areAnnotatedWith("org.mockito.Mock")
+                .should(notMockAServiceOfTheirOwnModule())
+                .because("a test that mocks another service of its own module tests the module in pieces: every "
+                        + "refactor between the two breaks it, and a bug in how they call each other goes untested "
+                        + "(test at the module's interface, not past it). Construct the real service with its own "
+                        + "boundaries mocked, or test both through the module's entry point. Mock boundaries only: "
+                        + "clients, gateways, repositories, event publishers and other modules' services")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void entryPointsAreNotTimedByHand() {
+        frozenIfRecorded(classes()
+                .should(notTimeWhatThePlatformMeasures())
+                .because("Boot already times every request (http.server.requests), the load balancer reports rate, "
+                        + "errors and latency, and the broker reports queue depth and lag. A timer on a controller or "
+                        + "listener adds series to pay for and nothing to act on (docs/observability.md: the platform "
+                        + "already has it). Delete it; if a step inside needs its own number, ask for it in the pull "
+                        + "request")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
     void requestBodiesAreValidated() {
         frozenIfRecorded(methods()
                 .that()
@@ -934,6 +1000,78 @@ class CodeRulesTests {
         }
     }
 
+    private static ArchCondition<JavaMethod> notSleep() {
+        return new ArchCondition<>("not sleep") {
+            @Override
+            public void check(JavaMethod method, ConditionEvents events) {
+                method.getMethodCallsFromSelf().stream()
+                        .filter(SLEEPS)
+                        .forEach(call -> events.add(SimpleConditionEvent.violated(call, call.getDescription())));
+            }
+        };
+    }
+
+    /** A slice test's @MockitoBean is the layer below by design, so only Mockito's @Mock counts. */
+    private static ArchCondition<JavaField> notMockAServiceOfTheirOwnModule() {
+        return new ArchCondition<>("not mock a service of their own module") {
+            @Override
+            public void check(JavaField field, ConditionEvents events) {
+                JavaClass mocked = field.getRawType();
+                if (mocked.isAnnotatedWith("org.springframework.stereotype.Service") && inThisProject(mocked)
+                        && moduleOf(mocked).equals(moduleOf(field.getOwner()))) {
+                    events.add(SimpleConditionEvent.violated(field, field.getDescription() + " mocks "
+                            + mocked.getSimpleName() + ", a service of module " + moduleOf(mocked)));
+                }
+            }
+        };
+    }
+
+    private static ArchCondition<JavaClass> notTimeWhatThePlatformMeasures() {
+        return new ArchCondition<>("not time what the platform measures") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                boolean controller = javaClass.isMetaAnnotatedWith("org.springframework.stereotype.Controller");
+                if (controller && javaClass.isAnnotatedWith(TIMED)) {
+                    events.add(SimpleConditionEvent.violated(javaClass,
+                            javaClass.getDescription() + " is a controller annotated with @Timed"));
+                }
+                for (JavaMethod method : javaClass.getMethods()) {
+                    boolean listener = MESSAGE_LISTENERS.stream().anyMatch(method::isAnnotatedWith);
+                    if ((controller || listener) && method.isAnnotatedWith(TIMED)) {
+                        events.add(SimpleConditionEvent.violated(method, method.getDescription()
+                                + (listener ? " is a message listener" : " is a controller method")
+                                + " annotated with @Timed"));
+                    }
+                }
+                if (controller) {
+                    javaClass.getMethodCallsFromSelf().stream()
+                            .filter(call -> call.getTargetOwner().isAssignableTo("io.micrometer.core.instrument.Timer")
+                                    || (call.getTargetOwner().isAssignableTo(
+                                                    "io.micrometer.core.instrument.MeterRegistry")
+                                            && call.getName().equals("timer")))
+                            .forEach(call -> events.add(SimpleConditionEvent.violated(call,
+                                    call.getDescription() + " times a controller")));
+                }
+            }
+        };
+    }
+
+    /** The base package or one below it. This and moduleOf are copies of DesignRulesTests's; change both. */
+    private static boolean inThisProject(JavaClass type) {
+        String name = type.getPackageName();
+        return name.equals(BASE_PACKAGE) || name.startsWith(BASE_PACKAGE + ".");
+    }
+
+    /** The first package under the base package: the module in a Modulith layout, else the layer. */
+    private static String moduleOf(JavaClass type) {
+        if (!inThisProject(type)) {
+            return "(outside)";
+        }
+        String rest = type.getPackageName().substring(Math.min(type.getPackageName().length(), BASE_PACKAGE.length() + 1));
+        int dot = rest.indexOf('.');
+        return rest.isEmpty() ? "(root)" : dot < 0 ? rest : rest.substring(0, dot);
+    }
+
     private static boolean advice(JavaClass type) {
         return type.isMetaAnnotatedWith("org.springframework.web.bind.annotation.ControllerAdvice");
     }
@@ -973,7 +1111,7 @@ class CodeRulesTests {
                     }
                     call.getTarget()
                             .resolveMember()
-                            .flatMap(method -> skippedAnnotation(javaClass, method))
+                            .flatMap(method -> skippedAnnotation(javaClass, call.getOrigin(), method))
                             .ifPresent(annotation -> events.add(SimpleConditionEvent.violated(
                                     call,
                                     call.getDescription() + " skips the proxy, so @"
@@ -1225,13 +1363,50 @@ class CodeRulesTests {
                 .map(value -> ((JavaEnumConstant) value).name());
     }
 
+    /**
+     * Through the proxy, the callee's @Transactional would only have joined the caller's transaction, so skipping it
+     * changes nothing. Any other attribute (a new transaction, an isolation, a rollback rule, another manager) or a
+     * writer called from a read-only transaction still counts as skipped.
+     */
+    private static boolean joinsTheCallersTransaction(JavaCodeUnit caller, JavaMethod callee) {
+        if (!(caller instanceof JavaMethod method) || !transactional(method)) {
+            return false;
+        }
+        boolean callerReadOnly = readOnly(method.isAnnotatedWith(TRANSACTIONAL.get(0))
+                ? method.tryGetAnnotationOfType(TRANSACTIONAL.get(0)).flatMap(CodeRulesTests::readOnlyFlag)
+                : method.getOwner().tryGetAnnotationOfType(TRANSACTIONAL.get(0)).flatMap(CodeRulesTests::readOnlyFlag));
+        return TRANSACTIONAL.stream()
+                .flatMap(type -> callee.tryGetAnnotationOfType(type).stream())
+                .allMatch(annotation -> joins(annotation, callerReadOnly));
+    }
+
+    private static boolean joins(JavaAnnotation<?> annotation, boolean callerReadOnly) {
+        String propagation = annotation.getRawType().getName().equals(TRANSACTIONAL.get(0)) ? "propagation" : "value";
+        boolean onlyJoinsOrReads = annotation.getProperties().keySet().stream()
+                .filter(name -> annotation.tryGetExplicitlyDeclaredProperty(name).isPresent())
+                .allMatch(name -> name.equals(propagation) || name.equals("readOnly"));
+        return onlyJoinsOrReads
+                && enumValue(annotation, propagation).map(JOINING_PROPAGATIONS::contains).orElse(true)
+                && (!callerReadOnly || readOnly(readOnlyFlag(annotation)));
+    }
+
+    private static Optional<Object> readOnlyFlag(JavaAnnotation<?> annotation) {
+        return annotation.tryGetExplicitlyDeclaredProperty("readOnly");
+    }
+
+    private static boolean readOnly(Optional<Object> flag) {
+        return flag.filter(Boolean.TRUE::equals).isPresent();
+    }
+
     private static String simpleName(String annotation) {
         return annotation.substring(annotation.lastIndexOf('.') + 1);
     }
 
-    private static Optional<String> skippedAnnotation(JavaClass owner, JavaMethod method) {
+    private static Optional<String> skippedAnnotation(JavaClass owner, JavaCodeUnit caller, JavaMethod method) {
         return APPLIED_BY_PROXY.stream()
                 .filter(method::isAnnotatedWith)
+                .filter(annotation ->
+                        !annotation.endsWith(".Transactional") || !joinsTheCallersTransaction(caller, method))
                 .findFirst()
                 .or(() -> method.getModifiers().contains(JavaModifier.PUBLIC)
                         ? APPLIED_BY_PROXY_ON_CLASS.stream().filter(owner::isAnnotatedWith).findFirst()

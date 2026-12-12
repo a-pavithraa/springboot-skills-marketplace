@@ -20,11 +20,13 @@
 #   - changes the harness's plugin block in a pom.xml (NullAway, Spotless), or removes a line from .mvn/jvm.config
 #   - changes or deletes gradle/harness.gradle, or stops a Gradle build file applying it
 #   - stops LogLeakCheck running, by unregistering it or turning off JUnit's extension autodetection
+#   - adds @NullUnmarked to Java code, which NullAway then skips
 
 set -u
 base=${1:?usage: check-protected.sh <base-commit>}
-# A test the team names *ArchRuleTests holds a rule of its own (see the add-rule skill), and is protected like the harness's.
-rule_tests='CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests'
+# A test the team names *ArchRuleTests (see the add-rule skill) or *PropertyTests (a rule over every input, see
+# writing-springboot-tests) holds a rule of its own, and is protected like the harness's.
+rule_tests='CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
 extensions=META-INF/services/org.junit.jupiter.api.extension.Extension
 fork=$(git merge-base "$base" HEAD)
 problems=()
@@ -169,6 +171,15 @@ while IFS=$'\t' read -r status path; do
       fi ;;
   esac
 done < <(git diff --name-status --no-renames "$base"...HEAD) || true
+
+# baseline.py marks the classes NullAway rejects when the harness is adopted. A mark added after that hides the code
+# from NullAway, including what is added to the class later.
+while IFS= read -r path; do
+  problem "$path" "marks code @NullUnmarked, so NullAway skips it. Annotate with @Nullable and handle the null instead."
+done < <(git diff --no-renames -U0 "$base"...HEAD -- '*.java' \
+  | awk '/^\+\+\+ b\// { file = substr($0, 7) }
+         /^\+[^+]/ && /@(org\.jspecify\.annotations\.)?NullUnmarked([^A-Za-z0-9_]|$)/ { print file }' \
+  | sort -u) || true
 
 if [ ${#problems[@]} -eq 0 ]; then
   echo "Harness integrity: no protected files changed."

@@ -191,9 +191,9 @@ printf 'package com.acme.shop.catalog.internal;\n\npublic class Discounts {\n   
 perl -pi -e 's|return catalog|int legacy = com.acme.shop.catalog.internal.Discounts.percent();\n        return catalog|' \
   src/main/java/com/acme/shop/orders/Orders.java
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm legacy
-if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked 1 classes" baseline.log \
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked @NullUnmarked in 1 files: 0 whole classes, 1 methods" baseline.log \
   && grep -q "recorded 1 module-boundary violations" baseline.log; then
-  pass "baseline.py: marks the legacy class and records the legacy violations"
+  pass "baseline.py: marks the legacy method and records the legacy violations"
 else fail "baseline.py failed"; tail -30 baseline.log; fi
 rm -f baseline.log
 if ./gradlew build > out.log 2>&1; then pass "baseline: build passes on the legacy code"

@@ -1,11 +1,11 @@
     <!-- harness:begin properties -->
     <harness.base-package>{{BASE_PACKAGE}}</harness.base-package>
-    <spring-modulith.version>2.1.2</spring-modulith.version>
+    <spring-modulith.version>2.2.0</spring-modulith.version>
     <jspecify.version>1.0.1</jspecify.version>
     <error-prone.version>2.51.0</error-prone.version>
     <nullaway.version>0.14.3</nullaway.version>
     <spotless.version>3.10.4</spotless.version>
     <palantir-java-format.version>2.102.0</palantir-java-format.version>
     <datasource-micrometer.version>2.3.0</datasource-micrometer.version>
-    <opentelemetry-logback-appender.version>2.28.1-alpha</opentelemetry-logback-appender.version>
+    <opentelemetry-logback-appender.version>2.34.0-alpha</opentelemetry-logback-appender.version>
     <!-- harness:end properties -->

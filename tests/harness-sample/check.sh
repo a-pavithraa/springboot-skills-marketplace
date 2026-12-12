@@ -17,7 +17,7 @@ cd "$WORK"
 # The hooks and baseline.py call ./mvnw; this one runs the Maven in use.
 printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$(command -v "$MVN")" > mvnw && chmod +x mvnw
 git init -q && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm sample
-python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE"
+python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" --observability
 "$MVN" -B -q spotless:apply
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm harness
 
@@ -250,7 +250,54 @@ class ClockConfig {
     }
 }
 JAVA
+cat > src/main/java/com/acme/shop/orders/Ledger.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Ledger {
+    public void close() {
+        post();
+    }
+
+    @Transactional
+    public void settle() {
+        balance();
+        post();
+    }
+
+    @Transactional(readOnly = true)
+    public void audit() {
+        post();
+    }
+
+    @Transactional
+    public void reverse() {
+        journal();
+    }
+
+    @Transactional
+    public void post() {}
+
+    @Transactional(readOnly = true)
+    public long balance() {
+        return 0;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void journal() {}
+}
+JAVA
 "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+for caller in close audit reverse; do
+  if grep -qF "Ledger.$caller()> calls method" out.log; then pass "CodeRulesTests: Ledger.$caller skips the callee's transaction"
+  else fail "CodeRulesTests: Ledger.$caller's self-call was not reported"; fi
+done
+if grep -qF "Ledger.settle()> calls method" out.log; then fail "CodeRulesTests: a self-call that joins the caller's transaction was rejected"
+else pass "CodeRulesTests: a self-call that joins the caller's transaction passes"; fi
 for rule in catchAllHandlersKeepTheExceptionServerSide httpClientsComeFromTheBuilder transactionsDontWaitOnRemoteCalls proxiedMethodsCanBeIntercepted \
     asyncAndSchedulingAreSwitchedOn oldCodeIsDeletedNotDeprecated servicesDontUseHttpTypes toOneAssociationsAreLazy \
     enumColumnsAreStoredByName controllersDontUseRepositories exceptionHandlersLiveInControllerAdvice \
@@ -885,6 +932,193 @@ done
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
+# One build for the hygiene rules: a test that sleeps and a @Mock of its own module's service (CodeRulesTests), @Timed
+# on a controller and a message listener (CodeRulesTests), and a bean that only passes calls on (DesignRulesTests).
+# A polling helper that sleeps, a @Mock of another module's service, @Timed on a service, a pass-through that
+# implements an interface and a bean that does its own work pass.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId></dependency>|' pom.xml
+o=src/main/java/com/acme/shop/orders
+t=src/test/java/com/acme/shop/orders
+mkdir -p src/main/java/org/springframework/kafka/annotation
+cat > src/main/java/org/springframework/kafka/annotation/KafkaListener.java <<'JAVA'
+package org.springframework.kafka.annotation;
+
+public @interface KafkaListener {}
+JAVA
+cat > "$o/PriceController.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import io.micrometer.core.annotation.Timed;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class PriceController {
+    @Timed("prices")
+    @GetMapping("/price")
+    String price() {
+        return "1";
+    }
+}
+JAVA
+cat > "$o/PriceListener.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import io.micrometer.core.annotation.Timed;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.stereotype.Component;
+
+@Component
+class PriceListener {
+    @KafkaListener
+    @Timed("price.events")
+    void onPrice(String event) {}
+}
+JAVA
+cat > "$o/TimedWork.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import io.micrometer.core.annotation.Timed;
+import org.springframework.stereotype.Component;
+
+@Component
+class TimedWork {
+    @Timed("work")
+    void work() {}
+}
+JAVA
+cat > "$o/OrderFacade.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.math.BigDecimal;
+import org.springframework.stereotype.Service;
+
+@Service
+public class OrderFacade {
+    private final Orders orders;
+
+    OrderFacade(Orders orders) {
+        this.orders = orders;
+    }
+
+    public BigDecimal total(String sku, int quantity) {
+        return orders.total(sku, quantity);
+    }
+}
+JAVA
+cat > "$o/PriceLookup.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.math.BigDecimal;
+
+public interface PriceLookup {
+    BigDecimal total(String sku, int quantity);
+}
+JAVA
+cat > "$o/OrderPrices.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.math.BigDecimal;
+import org.springframework.stereotype.Service;
+
+@Service
+class OrderPrices implements PriceLookup {
+    private final Orders orders;
+
+    OrderPrices(Orders orders) {
+        this.orders = orders;
+    }
+
+    @Override
+    public BigDecimal total(String sku, int quantity) {
+        return orders.total(sku, quantity);
+    }
+}
+JAVA
+cat > "$o/Discounts.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.math.BigDecimal;
+import org.springframework.stereotype.Service;
+
+@Service
+public class Discounts {
+    private final Orders orders;
+
+    Discounts(Orders orders) {
+        this.orders = orders;
+    }
+
+    public BigDecimal discounted(String sku, int quantity) {
+        return orders.total(sku, quantity).multiply(new BigDecimal("0.9"));
+    }
+}
+JAVA
+cat > "$t/HygieneTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.acme.shop.catalog.Catalog;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.function.BooleanSupplier;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+@ExtendWith(MockitoExtension.class)
+class HygieneTests {
+    @Mock
+    Orders orders;
+
+    @Mock
+    Catalog catalog;
+
+    @Test
+    void sleepsForTheWork() throws InterruptedException {
+        Thread.sleep(10);
+        assertThat(orders).isNotNull();
+    }
+
+    @Test
+    void waitsForTheCondition() {
+        awaitUntil(() -> true);
+        assertThat(catalog).isNotNull();
+    }
+
+    static void awaitUntil(BooleanSupplier condition) {
+        Instant giveUp = Instant.now().plus(Duration.ofSeconds(1));
+        while (!condition.getAsBoolean() && Instant.now().isBefore(giveUp)) {
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+        }
+    }
+}
+JAVA
+"$MVN" -B test -Dtest=CodeRulesTests,DesignRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+for rule in CodeRulesTests.testsWaitForWhatTheyNeed CodeRulesTests.unitTestsRunTheirOwnModulesServices \
+    CodeRulesTests.entryPointsAreNotTimedByHand DesignRulesTests.beansDoMoreThanPassCallsOn; do
+  if grep -q "$rule" out.log; then pass "$rule"; else fail "$rule did not fail"; fi
+done
+for case in "HygieneTests.sleepsForTheWork()> calls method <java.lang.Thread.sleep" \
+    "Field <com.acme.shop.orders.HygieneTests.orders> mocks Orders, a service of module orders" \
+    "PriceController.price()> is a controller method annotated with @Timed" \
+    "PriceListener.onPrice(java.lang.String)> is a message listener annotated with @Timed" \
+    "Class <com.acme.shop.orders.OrderFacade> passes every call on to its field orders: total"; do
+  if grep -qF "$case" out.log; then pass "hygiene: $case"; else fail "hygiene: no violation for $case"; fi
+done
+for healthy in "HygieneTests.awaitUntil" "HygieneTests.catalog" "TimedWork" "OrderPrices" "Discounts"; do
+  if grep -E '^(Method|Field|Class|Constructor) <|^[A-Z][a-z]+ <' out.log | grep -qF "$healthy"; then fail "hygiene: $healthy was reported"; else pass "hygiene: $healthy passes"; fi
+done
+if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
+reset
+
 echo "spring.aplication.name=typo" >> src/main/resources/application.properties
 expect_failure "ConfigurationKeysTests: unknown key" 'spring\.aplication\.name' test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false
 
@@ -1067,9 +1301,9 @@ printf 'package com.acme.shop.catalog.internal;\n\npublic class Discounts {\n   
 perl -pi -e 's|return catalog|int legacy = com.acme.shop.catalog.internal.Discounts.percent();\n        return catalog|' \
   src/main/java/com/acme/shop/orders/Orders.java
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm legacy
-if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked 1 classes" baseline.log \
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked @NullUnmarked in 1 files: 0 whole classes, 1 methods" baseline.log \
   && grep -q "recorded 1 module-boundary violations" baseline.log; then
-  pass "baseline.py: marks the legacy class and records the legacy violations"
+  pass "baseline.py: marks the legacy method and records the legacy violations"
 else fail "baseline.py failed"; tail -30 baseline.log; fi
 rm -f baseline.log
 if "$MVN" -B verify > out.log 2>&1; then pass "baseline: verify passes on the legacy code"
@@ -1226,6 +1460,85 @@ if "$MVN" -B test -Dtest=HandledFailureTests -Dsurefire.failIfNoSpecifiedTests=f
 else fail "HandledFailureFilter: sync or async failure missed"; grep -E "Tests run|ERROR|Expect" out.log | head -30; fi
 perl -pi -e 's|return false;|return true;|' src/main/java/com/acme/shop/HandledFailureFilter.java
 expect_failure "HandledFailureTests: a filter that skips async dispatches" 'aHandledAsyncFailure' test -Dtest=HandledFailureTests -Dsurefire.failIfNoSpecifiedTests=false
+
+# assess.py reports what the harness would record on a commit, from a worktree, and leaves the checkout alone. The
+# commit already holds violation records from the checks above; assess.py reports past them.
+cat > src/main/java/com/acme/shop/orders/Loud.java <<'JAVA'
+package com.acme.shop.orders;
+
+class Loud {
+    // TODO stop shouting
+    void shout() {
+        System.out.println("hi");
+    }
+}
+JAVA
+mkdir -p src/test/java/com/acme/shop/orders
+cat > src/test/java/com/acme/shop/orders/SleepyTests.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.junit.jupiter.api.Test;
+
+class SleepyTests {
+    @Test
+    void waits() throws InterruptedException {
+        Thread.sleep(1);
+    }
+}
+JAVA
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm planted
+echo "// uncommitted" >> src/main/java/com/acme/shop/orders/Loud.java
+before=$(git status --porcelain)
+assessed=$(mktemp -d)
+if python3 "$HARNESS/assess.py" . --out "$assessed" > "$assessed/assess.log" 2>&1 \
+  && python3 - "$assessed/report.json" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+found = {(f["rule"], f["module"]) for f in report["findings"]}
+wanted = {("CodeRulesTests.testsWaitForWhatTheyNeed", "orders"), ("CodeRulesTests.codeLogsInsteadOfPrinting", "orders"),
+          ("workaround-comment", "orders")}
+missing = wanted - found
+assert not missing, f"missing {missing}; found {sorted(found)}; note {report['build_note']}"
+assert not report["build_note"], report["build_note"]
+PY
+then pass "assess.py: reports the planted test and print rules and the TODO from a worktree"
+else fail "assess.py: report incomplete"; tail -30 "$assessed/assess.log"; fi
+if [ "$(git status --porcelain)" = "$before" ] && [ "$(git worktree list | wc -l)" -eq 1 ]; then pass "assess.py: leaves the checkout and its worktrees as they were"
+else fail "assess.py: changed the checkout or left a worktree"; git status --porcelain; git worktree list; fi
+# --check passes the sleep item once the test waits without sleeping, and fails it when the test is deleted instead.
+git checkout -q -- src/main/java/com/acme/shop/orders/Loud.java
+item=$(python3 -c 'import json, sys; print(next(i["id"] for i in json.load(open(sys.argv[1]))["work_items"]
+  if i["rule"] == "CodeRulesTests.testsWaitForWhatTheyNeed" and i["module"] == "orders"))' "$assessed/report.json")
+perl -pi -e 's|Thread.sleep\(1\);|Thread.onSpinWait();|' src/test/java/com/acme/shop/orders/SleepyTests.java
+git -c user.name=ci -c user.email=ci@example.com commit -qam "wait without sleeping"
+if python3 "$HARNESS/assess.py" . --check "$item" --against "$assessed/report.json" --out "$assessed/fixed" > "$assessed/check.log" 2>&1
+then pass "assess.py --check: passes an item once its findings are gone"
+else fail "assess.py --check: rejected a fixed item"; tail -20 "$assessed/check.log"; fi
+git reset -q --hard HEAD~1 && git rm -q src/test/java/com/acme/shop/orders/SleepyTests.java
+git -c user.name=ci -c user.email=ci@example.com commit -qm "delete the sleepy test"
+if python3 "$HARNESS/assess.py" . --check "$item" --against "$assessed/report.json" --out "$assessed/deleted" > "$assessed/check.log" 2>&1
+then fail "assess.py --check: passed an item cleared by deleting its test"
+elif grep -Eq "FAIL orders has [0-9]+ test methods" "$assessed/check.log"; then pass "assess.py --check: fails an item cleared by deleting its test"
+else fail "assess.py --check: failed for another reason"; tail -20 "$assessed/check.log"; fi
+git reset -q --hard HEAD~1
+git reset -q --hard HEAD~1 && git clean -qfd && rm -rf "$assessed"
+
+# --areas installs only some parts: the rule tests keep only those parts' rules, and verify passes on them.
+# The sample's own module tests need Spring Modulith's test starter, which comes with the modules part.
+PARTIAL=$(mktemp -d)
+cp -r "$HERE/project/." "$PARTIAL/"
+cp mvnw "$PARTIAL/"
+if (
+  cd "$PARTIAL" \
+    && git init -q && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm sample \
+    && python3 "$HARNESS/apply_harness.py" . --areas modules,design,determinism \
+    && rules=$(find src/test/java -name CodeRulesTests.java) \
+    && grep -q "void timeComesFromAClock" "$rules" && ! grep -q "void testsWaitForWhatTheyNeed" "$rules" \
+    && "$MVN" -B -q spotless:apply \
+    && "$MVN" -B verify
+) > partial.log 2>&1; then pass "--areas: only the chosen parts' rules are installed, and verify passes"
+else fail "--areas: wrong rules installed or verify failed"; tail -40 partial.log; fi
+rm -rf "$PARTIAL" partial.log
 
 # A project on Spring Java Format keeps it: the harness adds no Spotless, and its formatter's own check passes.
 FORMATTED=$(mktemp -d)

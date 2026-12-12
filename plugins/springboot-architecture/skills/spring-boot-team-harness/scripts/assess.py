@@ -1,0 +1,2674 @@
+#!/usr/bin/env python3
+"""Show what the harness would find in a project, without changing the project.
+
+Usage:
+    python3 assess.py <project-dir> [--out <dir>] [--days 90] [--no-build]
+    python3 assess.py <project-dir> --check <item,...> --against <report.json>
+    python3 assess.py --render <dir>
+
+It checks out the project's last commit in a temporary git worktree, applies the harness there and runs baseline.py,
+which records what fails today: the classes NullAway rejects, the ArchUnit rule violations and the module-boundary
+violations, including those a record in the commit already tolerates. Code already marked @NullUnmarked isn't
+reported. Those are the gate findings, and also what adopting the harness would freeze on day one. Uncommitted
+changes are not assessed. Then it scans the project's own files for signals no gate checks: comment density,
+commented-out code, comments that state a constraint or a workaround, suppressions, how many Spring test contexts
+the tests start, and how often each module changed in the last --days days.
+
+It writes report.json to --out (default: a new folder in the system temp directory) and no page: a rule match is not a
+bug, so nothing is shown until the agent has read the code behind it. --no-build skips the worktree and the build,
+for a quick look at the signals alone.
+The agent then writes conclusions.json beside report.json: the commit it checked, a verdict for each cause that can
+misbehave at runtime and for the five largest (checked: id, bug | real | guarded | false-positive | unknown, why, and the
+path:line that settles it), a verdict for the whole codebase, at most three conclusions (what it saw, why it matters,
+what isn't known, how to check, and the work items, findings or rules they rest on), the work items to do first and
+why, and starter questions. --render <dir> refuses a file that misses a required cause or names an id or file the
+report doesn't have, and otherwise writes report.html with it.
+
+The report groups the findings into causes, what one change fixes, and into work items, one per rule and module; the
+page hands causes to an agent with the fix-audit project skill. --check C-1,W-2 --against <earlier report.json>
+confirms causes or work items on the last commit: it exits 1 unless each has no findings left, no new finding
+appeared under its rule or in its modules, and its modules kept all their test methods.
+"""
+
+import argparse
+import contextlib
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+MODULITH_STORE = "src/test/resources/modulith_store"
+ARCHUNIT_STORE = "src/test/resources/archunit_store"
+RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
+sys.path.insert(0, str(SCRIPTS))
+from apply_harness import AREAS as INSTALLABLE, RULE_METHOD, RULE_TEST_FILES, rule_area  # noqa: E402
+import jev  # noqa: E402
+
+AREAS = (*INSTALLABLE, "comments")
+AREA_ABOUT = {
+    "modules": "Spring Modulith boundaries: what each module publishes and which modules may use it.",
+    "design": "Shape: short parameter lists, Optional only as a return type, one module per vendor SDK, beans that do "
+              "more than pass calls on, no code kept only for tests.",
+    "correctness": "Spring and JPA mistakes that compile and then misbehave: self-calls past the proxy, handlers "
+                   "outside the advice, secrets in toString, jobs that run on every instance.",
+    "null-safety": "NullAway at compile time: nothing dereferences a value that may be null.",
+    "tests": "Tests that can fail: JUnit 5, none disabled, no sleeping, no mocking the module's own services.",
+    "determinism": "Time from a Clock and threads from the executor, so a test or a replay gives the same answer.",
+    "observability": "Logs, traces and metrics the platform measures, and the observability pack.",
+    "comments": "Heuristics over comments: workarounds, rules in prose, commented-out code, suppressions.",
+}
+# Findings that come from no ArchUnit rule: NullAway, Spring Modulith's checks and the comment heuristics.
+FIXED_RULES = {
+    "NullAway": ("NullAway rejects the class", "NullAway proves at compile time that nothing dereferences a value that "
+                 "may be null. Applied, each method it rejects today is marked @NullUnmarked (the whole class when the "
+                 "error sits outside a method), so it is skipped until someone annotates it with @Nullable and "
+                 "handles the null; the rest of the class and new code are checked from the start."),
+    "ModuleBoundariesTests.cycle": ("Modules depend on each other in a cycle", "Neither module can change, be tested "
+                                    "or be extracted without the other. Break the cycle with an event, or move the "
+                                    "shared type to the module both need."),
+    "ModuleBoundariesTests.dependency": ("A module uses one it isn't allowed to", "allowedDependencies in "
+                                         "package-info.java lists which modules each may use, and this crosses a "
+                                         "boundary nobody agreed to. Go through the published API or an event, or "
+                                         "allow the dependency on purpose."),
+    "ModuleBoundariesTests.internal": ("A module reaches into another's internals", "It uses a type the other module "
+                                       "doesn't publish, so a refactor inside that module breaks this one. Use its "
+                                       "published API, or publish the type in a named interface."),
+    "ModuleBoundariesTests.leak": ("A published constructor takes an internal type", "Other modules can't call it "
+                                   "without reaching into the internals. Take a published type instead."),
+    "ModuleBoundariesTests.open": ("An open module that isn't a shared kernel", "An open module lets every module use "
+                                   "anything in it. That suits value types and interfaces, not controllers, "
+                                   "repositories, entities, jobs or dependencies on closed modules. Close it and "
+                                   "publish what others need."),
+    "ModuleBoundariesTests.layer-interface": ("A named interface named after a layer", "Publishing a 'service' or "
+                                              "'repository' interface exposes the module's structure, not a "
+                                              "capability, and its users couple to all of it. Publish the few types "
+                                              "others need, named for what they do."),
+    "ModuleBoundariesTests.wildcard-allowance": ("An allowance for every named interface of a module", "'module::*' "
+                                                 "lets a new interface there be used without review. List the one or "
+                                                 "two this module uses."),
+    "ModuleBoundariesTests.wide-allowance": ("A module uses many named interfaces of another", "Several interfaces "
+                                             "of one module mean depending on its structure. Give that module one "
+                                             "interface for what this module needs."),
+    "ModuleBoundariesTests.shallow": ("A module publishes almost everything", "It hides almost nothing, so every "
+                                      "change inside it changes its API. Keep the API to the few types others use."),
+    "ModuleBoundariesTests.unused-allowance": ("An allowed dependency nothing uses", "An unused allowance lets a "
+                                               "future dependency in without review. Remove it."),
+    "ModuleBoundariesTests.other": ("Another Spring Modulith violation", "Spring Modulith reports a dependency its "
+                                    "module model doesn't allow."),
+    "ErrorProne": ("Error Prone reports a likely bug", "Error Prone flags code that compiles but is almost always "
+                   "wrong: a null check on a value that can't be null, a result that is thrown away. Applied, the "
+                   "build fails on it, so fix each one before adopting the harness."),
+    "suppression": ("@SuppressWarnings in main code", "Each one hides a warning from the compiler or a checker. Fix "
+                    "the cause, or keep it with the reason the code can't show."),
+    "workaround-comment": ("A comment that excuses a shortcut", "TODO, FIXME, 'for now' and 'ideally' are debt kept "
+                           "in prose that no check tracks, and an agent copies the shortcut they excuse. Fix the code "
+                           "and delete the comment with it, or file the debt."),
+    "constraint-comment": ("A comment that states a rule", "'Do not', 'must' and 'never' in a comment are a rule an "
+                           "agent can break without noticing. Encode it as a test or a type with the add-rule skill, "
+                           "then delete the comment."),
+    "tautology-comment": ("A comment that repeats the code", "It says what the line under it already says, so it "
+                          "costs reading and goes stale when the line changes. Delete it."),
+    "stale-comment": ("A comment that names code that is gone", "It points at a class, file or method no source "
+                      "declares any more, so a reader or an agent follows it to nothing. Check the name is really "
+                      "gone, then rewrite or delete the comment."),
+    "commented-out-code": ("Commented-out code", "Git keeps the history. Dead code in comments misleads readers and "
+                           "agents alike: delete it."),
+    "test-without-assertion": ("No recognized assertion", "The scan found no assertion, verify or rule check in the "
+                               "test or in a helper it calls. If there is none, it passes whatever the code does as "
+                               "long as nothing throws: assert the outcome. Read it first: a matcher or helper the scan "
+                               "doesn't know may do the asserting."),
+    "test-echoes-mock": ("Expected value also appears in a stub", "Every value it asserts is one a stub was told to "
+                         "return. That may mean it checks only the mock, or that the stub's arguments carry the "
+                         "contract, such as a cutoff the code must compute: read the stub and the call together, and "
+                         "assert what the code does with the value where it only passes it on."),
+    "test-swallows-exception": ("A test that swallows an exception", "An empty catch turns a failure into a pass. Use "
+                                "assertThrows, or let the exception fail the test."),
+    "test-expects-any-exception": ("A test that accepts any exception", "assertThrows(Exception.class) also passes "
+                                   "on a NullPointerException from a bug. Name the exception the code throws."),
+    "test-assumes": ("A test that skips itself on an assumption", "When the assumption fails the test is skipped, not "
+                     "failed, and CI stays green. Make the setup certain, or say why it may skip."),
+    "tests.strengthen": ("Tests to strengthen", "Test methods of one module that assert little or nothing. Rewrite each "
+                         "to assert an outcome, or delete it and say why."),
+    "comments.prune": ("Comments to prune", "Commented-out code, workaround comments and suppressions of one module, "
+                       "pruned together. Where a workaround comment names a real defect, fix the defect with it."),
+}
+SPRING_TESTS = re.compile(r"^@(SpringBootTest|WebMvcTest|WebFluxTest|DataJpaTest|DataJdbcTest|JdbcTest|JsonTest|"
+                          r"RestClientTest|GraphQlTest|ApplicationModuleTest)\b", re.M)
+CONTEXT_SHAPERS = re.compile(r"^\s*@(SpringBootTest|WebMvcTest|WebFluxTest|DataJpaTest|DataJdbcTest|JdbcTest|JsonTest|"
+                             r"RestClientTest|GraphQlTest|ApplicationModuleTest|ActiveProfiles|TestPropertySource|Import|"
+                             r"ContextConfiguration|AutoConfigureMockMvc|Testcontainers)\b|"
+                             r"^\s*@(MockitoBean|MockitoSpyBean)\b[^\n]*\n\s*(?:private\s+|final\s+)*([\w.<>]+)", re.M)
+CONSTRAINT = re.compile(r"do not (remove|change|delete|touch)|don't (remove|change|delete|touch)|keep in sync|"
+                        r"must (run|be called|happen) (before|after)", re.I)
+# Not NOTE: or IMPORTANT: in a real codebase seven of nine were caveats about an SDK, not rules.
+# Bare "temporary" is left out: in a real codebase it was "temporary password" twenty times and a workaround never.
+# An excuse lets a shortcut through, and agents copy the shortcut. "should be" and "assume" are left out: they state
+# what the code expects far more often than they apologise for it.
+WORKAROUND = re.compile(r"\b(TODO|FIXME|HACK|XXX|KLUDGE)\b|work-?around|\bfor now\b|band-?aid|\btemp fix\b|"
+                        r"\btemporar(y|ily) (fix|hack|workaround|solution|patch)|\bideally\b|good enough|not ideal|"
+                        r"proper fix|\buntil we\b|\brevisit\b|\bhacky\b|quick fix", re.I)
+# A decision record: a reason the code can't show. Kept, and counted per module as a good sign.
+DECISION = re.compile(r"\bbecause\b|\bso that\b|\botherwise\b|\binstead of\b|\bdecision\b|trade-?off|\bADR\b|"
+                      r"\b[A-Z][A-Z0-9]+-\d+\b|https?://", re.I)
+# Names a comment points at that a reader would look up: {@link X}, X.java and X#y. Bare type-like names were tried and
+# dropped: in a real codebase all three they flagged were AWS API names or an e.g. example, not code that was gone.
+CODE_NAMES = re.compile(r"\{@link(?:plain)?\s+([\w.#]+)|\b(\w+)\.java\b|\b([A-Z]\w*)#\w+")
+STOP_WORDS = set("the a an of to for in on at by with and or is are be this that it its from as we our if then "
+                 "here".split())
+SUPPRESSION = re.compile(r"@SuppressWarnings|//\s*noinspection|NOPMD|NOSONAR")
+TEST_METHOD = re.compile(r"^\s*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property)\b", re.M)
+# Java syntax, not punctuation: prose with a semicolon or a leading "for" or "@Annotation" is not code.
+CODE_LIKE = re.compile(r"^[\w.<>\[\]]+(\s+\w+)?\s*(=[^=]|\()[^;]*;$|^[\w.]+\.\w+\(.*\);$|^return\b[^;]*;$|"
+                       r"^(if|for|while|switch|catch)\s*\(|^import\s+[\w.*]+;$|"
+                       r"^(private|public|protected|static|final)\s+[\w<>\[\],? ]+\s+\w+\s*[;=({]|"
+                       r"^@\w+(\(.*\))?$|^new\s+\w+[<(]|[{}]$")
+
+
+def run(command: list[str], cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(command, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+
+
+def finding_id(*parts: str) -> str:
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:10]
+
+
+def base_package(project: Path) -> str:
+    for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
+        text = source.read_text(encoding="utf-8", errors="replace")
+        if "@SpringBootApplication" in text:
+            package = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.M)
+            if package:
+                return package.group(1)
+    sys.exit("ERROR: no @SpringBootApplication class under src/main/java.")
+
+
+CONTAINER_PACKAGES = {"modules", "module", "features", "domains", "domain", "components"}
+
+
+def module_in(packages: list[str]) -> str:
+    """The module of a class from its packages under the base: the first one, or the one inside a container package
+    such as modules/, which only groups the real modules."""
+    if not packages:
+        return "(root)"
+    return packages[1] if packages[0] in CONTAINER_PACKAGES and len(packages) > 1 else packages[0]
+
+
+def module_of_class(name: str, base: str) -> str:
+    if name != base and not name.startswith(base + "."):
+        return "(outside)"
+    return module_in(name[len(base) + 1:].split(".")[:-1])
+
+
+def module_of_path(path: Path, root: Path, base: str) -> str | None:
+    """The module of a source file under src/main/java or src/test/java, or None for any other file."""
+    parts = path.relative_to(root).as_posix().split("/")
+    base_dirs = base.split(".")
+    for source_root in (["src", "main", "java"], ["src", "test", "java"]):
+        start = len(source_root)
+        if parts[:start] == source_root and parts[start:start + len(base_dirs)] == base_dirs:
+            return module_in(parts[start + len(base_dirs):-1])
+    return None
+
+
+def read_archunit_store(store: Path) -> dict[str, list[str]]:
+    """Each rule's recorded violations, keyed by the rule's description. A violation that spans lines is stored with
+    each line but the last ending in a backslash."""
+    index = store / "stored.rules"
+    if not index.is_file():
+        return {}
+    rules = {}
+    for line in index.read_text(encoding="utf-8").splitlines():
+        if "=" not in line or line.lstrip().startswith("#"):
+            continue
+        description, file_id = line.rsplit("=", 1)
+        description = re.sub(r"\\u([0-9a-fA-F]{4})", lambda code: chr(int(code.group(1), 16)), description)
+        description = re.sub(r"\\(.)", r"\1", description)
+        violations, current = [], []
+        path = store / file_id.strip()
+        for row in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+            if row.endswith("\\"):
+                current.append(row[:-1])
+            else:
+                violations.append("\n".join([*current, row]))
+                current = []
+        rules[description] = violations
+    return rules
+
+
+def rule_names(test_sources: list[Path]) -> list[tuple[str, str, str]]:
+    """(test class, rule method, start of its because text) for every rule in the harness's rule tests."""
+    found = []
+    for source in test_sources:
+        text = source.read_text(encoding="utf-8")
+        for method in re.finditer(r"void (\w+)\(\) \{(.*?)\n    \}", text, re.S):
+            because = re.search(r'\.because\(\s*"([^"]{1,60})', method.group(2))
+            if because:
+                found.append((source.stem, method.group(1), because.group(1)))
+    return found
+
+
+def name_rule(description: str, names: list[tuple[str, str, str]]) -> tuple[str, str]:
+    for test_class, method, because in names:
+        if because in description:
+            return test_class, method
+    return "ArchUnit", description.split(", because")[0][:80]
+
+
+ACRONYMS = {"sdks": "SDKs", "http": "HTTP", "json": "JSON", "jackson3": "Jackson 3"}
+
+
+def sentence(method: str) -> str:
+    """timeComesFromAClock -> Time comes from a clock; a word with capitals inside, like JUnit5, keeps them."""
+    words = re.split(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[a-z]A)(?=[A-Z])", method)
+    text = " ".join(word.lower() if word[1:].islower() or len(word) == 1 else word for word in words)
+    text = re.sub(r"\b(dont|doesnt)\b", lambda word: word.group(1)[:-1] + "'t", text)
+    text = re.sub(r"\b(sdks|http|json|jackson3)\b", lambda word: ACRONYMS[word.group(1)], text)
+    text = re.sub(r"\bto string\b", "toString", text)
+    return text[:1].upper() + text[1:]
+
+
+def constant(source: str, name: str) -> str:
+    value = re.search(rf"static final \w+ {name} = ([^;]+);", source)
+    return value.group(1).strip('"') if value else name
+
+
+def rule_catalog() -> dict[str, dict]:
+    """Every rule's title, area and reason: the harness's own rules from their .because text, and the fixed ones."""
+    catalog = {}
+    for name in RULE_TEST_FILES:
+        source = (SCRIPTS.parent / "assets" / "tests" / name).read_text(encoding="utf-8")
+        for method in RULE_METHOD.finditer(source):
+            because = re.search(r'\.because\((.*?")\s*\)', method.group(0), re.S)
+            parts = re.findall(r'"((?:[^"\\]|\\.)*)"|\b([A-Z][A-Z0-9_]+)\b', because.group(1)) if because else []
+            why = "".join(literal.replace('\\"', '"') or constant(source, name_) for literal, name_ in parts)
+            test_class = name.removesuffix(".java")
+            catalog[f"{test_class}.{method.group(1)}"] = {
+                "title": sentence(method.group(1)), "problem": f"Breaks “{sentence(method.group(1))}”",
+                "area": rule_area(test_class, method.group(1)),
+                "why": why[:1].upper() + why[1:] + ("" if why.endswith(".") or not why else ".")}
+    for key, (title, why) in FIXED_RULES.items():
+        area = ("null-safety" if key == "NullAway" else "modules" if key.startswith("ModuleBoundaries")
+                else "correctness" if key == "ErrorProne" else "tests" if key.startswith("test") else "comments")
+        catalog[key] = {"title": title, "area": area, "why": why}
+    return catalog
+
+
+def shorten(detail: str) -> str:
+    """ArchUnit's text with package prefixes dropped: com.acme.shop.orders.Order -> Order."""
+    return re.sub(r"\b(?:[a-z_]\w*\.)+(?=[A-Z])", "", detail)
+
+
+def clip(text: str, limit: int) -> str:
+    """Text cut to at most limit characters at a word boundary, with an ellipsis when cut."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    cut = head.rsplit(" ", 1)[0].rstrip(" ,;:(") if " " in head else ""
+    return (cut or text[:limit - 1])[:limit - 1] + "…"
+
+
+def rule_key(finding: dict) -> str:
+    """The catalog entry that explains a finding; Spring Modulith kinds the catalog doesn't name share one."""
+    rule = finding["rule"]
+    if rule.startswith("ErrorProne."):
+        return "ErrorProne"
+    return "ModuleBoundariesTests.other" if rule.startswith("ModuleBoundariesTests.") and rule not in FIXED_RULES         else rule
+
+
+def first_class(text: str, base: str, bare: bool = False) -> str | None:
+    """The first class under the base that a violation names, without its member: <a.b.Order.total()> -> a.b.Order.
+    Only a name in angle brackets, as ArchUnit writes the violating code, unless bare names count too."""
+    found = re.search((r"(?<![\w.])(" if bare else "<(") + re.escape(base) + r"\.[\w.$]+)", text)
+    if not found:
+        return None
+    parts = found.group(1).split(".")
+    end = next((index for index, part in enumerate(parts) if part[:1].isupper()), len(parts) - 1)
+    return ".".join(parts[:end + 1]).split("$")[0]
+
+
+def modulith_module(rest: str, base: str) -> str:
+    """The module a Spring Modulith violation is in, named as the rest of the report names it. Spring Modulith writes
+    modules.billing for a module under a container package; when it sees the container as one module, the calling
+    class says which real module it is."""
+    named = re.search(r"Module '([^']+)'", rest)
+    if named:
+        module = module_in(named.group(1).split("."))
+        caller = first_class(rest, base) if module in CONTAINER_PACKAGES else None
+        return module_of_class(caller, base) if caller else module
+    subject = first_class(rest, base, bare=True)
+    return module_of_class(subject, base) if subject else module_in(rest.split("|")[0].split(",")[0].split("."))
+
+
+def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]:
+    findings = []
+    names = rule_names([path for name in RULE_TESTS for path in (worktree / "src" / "test").rglob(name + ".java")])
+    for description, violations in read_archunit_store(worktree / ARCHUNIT_STORE).items():
+        test_class, rule = name_rule(description, names)
+        area = rule_area(test_class, rule)
+        for violation in violations:
+            named = first_class(violation, base)
+            module = module_of_class(named, base) if named else "(root)"
+            findings.append({"id": finding_id(test_class, rule, violation), "kind": "gate", "area": area,
+                             "module": module, "rule": f"{test_class}.{rule}", "detail": violation.splitlines()[0]})
+    store = worktree / MODULITH_STORE
+    for key in store.read_text(encoding="utf-8").splitlines() if store.is_file() else []:
+        kind, _, rest = key.partition("|")
+        module = modulith_module(rest, base)
+        findings.append({"id": finding_id("modulith", key), "kind": "gate", "area": "modules", "module": module,
+                         "rule": f"ModuleBoundariesTests.{kind}", "detail": rest})
+    # "  path (class)" or "  path: method, method" per file baseline.py marked.
+    marked = re.search(r"NullAway: marked @NullUnmarked in \d+ files[^\n]*\n((?:  .+\n?)*)", baseline_output)
+    # "  path:line: message" per file: what a reader opens to settle whether the null is real.
+    errors = re.search(r"NullAway: first error per file\n((?:  .+\n?)*)", baseline_output)
+    first = {match[1]: (match[2], match[3]) for match in
+             re.finditer(r"^  (.+?\.java):(\d+): (.*)$", errors.group(1) if errors else "", re.M)}
+    for line in (marked.group(1).splitlines() if marked else []):
+        path = re.match(r"\s*(.+?\.java)", line)[1]
+        module = module_of_path(worktree / path, worktree, base) or "(root)"
+        number, message = first.get(path, ("", ""))
+        detail = f"{path}:{number}: NullAway: {message}" if number else f"{path} is rejected by NullAway today"
+        findings.append({"id": finding_id("nullaway", path), "kind": "gate", "area": "null-safety", "module": module,
+                         "rule": "NullAway", "detail": detail})
+    return findings
+
+
+def words(text: str) -> list[str]:
+    """Lower-case words of prose or code, camelCase split and plurals folded: userRepository.save -> user, repository,
+    save."""
+    split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
+    return [word[:-1] if len(word) > 3 and word.endswith("s") else word
+            for word in re.findall(r"[a-z][a-z0-9]+", split.lower())]
+
+
+TAUTOLOGY_PHRASE = re.compile(r"^(getters?|setters?|getters and setters|(default )?constructors?|fields?|imports?)\.?$",
+                              re.I)
+
+
+def repeats(comment: str, code: str) -> bool:
+    """Whether a comment says no more than the code it sits on: a fixed phrase, or most of its words are names there."""
+    if TAUTOLOGY_PHRASE.match(comment):
+        return True
+    if re.match(r"[-=*#]{3}", comment):
+        return False  # a section banner such as "---- Routing profile ----" heads a group, it doesn't restate a line
+    said = [word for word in words(comment) if word not in STOP_WORDS]
+    shown = set(words(code))
+    return 2 <= len(said) <= 8 and sum(word in shown for word in said) / len(said) >= 0.75
+
+
+def declared_names(project: Path) -> set[str]:
+    """Every name the project's code uses, comments left out: what a comment may point at and still be right."""
+    names = set()
+    for root in ("main", "test"):
+        for source in (project / "src" / root / "java").rglob("*.java"):
+            names.add(source.stem)
+            code = re.sub(r"/\*.*?\*/|//[^\n]*", " ", source.read_text(encoding="utf-8", errors="replace"), flags=re.S)
+            names.update(re.findall(r"[A-Za-z_]\w*", code))
+    return names
+
+
+def missing_name(comment: str, names: set[str], base: str) -> str | None:
+    """The first name a comment points at that the code no longer has; a qualified name outside the base isn't ours."""
+    for match in CODE_NAMES.finditer(comment):
+        name = next(group for group in match.groups() if group).split("#")[0]
+        if "." in name:
+            if not name.startswith(base + "."):
+                continue
+            name = name.rsplit(".", 1)[1]
+        if name and name not in names:
+            return name
+    return None
+
+
+CONFIGURATION = re.compile(r"\$\{|@Value\b|@ConfigurationProperties\b")
+STRING_LITERAL = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"')
+
+
+def comment_signals(project: Path, base: str, candidates: list | None = None) -> tuple[list[dict], dict[str, dict]]:
+    """Comment lines per module of main code, and a finding for each commented-out line, constraint, excuse, comment
+    that names code that is gone or repeats the code it sits on, and suppression. Comments that record a decision are
+    counted per module, as the ones worth keeping. A comment block at the top of a file, before the package line, is a
+    licence header and isn't counted. With a candidates list, each one-line comment and the code it sits on is added to
+    it, for a model to judge."""
+    findings, density = [], defaultdict(lambda: {"lines": 0, "comments": 0, "decisions": 0})
+    names = declared_names(project)
+    for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
+        module = module_of_path(source, project, base)
+        if module is None:
+            continue
+        relative = source.relative_to(project).as_posix()
+        lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_block, past_package = False, False
+        for number, line in enumerate(lines, 1):
+            stripped = line.strip()
+            past_package = past_package or stripped.startswith("package ")
+            comment, beside, one_line = None, "", False
+            if in_block:
+                comment = stripped.lstrip("*").strip()
+                in_block = "*/" not in stripped
+            elif stripped.startswith("/*"):
+                comment = stripped.lstrip("/*").removesuffix("*/").strip()
+                in_block = "*/" not in stripped
+                one_line = not in_block
+            elif "//" in stripped and not re.search(r'"[^"]*//', stripped):
+                beside, comment = (part.strip() for part in stripped.split("//", 1))
+                one_line = True
+            if stripped:
+                density[module]["lines"] += 1
+            if SUPPRESSION.search(line):
+                findings.append(signal("suppression", module, relative, number, stripped))
+            if comment is None or not past_package:
+                continue
+            density[module]["comments"] += 1
+            decision = bool(DECISION.search(comment))
+            density[module]["decisions"] += decision
+            if one_line and not beside:
+                # A comment on a line of its own describes the next line of code.
+                beside = next((later.strip() for later in lines[number:number + 3] if later.strip()
+                               and not later.strip().startswith(("//", "/*", "*"))), "")
+            # Sent to a model outside the machine: never a configuration default, and never a string literal, which
+            # is where a hard-coded key or password would sit.
+            if (candidates is not None and one_line and beside and len(comment) > 3
+                    and not CONFIGURATION.search(beside + comment)):
+                candidates.append({"module": module, "path": relative, "line": number, "comment": comment,
+                                   "code": STRING_LITERAL.sub('"…"', beside)})
+            gone = missing_name(comment, names, base)
+            if stripped.startswith("//") and CODE_LIKE.search(comment):
+                findings.append(signal("commented-out-code", module, relative, number, comment))
+            elif CONSTRAINT.search(comment):
+                findings.append(signal("constraint-comment", module, relative, number, comment))
+            elif WORKAROUND.search(comment):
+                findings.append(signal("workaround-comment", module, relative, number, comment))
+            elif gone:
+                findings.append(signal("stale-comment", module, relative, number, f"{comment} ({gone} is not in the code)"))
+            # Only // comments: a one-line Javadoc over a member is its API documentation, and in a real codebase most
+            # that matched still said something the name didn't ("for the export job").
+            elif one_line and not stripped.startswith("/*") and not decision and beside and repeats(comment, beside):
+                findings.append(signal("tautology-comment", module, relative, number, comment))
+    # The same line twice in a file, like @SuppressWarnings("unchecked"), would share an id; the line number would
+    # change it whenever code above moves, so the nth repeat gets its own instead.
+    seen = Counter()
+    for finding in findings:
+        seen[finding["id"]] += 1
+        if seen[finding["id"]] > 1:
+            finding["id"] = finding_id(finding["id"], str(seen[finding["id"]]))
+    return findings, dict(density)
+
+
+def signal(rule: str, module: str, path: str, line: int, text: str) -> dict:
+    return {"id": finding_id(rule, path, text), "kind": "signal", "area": "comments", "module": module,
+            "rule": rule, "detail": f"{path}:{line}: {text[:160]}"}
+
+
+def annotation(text: str, start: int, end: int) -> str:
+    """The annotation that starts at start and whose name ends at end, with its arguments, however many lines they
+    take."""
+    at = end + len(text[end:]) - len(text[end:].lstrip(" \t"))
+    if not text.startswith("(", at):
+        return text[start:end]
+    depth = 0
+    for position in range(at, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[position], 0)
+        if not depth:
+            return text[start:position + 1]
+    return text[start:]
+
+
+def test_contexts(project: Path) -> dict:
+    """How many distinct Spring test contexts the tests ask for. Spring caches a context per distinct configuration,
+    so each new combination of test annotations and @MockitoBean types starts another one."""
+    shapes, dirties = Counter(), 0
+    for source in (project / "src" / "test" / "java").rglob("*.java"):
+        text = source.read_text(encoding="utf-8", errors="replace")
+        if not SPRING_TESTS.search(text):
+            continue
+        dirties += len(re.findall(r"@DirtiesContext\b", text))
+        # Whitespace and line breaks inside an annotation don't change the configuration; its arguments do.
+        shape = sorted(re.sub(r"\s+", "", annotation(text, match.start(), match.end())) if match.group(1)
+                       else f"@MockitoBean {match.group(3)}" for match in CONTEXT_SHAPERS.finditer(text))
+        shapes["\n".join(shape)] += 1
+    return {"spring_test_classes": sum(shapes.values()), "distinct_contexts": len(shapes), "dirties_context": dirties}
+
+
+def churn(project: Path, base: str, days: int, rev: str = "HEAD") -> dict[str, int]:
+    """Commits up to rev in the last days that touched each module's main or test code."""
+    result = run(["git", "log", rev, f"--since={days} days ago", "--name-only", "--relative", "--format=@@%h"],
+                 project)
+    counts = Counter()
+    for commit in result.stdout.split("@@")[1:]:
+        modules = {module_of_path(project / name, project, base) for name in commit.split()[1:]}
+        counts.update(module for module in modules if module)
+    return dict(counts)
+
+
+ERROR_PRONE = re.compile(r"^(?:\[ERROR\] (?P<maven>\S.*?\.java):\[(?P<line>\d+),\d+\]|"
+                         r"(?P<gradle>\S.*?\.java):(?P<gline>\d+): error:) \[(?P<check>\w+)\] (?P<message>.*)$", re.M)
+
+
+def error_prone_findings(target: Path, base: str, output: str) -> list[dict]:
+    """The Error Prone errors other than NullAway in a build's output, each site once, with its file under the project.
+    The build prints an error more than once and reruns add more, so a site is its file, line, check and message."""
+    sites = defaultdict(set)
+    for match in ERROR_PRONE.finditer(output):
+        if match["check"] == "NullAway":
+            continue
+        path = (match["maven"] or match["gradle"]).replace("\\", "/")
+        relative = path[path.find("src/"):] if "src/" in path else path
+        sites[(match["check"], relative, match["message"].strip())].add(int(match["line"] or match["gline"]))
+    found = []
+    for (check, relative, message), lines in sites.items():
+        # Numbered in line order, not keyed by the line, so an edit above the site keeps its id.
+        for number, line in enumerate(sorted(lines)):
+            identifier = finding_id("errorprone", check, relative, message, *([str(number)] if number else []))
+            found.append({"id": identifier, "kind": "gate", "area": "correctness",
+                          "module": module_of_path(target / relative, target, base) or "(root)",
+                          "rule": f"ErrorProne.{check}", "detail": f"{relative}:{line}: {message}"})
+    return found
+
+
+def boot_version(project: Path) -> str:
+    """The Spring Boot version the build names, from the Maven parent or the Gradle plugin, or "" when it names none."""
+    for name, pattern in (("pom.xml", r"<parent>\s*<groupId>org\.springframework\.boot</groupId>.*?<version>([^<]+)"),
+                          ("build.gradle.kts", r"id\(\"org\.springframework\.boot\"\)\s+version\s+\"([^\"]+)"),
+                          ("build.gradle", r"id\s*\(?['\"]org\.springframework\.boot['\"]\)?\s+version\s+['\"]([^'\"]+)")):
+        found = re.search(pattern, (project / name).read_text(encoding="utf-8"), re.S) \
+            if (project / name).is_file() else None
+        if found:
+            return found.group(1).strip()
+    return ""
+
+
+def container_package(project: Path, base: str) -> str:
+    """The package under the base that only groups the modules, such as modules, or "" when there is none."""
+    root = project / "src" / "main" / "java" / Path(*base.split("."))
+    children = sorted(root.iterdir()) if root.is_dir() else []
+    return next((child.name for child in children if child.is_dir() and child.name in CONTAINER_PACKAGES
+                 and any(grand.is_dir() for grand in child.iterdir())), "")
+
+
+MODULE_DETECTION = """package {base};
+
+import java.util.Set;
+import java.util.stream.Stream;
+import org.springframework.modulith.core.ApplicationModuleDetectionStrategy;
+import org.springframework.modulith.core.JavaPackage;
+
+/** Written by assess.py into its worktree only: each package under a container package is a module of its own. */
+public class AssessmentModuleDetection implements ApplicationModuleDetectionStrategy {{
+
+    private static final Set<String> CONTAINERS = Set.of({containers});
+
+    @Override
+    public Stream<JavaPackage> getModuleBasePackages(JavaPackage root) {{
+        return root.getDirectSubPackages().stream().flatMap(child ->
+                CONTAINERS.contains(child.getLocalName()) && !child.getDirectSubPackages().isEmpty()
+                        ? child.getDirectSubPackages().stream() : Stream.of(child));
+    }}
+}}
+"""
+
+
+def detect_modules_under(target: Path, base: str) -> str:
+    """Writes the detection strategy into the worktree's test sources and returns its class name, for Spring Modulith's
+    spring.modulith.detection-strategy."""
+    folder = target / "src" / "test" / "java" / Path(*base.split("."))
+    folder.mkdir(parents=True, exist_ok=True)
+    containers = ", ".join(f'"{name}"' for name in sorted(CONTAINER_PACKAGES))
+    (folder / "AssessmentModuleDetection.java").write_text(
+        MODULE_DETECTION.format(base=base, containers=containers), encoding="utf-8")
+    return f"{base}.AssessmentModuleDetection"
+
+
+def system_wrapper(target: Path) -> tuple[str, str]:
+    """Makes the missing wrapper in the worktree with the mvn or gradle on PATH: the tool used, or "" when there is
+    none, and what went wrong, or "" when it worked."""
+    gradle = any((target / name).exists() for name in ("build.gradle", "build.gradle.kts"))
+    tool = "gradle" if gradle else "mvn"
+    found = shutil.which(tool)
+    if not found:
+        return "", ""
+    made = run([found, "wrapper"] if gradle else [found, "-q", "-N", "wrapper:wrapper"], target)
+    return tool, "" if made.returncode == 0 else (made.stdout + made.stderr)[-2000:]
+
+
+@contextlib.contextmanager
+def snapshot(project: Path, rev: str):
+    """The project as committed at rev, in a temporary worktree: every count is read from it, so untracked and changed
+    files in the working directory can't change what one commit reports."""
+    workdir = Path(tempfile.mkdtemp(prefix="sb-assess-"))
+    worktree = workdir / "project"
+    added = run(["git", "worktree", "add", "--detach", str(worktree), rev], project)
+    if added.returncode != 0:
+        shutil.rmtree(workdir, ignore_errors=True)
+        sys.exit("ERROR: could not create a worktree of the commit: " + added.stderr.strip())
+    try:
+        top = Path(run(["git", "rev-parse", "--show-toplevel"], project).stdout.strip())
+        yield worktree / project.relative_to(top.resolve())
+    finally:
+        run(["git", "worktree", "remove", "--force", str(worktree)], project)
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, str]:
+    """Applies the harness and runs baseline.py on target, a checkout of the assessed commit it may change, and reads
+    what they recorded: the findings, why they are missing or incomplete, and a warning that doesn't make them less
+    complete. baseline.py saves the whole output of a failed build to log."""
+    wrappers = [target / wrapper for wrapper in ("mvnw", "gradlew") if (target / wrapper).exists()]
+    warning = ""
+    if not wrappers:
+        tool, error = system_wrapper(target)
+        if not tool or error:
+            return [], ("no build wrapper (mvnw or gradlew) in the commit, and the harness builds through it. "
+                        + (f"Making one with the system {tool} failed:\n{error}" if tool else
+                           "No mvn or gradle on PATH to make one either. Add one (mvn wrapper:wrapper, or gradle "
+                           "wrapper), commit it, and assess again.")), ""
+        warning = (f"No build wrapper in this commit; audited with the system {tool}. Add "
+                   f"{'mvnw' if tool == 'mvn' else 'gradlew'} before applying the harness.")
+        wrappers = [target / wrapper for wrapper in ("mvnw", "gradlew") if (target / wrapper).exists()]
+    for wrapper in wrappers:
+        wrapper.chmod(0o755)
+    version = boot_version(target)
+    boot3 = bool(re.match(r"[0-3]\.", version))
+    if boot3:
+        warning = " ".join(filter(None, (warning, (
+            f"Spring Boot {version}: assessed without the parts that need Boot 4 (the observability pack, and the "
+            "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4. Migrate to Boot 4 before applying the "
+            "harness."))))
+    applied = run([sys.executable, str(SCRIPTS / "apply_harness.py"), str(target), *(["--boot3"] if boot3 else [])],
+                  target)
+    if applied.returncode != 0:
+        return [], "apply_harness.py failed:\n" + (applied.stdout + applied.stderr)[-2000:], warning
+    env, container = {**os.environ, "HARNESS_BUILD_LOG": str(log)}, container_package(target, base)
+    if container:
+        env["SPRING_MODULITH_DETECTION_STRATEGY"] = detect_modules_under(target, base)
+        warning = " ".join(filter(None, (warning, (
+            f"Spring Modulith checked each package under {container} as a module, in the worktree only. Applied, "
+            f"the harness's ModuleBoundariesTests sees {container} as one module until the project sets "
+            "spring.modulith.detection-strategy."))))
+    # Records already in the commit tolerate their violations, and baseline.py adds only rules they don't list.
+    shutil.rmtree(target / ARCHUNIT_STORE, ignore_errors=True)
+    (target / MODULITH_STORE).unlink(missing_ok=True)
+    baselined = run([sys.executable, str(SCRIPTS / "baseline.py"), str(target)], target, env)
+    output = baselined.stdout + baselined.stderr
+    bugs = error_prone_findings(target, base, output)
+    pom = target / "pom.xml"
+    # Error Prone errors stop the compile before the rule tests run: record them, warn on those checks in the
+    # worktree only, and run again. shortcut: Maven only; on Gradle the build still stops at them.
+    for _ in range(3):
+        checks = {finding["rule"].removeprefix("ErrorProne.") for finding in bugs}
+        if baselined.returncode == 0 or not checks or not pom.is_file():
+            break
+        text = pom.read_text(encoding="utf-8")
+        pom.write_text(text.replace("-Xplugin:ErrorProne", "-Xplugin:ErrorProne " + " ".join(
+            f"-Xep:{check}:WARN" for check in sorted(checks) if f"-Xep:{check}:WARN" not in text), 1),
+            encoding="utf-8")
+        baselined = run([sys.executable, str(SCRIPTS / "baseline.py"), str(target)], target, env)
+        output += baselined.stdout + baselined.stderr
+        known = {finding["id"] for finding in bugs}
+        bugs += [finding for finding in error_prone_findings(target, base, output) if finding["id"] not in known]
+    if bugs:
+        return gate_findings(target, base, output) + bugs, (
+            "" if baselined.returncode == 0 else
+            "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output)), warning
+    if baselined.returncode != 0:
+        return (gate_findings(target, base, output),
+                "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
+    return gate_findings(target, base, output), "", warning
+
+
+def baseline_failure(output: str) -> str:
+    """baseline.py's whole message: its headline, the known causes, where the build output was saved and its last
+    lines, which a cut from the end would lose."""
+    saved = output.rfind("\nFull build output: ")
+    start = output.rfind("ERROR: ", 0, saved) if saved >= 0 else -1
+    return output[start:] if start >= 0 else output[-2000:]
+
+
+def nullaway_preview(target: Path) -> dict | None:
+    """What fix_nullaway.py would propose on the baselined worktree, or None when it can't say: the page then
+    leaves the preview out rather than show a partial one."""
+    previewed = run([sys.executable, str(SCRIPTS / "fix_nullaway.py"), str(target), "--json"], target)
+    try:
+        return json.loads(previewed.stdout) if previewed.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+# An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too.
+ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|should\w*|StepVerifier|await)\s*\(|"
+                     r"\.check\s*\(")
+EXCERPT_LINES = 12
+JAVA_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
+METHOD = re.compile(r"^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|default)\s+)*"
+                    r"(?:<[^>]+>\s+)?[\w.<>\[\], ?]+\s+(\w+)\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
+SWALLOWED = re.compile(r"catch\s*\([^)]*\)\s*\{\s*(?://[^\n]*\s*)*\}")
+ANY_EXCEPTION = re.compile(r"assertThrows\(\s*(Exception|Throwable|RuntimeException)\.class|"
+                           r"isInstanceOf\(\s*(Exception|Throwable|RuntimeException)\.class")
+ASSUMES = re.compile(r"\bassume(True|False|That)\s*\(")
+
+
+def bodies(text: str) -> dict[str, tuple[int, str]]:
+    """Each method of a class: its line and its body, found by matching braces. Strings and comments may hold braces;
+    a test file rarely does, and a miscount only ends one body early."""
+    found = {}
+    for match in METHOD.finditer(text):
+        depth, end = 1, match.end()
+        while depth and end < len(text):
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        found.setdefault(match.group(1), (text.count("\n", 0, match.start()) + 1, text[match.end():end - 1]))
+    return found
+
+
+def echoes_mock(body: str) -> bool:
+    """Whether every value the test asserts on is one it told a mock to return: it then checks only the mock."""
+    returned = set(re.findall(r"thenReturn\(\s*([\w.\"']+)\s*\)", body))
+    expected = (re.findall(r"assertEquals\(\s*([\w.\"']+)\s*,", body)
+                + re.findall(r"\.is(?:EqualTo|SameAs)\(\s*([\w.\"']+)\s*\)", body))
+    # Every assertion must be one of those: a test that also checks a sorted list computes something.
+    return bool(returned and expected) and set(expected) <= returned and len(expected) == len(ASSERTS.findall(body))
+
+
+def test_signals(project: Path, base: str) -> list[dict]:
+    """A finding for each test method that asserts nothing, or only what its mock returns, swallows an exception,
+    accepts any exception, or skips itself on an assumption. Signals for a reader to weigh, not gates: the evidence that
+    such tests miss bugs is correlational, and a helper the scan can't see may do the asserting."""
+    findings = []
+    for source in sorted((project / "src" / "test" / "java").rglob("*.java")):
+        module = module_of_path(source, project, base)
+        text = source.read_text(encoding="utf-8", errors="replace")
+        if module is None or not TEST_METHOD.search(text):
+            continue
+        # Comments go, strings stay: a "http://" in a string isn't a comment that hides the rest of its line.
+        code = JAVA_COMMENT.sub(lambda part: part.group(0) if part.group(0)[0] in "\"'"
+                                else "\n" * part.group(0).count("\n"), text)
+        methods = bodies(code)
+        asserting = {name for name, (_, body) in methods.items() if ASSERTS.search(body)}
+        while True:  # a helper that calls an asserting helper asserts too
+            more = {name for name, (_, body) in methods.items() if name not in asserting
+                    and any(re.search(rf"\b{helper}\s*\(", body) for helper in asserting)}
+            if not more:
+                break
+            asserting |= more
+        relative = source.relative_to(project).as_posix()
+        for match in TEST_METHOD.finditer(code):
+            named = METHOD.search(code, match.start())
+            if not named or named.group(1) not in methods:
+                continue
+            name = named.group(1)
+            line, body = methods[name]
+            if re.search(r"@Test\s*\(\s*expected\b", code[match.start():named.end()]):
+                continue
+            # A property returns its verdict; a void test that merely takes a boolean argument doesn't.
+            returns_verdict = re.search(rf"\bboolean\s+{name}\s*\(", named.group(0))
+            checks = (("test-without-assertion", name not in asserting and not returns_verdict),
+                      ("test-echoes-mock", echoes_mock(body)),
+                      ("test-swallows-exception", bool(SWALLOWED.search(body))),
+                      ("test-expects-any-exception", bool(ANY_EXCEPTION.search(body))),
+                      ("test-assumes", bool(ASSUMES.search(body))))
+            # The body, so a reader sees on the page what the scan judged, stub and assertion side by side.
+            excerpt = "\n".join(textwrap.dedent(body.strip("\n")).splitlines()[:EXCERPT_LINES])
+            findings += [{**signal(rule, module, relative, line, f"{source.stem}.{name}()"), "area": "tests",
+                          "excerpt": excerpt} for rule, found in checks if found]
+    return findings
+
+
+def judged_signals(candidates: list[dict], answers: dict[str, dict[str, float]], found: list[dict]) -> list[dict]:
+    """Jev's findings: each category it gives THRESHOLD or more, on a comment the patterns didn't already flag. A comment
+    it judges a decision isn't called a tautology."""
+    flagged = {finding["detail"].split(": ", 1)[0] for finding in found if finding["area"] == "comments"}
+    judged = []
+    for candidate in candidates:
+        if f"{candidate['path']}:{candidate['line']}" in flagged:
+            continue
+        odds = answers[jev.key_of(candidate)]
+        for rule in ("workaround-comment", "stale-comment", "tautology-comment"):
+            if odds[rule] >= jev.THRESHOLD and not (rule == "tautology-comment" and odds["decision"] >= jev.THRESHOLD):
+                finding = signal(rule, candidate["module"], candidate["path"], candidate["line"],
+                                 f"{candidate['comment']} (Jev {odds[rule]:.2f})")
+                # Keyed by the comment, not the probability, so a rerun that scores it a little differently keeps it.
+                finding.update(id=finding_id(rule, candidate["path"], candidate["comment"]), by="jev")
+                judged.append(finding)
+                break
+    return judged
+
+
+def test_counts(project: Path, base: str) -> dict[str, int]:
+    """Test methods per module, so a fix that deletes tests to clear a finding shows up."""
+    counts = Counter()
+    for source in (project / "src" / "test" / "java").rglob("*.java"):
+        module = module_of_path(source, project, base)
+        if module:
+            counts[module] += len(TEST_METHOD.findall(source.read_text(encoding="utf-8", errors="replace")))
+    return dict(counts)
+
+
+def action_of(finding: dict) -> str:
+    return ("fix" if finding["kind"] == "gate" else "encode" if finding["rule"] == "constraint-comment"
+            else "strengthen" if finding["area"] == "tests" else "prune")
+
+
+def work_items(findings: list[dict]) -> list[dict]:
+    """One item per rule and module, since a rule's findings in one module share a cause and are fixed together. A
+    gate finding is fixed in the code; a constraint comment is encoded as a test or type with the add-rule skill; a
+    test signal is strengthened; the other comment signals are pruned. The signals of one module are one item per
+    action, so a single comment to prune doesn't weigh as much as a rule broken in fifty classes."""
+    grouped = defaultdict(list)
+    for finding in findings:
+        action = action_of(finding)
+        grouped[(finding["rule"] if action == "fix" else action, finding["module"])].append(finding)
+    items = []
+    for (key, module), members in grouped.items():
+        kind = members[0]["kind"]
+        action = "fix" if kind == "gate" else key
+        merged = "tests.strengthen" if action == "strengthen" else f"comments.{action}"
+        rules = sorted({finding["rule"] for finding in members})
+        # The id stays put when fixes leave one kind of signal in the item, so --check still finds it.
+        items.append({"id": "W-" + finding_id(key if action == "fix" else merged, module)[:8], "action": action,
+                      "kind": kind, "rule": rules[0] if len(rules) == 1 else merged,
+                      "module": module, "area": members[0]["area"], "count": len(members),
+                      "findings": [finding["id"] for finding in members]})
+    return sorted(items, key=lambda item: (item["kind"] != "gate", -item["count"], item["rule"], item["module"]))
+
+
+# Rules whose findings all have one cause, wherever they are: one Clock bean, one toString policy.
+ONE_CAUSE = {"CodeRulesTests.timeComesFromAClock", "CodeRulesTests.recordsKeepSecretsOutOfToString"}
+
+
+def cause_of(finding: dict) -> str:
+    """What one change fixes: the type others reach into for a module breach, the package for NullAway, nothing more
+    for a rule with one cause, and otherwise the module, as for a work item."""
+    rule, detail = finding["rule"], finding["detail"]
+    if rule in ONE_CAUSE:
+        return "everywhere"
+    if rule == "ModuleBoundariesTests.internal":
+        reached = re.search(r"non-exposed type ([\w.$]+)", detail)
+        if reached:
+            return "uses " + shorten(reached.group(1))
+    if rule == "NullAway":
+        return detail.split(" ", 1)[0].rsplit("/", 1)[0].removeprefix("src/main/java/").replace("/", ".")
+    return finding["module"]
+
+
+def causes(findings: list[dict]) -> list[dict]:
+    """The findings grouped by rule and cause, largest first: what a reader or an agent fixes in one change."""
+    grouped = defaultdict(list)
+    for finding in findings:
+        grouped[(finding["rule"], cause_of(finding))].append(finding)
+    return sorted(({"id": "C-" + finding_id(rule, cause)[:8], "rule": rule, "cause": cause, "kind": members[0]["kind"],
+                    "area": members[0]["area"], "action": action_of(members[0]), "count": len(members),
+                    "modules": dict(Counter(finding["module"] for finding in members).most_common()),
+                    "sample": members[0]["detail"], "findings": [finding["id"] for finding in members]}
+                   for (rule, cause), members in grouped.items()),
+                  key=lambda entry: (entry["kind"] != "gate", -entry["count"], entry["rule"], entry["cause"]))
+
+
+def brief(report: dict, limit: int = 60) -> str:
+    """The report in about 150 lines for an agent to start from: the largest causes with their count, modules and one
+    example, and the rest counted per rule, instead of every finding."""
+    catalog = rule_catalog()
+    gates = sum(1 for finding in report["findings"] if finding["kind"] == "gate")
+    lines = [f"{report['project']} at {report['commit']}, base package {report['base_package']}: {gates} gate findings, "
+             f"{len(report['findings']) - gates} signals, {len(report['modules'])} modules."]
+    lines += [f"WARNING: {text.partition(chr(10))[0]}" for text in (report.get("build_warning"), report["build_note"])
+              if text]
+    lines.append("Each line: cause id, gate or signal, count, rule, cause, modules; then one example. "
+                 "assess.py --show FOLDER ID prints every finding of a cause, work item or rule.")
+    grouped = causes(report["findings"])
+    for entry in grouped[:limit]:
+        title = catalog.get(rule_key(entry), {}).get("title", entry["rule"])
+        modules = ", ".join(f"{module} {count}" for module, count in list(entry["modules"].items())[:4])
+        more = len(entry["modules"]) - 4
+        lines.append(f"{entry['id']} {entry['kind']} {entry['count']:>4} {title} [{entry['rule']}]: {entry['cause']}; "
+                     f"{modules}{f' and {more} more' if more > 0 else ''}")
+        lines.append(f"    e.g. {clip(shorten(entry['sample']), 200)}")
+    rest = defaultdict(lambda: [0, 0])
+    for entry in grouped[limit:]:
+        rest[entry["rule"]][0] += 1
+        rest[entry["rule"]][1] += entry["count"]
+    if rest:
+        lines.append(f"Smaller causes, {len(grouped) - limit} in all; --show FOLDER RULE lists a rule's findings:")
+        lines += [f"  {rule}: {count} causes, {found} findings"
+                  for rule, (count, found) in sorted(rest.items(), key=lambda pair: -pair[1][1])]
+    return "\n".join(lines)
+
+
+def show(report: dict, identifier: str) -> str:
+    """Every finding of one cause, work item or rule, or one finding, for an agent that wants more than the brief."""
+    groups = {entry["id"]: entry for entry in causes(report["findings"])}
+    groups |= {item["id"]: item for item in report["work_items"]}
+    by_id = {finding["id"]: finding for finding in report["findings"]}
+    if identifier in groups:
+        chosen = [by_id[name] for name in groups[identifier]["findings"]]
+    else:
+        chosen = [finding for finding in report["findings"]
+                  if identifier in (finding["id"], finding["rule"]) or finding["rule"].startswith(identifier + ".")]
+    if not chosen:
+        sys.exit(f"ERROR: {identifier} is no cause, work item, rule or finding of this report.")
+    return "\n".join(f"{finding['id']} {finding['module']}: {finding['detail']}" for finding in chosen)
+
+
+def groups(report: dict) -> dict[str, dict]:
+    """The work items and causes of a report by id: what the page's checkboxes, fix-audit and --check name."""
+    return {entry["id"]: entry for entry in report["work_items"] + causes(report["findings"])}
+
+
+def modules_of(item: dict) -> set[str]:
+    return set(item["modules"]) if "modules" in item else {item["module"]}
+
+
+def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[str]]:
+    """Whether each wanted work item or cause of the previous report is fixed in this one, and nothing was moved or
+    deleted to get there: a new finding under its rule or in its modules fails, as does a module with fewer test
+    methods."""
+    items = groups(previous)
+    unknown = [item for item in wanted if item not in items]
+    if unknown:
+        return False, [f"unknown item {item}: not in the previous report" for item in unknown]
+    before = {finding["id"] for finding in previous["findings"]}
+    now = groups(report)
+    tests_before = {row["module"]: row["tests"] for row in previous["modules"]}
+    tests_now = {row["module"]: row["tests"] for row in report["modules"]}
+    lines, passed = [], not report["build_note"]
+    if report["build_note"]:
+        lines.append("FAIL the build didn't finish, so the gate findings are incomplete")
+    found_by = {finding["id"]: finding.get("by") for finding in previous["findings"]}
+    ran = set(report.get("detectors", []))
+    for item_id in wanted:
+        item = items[item_id]
+        # A finding only a detector found can't be confirmed fixed by a run that left that detector out.
+        missing = sorted({found_by.get(name) for name in item["findings"]} - {None} - ran)
+        if missing:
+            passed = False
+            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: found by {', '.join(missing)}, which this run didn't "
+                         f"use; check again with {' '.join('--judge ' + name for name in missing)}")
+            continue
+        left = now.get(item_id, {}).get("count", 0)
+        passed &= left == 0
+        modules = modules_of(item)
+        where = f"in {item['module']}" if "module" in item else f"({item['cause']})"
+        lines.append(f"{'ok  ' if left == 0 else 'FAIL'} {item_id} {item['rule']} {where}: "
+                     f"{item['count']} before, {left} now")
+        moved = [finding for finding in report["findings"] if finding["id"] not in before
+                 and (finding["rule"] == item["rule"] or finding["module"] in modules)]
+        passed &= not moved
+        lines += [f"FAIL new {finding['rule']} in {finding['module']}: {finding['detail']}" for finding in moved]
+        for module in sorted(modules):
+            if tests_now.get(module, 0) < tests_before.get(module, 0):
+                passed = False
+                lines.append(f"FAIL {module} has {tests_now.get(module, 0)} test methods, {tests_before[module]} before")
+    others = [finding for finding in report["findings"] if finding["id"] not in before
+              and all(finding["rule"] != items[item]["rule"] and finding["module"] not in modules_of(items[item])
+                      for item in wanted)]
+    lines += [f"note new elsewhere: {finding['rule']} in {finding['module']}: {finding['detail']}"
+              for finding in others]
+    return passed, lines
+
+
+def summarise(findings: list[dict], churned: dict[str, int], density: dict[str, dict],
+              tests: dict[str, int]) -> list[dict]:
+    """One row per module: findings per area, churn, test methods and comment density, the busiest and most flagged
+    first."""
+    modules = {finding["module"] for finding in findings} | set(churned) | set(density) | set(tests)
+    rows = []
+    for module in modules:
+        mine = [finding for finding in findings if finding["module"] == module]
+        lines = density.get(module, {}).get("lines", 0)
+        rows.append({"module": module, "churn": churned.get(module, 0), "tests": tests.get(module, 0),
+                     "areas": {area: sum(1 for finding in mine if finding["area"] == area) for area in AREAS},
+                     "gate_findings": sum(1 for finding in mine if finding["kind"] == "gate"),
+                     "comment_density": round(density.get(module, {}).get("comments", 0) / lines, 3) if lines else None,
+                     "decision_comments": density.get(module, {}).get("decisions", 0)})
+    return sorted(rows, key=lambda row: (-(row["churn"] + 1) * (row["gate_findings"] + 1), row["module"]))
+
+
+AGENT_PANEL = """<aside id="agent-panel" aria-label="Conversation with the agent" hidden>
+<div class="ap-head"><span class="ap-live" title="connecting"></span><h2>Agent</h2>
+<button type="button" id="ap-hide">Hide</button></div>
+<div class="ap-log" aria-live="polite"><p class="ap-empty">Ask about a cause, a module or any text you select. The agent reads the code to answer, and changes nothing until you agree in chat.</p>
+<div class="ap-starters"></div></div>
+<div class="ap-compose"><div class="chips" aria-label="Added to this message"></div>
+<textarea id="ap-text" aria-label="Message for the agent" placeholder="Write a message for the agent…"></textarea>
+<div class="ap-send"><span class="small" id="ap-status" aria-live="polite">Ctrl+Enter sends</span>
+<button class="primary" id="ap-send" type="button">Send to agent</button></div>
+<details class="ap-preview"><summary class="small">What the agent gets</summary><pre></pre></details></div></aside>
+<button class="primary" id="agent-toggle" type="button" hidden>Agent</button>
+<button class="primary" id="annotate" type="button" hidden>Annotate</button>
+<div id="ask-pop" role="dialog" aria-labelledby="ask-what" hidden><b id="ask-what"></b>
+<textarea id="ask-note" aria-label="Note for the agent"></textarea>
+<div class="ap-send"><span class="small" id="ask-status"></span><span><button type="button" id="ask-cancel">Cancel</button>
+<button class="primary" type="button" id="ask-add">Add to message</button></span></div></div>"""
+
+AGENT_CSS = """
+.agent-acts{display:inline-flex;gap:4px;white-space:nowrap;opacity:.45;transition:opacity .12s}
+.agent-acts[hidden],.ask-why[hidden]{display:none}
+tr:hover .agent-acts,tr:focus-within .agent-acts,summary:hover .agent-acts,summary:focus-within .agent-acts{opacity:1}
+.agent-acts button{font-size:12px;padding:1px 8px}
+.strip .ask-why:not([hidden]){display:table;margin-top:8px}
+.ask-why{font-size:12px;padding:1px 8px;margin-left:4px;color:var(--accent);border-color:var(--accent-line);
+background:var(--accent-soft)}
+.queued{box-shadow:inset 3px 0 0 var(--accent)} .small{font-size:12.5px;color:var(--muted)}
+body.agent-on{margin-right:min(420px,38vw)}
+#agent-panel{position:fixed;top:0;right:0;bottom:0;width:min(420px,38vw);z-index:20;display:flex;flex-direction:column;
+background:var(--paper);border-left:1px solid var(--line)}
+#agent-panel[hidden],#ask-pop[hidden],#agent-toggle[hidden],#annotate[hidden]{display:none}
+#annotate{position:absolute;z-index:29}
+.ap-head{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.ap-head h2{font-size:16px;margin:0;flex:1;padding:0;border:0}
+.ap-live{width:8px;height:8px;border-radius:50%;background:#A9B1BB}.ap-live.on{background:#2E8B57}
+.ap-live.off{background:var(--hot)}
+.ap-log{flex:1;overflow-y:auto;padding:16px 18px;display:flex;flex-direction:column;gap:12px;background:var(--surface)}
+.ap-empty{color:var(--muted);font-size:13px;margin:0;max-width:44ch}
+.ap-starters{display:grid;gap:6px}.ap-starters button{text-align:left;color:var(--accent);border-color:var(--accent-line);
+background:var(--paper);padding:6px 10px}.ap-starters button:hover{background:var(--accent-soft)}
+.msg{max-width:92%;padding:10px 12px;border-radius:12px;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.owner{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+.msg.owner .meta{color:#D9DEFF}
+.msg.agent{align-self:flex-start;background:var(--paper);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg ul{margin:6px 0 0;padding-left:18px;white-space:normal}
+.msg .meta{display:block;font-size:11.5px;color:var(--muted);margin-top:6px;white-space:normal}
+.msg .meta.answered{color:var(--accent);font-weight:600}
+.ap-compose{border-top:1px solid var(--line);padding:14px 18px;display:grid;gap:10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips:empty{display:none}
+.chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;font-size:12.5px;padding:2px 3px 2px 10px;
+border:1px solid var(--accent-line);border-radius:999px;background:var(--accent-soft);color:var(--accent)}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip button{border:0;background:none;color:inherit;font-size:15px;line-height:1;padding:0 5px}
+.ap-compose textarea,#ask-pop textarea{display:block;width:100%;box-sizing:border-box;height:80px;padding:9px 11px;
+font:14px/1.45 var(--sans);color:var(--ink);border:1px solid var(--line-strong);border-radius:8px;resize:vertical}
+.ap-compose textarea:focus,#ask-pop textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.ap-send{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.ap-preview pre{max-height:30vh;overflow:auto;margin:6px 0 0;padding:10px;font:11.5px/1.5 var(--mono);
+white-space:pre-wrap;background:var(--surface);border:1px solid var(--line);border-radius:8px}
+#agent-toggle{position:fixed;right:20px;bottom:20px;z-index:21;padding:8px 16px;border-radius:999px;
+box-shadow:0 6px 20px rgba(51,70,200,.3)}
+#ask-pop{position:absolute;z-index:30;width:340px;display:grid;gap:10px;padding:14px;background:var(--paper);
+border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 40px rgba(24,33,43,.18)}
+#ask-pop b{font-weight:600;font-size:13.5px}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.primary:hover{background:#2737A8;border-color:#2737A8}
+@media(max-width:1000px){body.agent-on{margin-right:auto}#agent-panel{top:auto;width:100%;height:65vh;
+border-left:0;border-top:1px solid var(--line)}}
+@media print{#agent-panel,#agent-toggle,#ask-pop,#annotate,.agent-acts,.ask-why{display:none}}
+"""
+
+# Served by serve.py: an Agent panel. Items are added to a message, the reader sends it, and the agent answers into the
+# panel. Without serve.py none of this shows. Ported from aws-account-review's render.py; the server is serve.py.
+AGENT_JS = r"""
+const agent = window.REVIEW_AGENT;
+if (agent) {
+  const $ = id => document.getElementById(id);
+  const panel = $('agent-panel'), toggle = $('agent-toggle'), log = panel.querySelector('.ap-log');
+  const chips = panel.querySelector('.chips'), text = $('ap-text'), sendButton = $('ap-send');
+  const preview = panel.querySelector('.ap-preview pre'), pop = $('ask-pop'), note = $('ask-note');
+  const intents = {explain: 'Explain', fix: 'Suggest a fix', question: 'Ask'};
+  const queue = [];
+  let pending = null, shown = '';
+  function el(tag, cls, content){ const e = document.createElement(tag); if (cls) e.className = cls; if (content) e.textContent = content; return e; }
+  function open(on){
+    panel.hidden = !on; toggle.hidden = on; document.body.classList.toggle('agent-on', on);
+    try { localStorage.setItem('assess-agent-open', on ? '1' : '0'); } catch (e) {}
+    if (on) log.scrollTop = log.scrollHeight;
+  }
+  function message(){ return {text: text.value.trim(), items: queue.map(q => q.item)}; }
+  function draw(){
+    chips.replaceChildren(...queue.map((q, i) => {
+      const chip = el('span', 'chip'), remove = el('button', '', '×');
+      remove.type = 'button'; remove.setAttribute('aria-label', 'Remove ' + q.label);
+      remove.addEventListener('click', () => { queue.splice(i, 1); draw(); });
+      chip.append(el('span', '', q.label), remove); chip.title = q.label; return chip;
+    }));
+    const queued = new Set(queue.filter(q => q.at).map(q => q.at));
+    document.querySelectorAll('[data-about]').forEach(e => e.classList.toggle('queued', queued.has(e)));
+    sendButton.textContent = 'Send to agent' + (queue.length ? ' (' + queue.length + ')' : '');
+    sendButton.disabled = !queue.length && !text.value.trim();
+    toggle.textContent = 'Agent' + (queue.length ? ' (' + queue.length + ' to send)' : '');
+    preview.textContent = JSON.stringify(message(), null, 2);
+    preview.previousElementSibling.textContent = 'What the agent gets, about '
+      + Math.ceil(preview.textContent.length / 4) + ' tokens';
+  }
+  function add(entry){
+    const same = queue.findIndex(q => q.key === entry.key);
+    if (same >= 0) queue.splice(same, 1, entry); else queue.push(entry);
+    draw(); open(true);
+  }
+  function close(){ pop.hidden = true; pending = null; }
+  function show(box){
+    note.value = ''; $('ask-status').textContent = '';
+    pop.style.top = (box.bottom + window.scrollY + 6) + 'px';
+    pop.style.left = Math.max(8, Math.min(box.left, document.documentElement.clientWidth - 356)) + window.scrollX + 'px';
+    pop.hidden = false; note.focus();
+  }
+  function heading(node){
+    for (let e = node; e && e !== document.body; e = e.parentElement)
+      for (let p = e.previousElementSibling; p; p = p.previousElementSibling)
+        if (/^H[1-3]$/.test(p.tagName)) return p.textContent.trim().slice(0, 100);
+    return 'Report';
+  }
+  document.querySelectorAll('.agent-acts').forEach(e => e.hidden = false);
+  document.querySelectorAll('.agent-acts button').forEach(button => button.addEventListener('click', event => {
+    event.preventDefault();
+    const at = button.closest('[data-about]'), intent = button.dataset.intent;
+    pending = {at, intent};
+    $('ask-what').textContent = intents[intent] + ': ' + at.dataset.label;
+    note.placeholder = intent === 'question' ? 'Your question' : 'Anything the agent should know (optional)';
+    show(button.getBoundingClientRect());
+  }));
+  const mark = $('annotate'), inReport = n => n && !panel.contains(n) && !pop.contains(n) && document.body.contains(n);
+  function selected(){
+    const sel = window.getSelection(), quote = sel.toString().replace(/\s+/g, ' ').trim();
+    if (!quote || !sel.rangeCount || !inReport(sel.anchorNode) || !inReport(sel.focusNode)) return null;
+    const range = sel.getRangeAt(0), element = node => node.nodeType === 1 ? node : node.parentElement;
+    return {quote: quote.slice(0, 1000), range, at: element(range.commonAncestorContainer), start: element(range.startContainer)};
+  }
+  document.addEventListener('selectionchange', () => { if (!selected()) mark.hidden = true; });
+  ['mouseup', 'keyup'].forEach(type => document.addEventListener(type, () => setTimeout(() => {
+    const hit = selected();
+    if (!hit) return;
+    const box = hit.range.getBoundingClientRect();
+    mark.style.top = (box.bottom + window.scrollY + 4) + 'px';
+    mark.style.left = Math.min(box.right, document.documentElement.clientWidth - 110) + window.scrollX + 'px';
+    mark.hidden = false;
+  })));
+  mark.addEventListener('mousedown', e => e.preventDefault());
+  mark.addEventListener('click', () => {
+    const hit = selected();
+    mark.hidden = true;
+    if (hit) annotate('Annotate', hit.quote, hit.at, hit.start, '', hit.range.getBoundingClientRect());
+  });
+  function annotate(verb, quote, at, start, about, box){
+    const row = at.closest('[data-about]');
+    pending = {at: row, annotation: {quote, where: heading(start), about: about || (row ? row.dataset.about : '')}};
+    $('ask-what').textContent = verb + ': “' + (quote.length > 90 ? quote.slice(0, 90) + '…' : quote) + '”';
+    note.placeholder = 'Your question (leave empty to ask why the report says this)';
+    show(box);
+  }
+  // Ask why: beside the page's claims, where a reader wants the reasoning; the quote is the claim itself.
+  document.querySelectorAll('.ask-why').forEach(button => {
+    button.hidden = false;
+    button.addEventListener('click', () =>
+      annotate('Ask why', button.dataset.quote, button, button, button.dataset.about, button.getBoundingClientRect()));
+  });
+  $('ask-cancel').addEventListener('click', close);
+  pop.addEventListener('keydown', e => { if (e.key === 'Escape') close(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('ask-add').click(); });
+  $('ask-add').addEventListener('click', () => {
+    const {at, intent, annotation} = pending;
+    const words = note.value.trim();
+    if (annotation) {
+      const quote = annotation.quote;
+      add({key: 'annotation ' + annotation.where + ' ' + quote, at,
+           label: (words ? 'Note' : 'Why') + ': “' + (quote.length > 28 ? quote.slice(0, 28) + '…' : quote) + '”',
+           item: {kind: 'annotation', ...annotation,
+                  note: words || 'Why does the report say this? What is it based on, and what would change it?'}});
+      return close();
+    }
+    if (intent === 'question' && !words) { $('ask-status').textContent = 'Write a question first'; return; }
+    add({key: at.dataset.about + ' ' + intent, at, label: intents[intent] + ': ' + at.dataset.short,
+         item: {kind: 'item', about: at.dataset.about, intent, note: words}});
+    close();
+  });
+  text.addEventListener('input', draw);
+  text.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendButton.click(); });
+  sendButton.addEventListener('click', () => {
+    sendButton.disabled = true; $('ap-status').textContent = 'Sending…';
+    fetch('send', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Review-Token': agent.token},
+                   body: JSON.stringify(message())})
+      .then(r => r.json().then(body => { if (!r.ok) throw new Error(body.error || r.status); }))
+      .then(() => { queue.length = 0; text.value = ''; $('ap-status').textContent = 'Sent'; draw(); refresh(); })
+      .catch(e => { $('ap-status').textContent = 'Not sent: ' + e.message; draw(); });
+  });
+  $('ap-hide').addEventListener('click', () => open(false));
+  toggle.addEventListener('click', () => open(true));
+  function markdown(source){
+    const escape = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const inline = s => escape(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    let html = '', list = '', para = [];
+    const flush = () => {
+      if (para.length) html += '<p>' + para.join('<br>') + '</p>';
+      if (list) html += '</' + list + '>';
+      para = []; list = '';
+    };
+    for (const line of source.trim().split('\n')) {
+      const item = line.match(/^\s*([-*]|\d+\.) (.*)$/);
+      if (!line.trim()) { flush(); continue; }
+      if (item) {
+        const kind = /\d/.test(item[1]) ? 'ol' : 'ul';
+        if (para.length || list !== kind) { flush(); html += '<' + kind + '>'; list = kind; }
+        html += '<li>' + inline(item[2]) + '</li>';
+      } else {
+        if (list) flush();
+        para.push(inline(line));
+      }
+    }
+    flush();
+    const box = el('div', 'md');
+    box.innerHTML = html;
+    return box;
+  }
+  function bubble(entry, entries, seen){
+    const div = el('div', 'msg ' + entry.from);
+    if (entry.text && entry.from === 'agent') div.append(markdown(entry.text));
+    else if (entry.text) div.append(entry.text);
+    if (entry.items.length) {
+      const list = el('ul');
+      entry.items.forEach(item => list.append(el('li', '', item.kind === 'annotation'
+        ? 'On “' + (item.quote.length > 120 ? item.quote.slice(0, 120) + '…' : item.quote) + '” in ' + item.where + ': ' + item.note
+        : intents[item.intent] + ': ' + item.title
+          + (item.note ? ' (' + (item.note.length > 140 ? item.note.slice(0, 140) + '…' : item.note) + ')' : ''))));
+      div.append(list);
+    }
+    const time = new Date(entry.at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    let state = '', cls = 'meta';
+    if (entry.from === 'owner') {
+      if (entries.some(e => e.from === 'agent' && e.to === entry.seq)) { state = 'Answered'; cls += ' answered'; }
+      else state = seen >= entry.seq ? 'Seen by the agent, working on it' : 'Sent, waiting for the agent to check';
+    }
+    div.append(el('span', cls, (entry.from === 'owner' ? 'You' : 'Agent') + ' · ' + time + (state ? ' · ' + state : '')));
+    return div;
+  }
+  function refresh(){
+    fetch('conversation', {headers: {'X-Review-Token': agent.token}, cache: 'no-store'})
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(({entries, seen}) => {
+        const live = panel.querySelector('.ap-live'); live.className = 'ap-live on'; live.title = 'connected';
+        const now = JSON.stringify([entries, seen]);
+        if (now === shown) return;
+        const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+        shown = now;
+        if (entries.length) log.replaceChildren(...entries.map(e => bubble(e, entries, seen)));
+        if (atEnd || entries.length && entries[entries.length - 1].from === 'agent') log.scrollTop = log.scrollHeight;
+      })
+      .catch(() => { const live = panel.querySelector('.ap-live'); live.className = 'ap-live off';
+                     live.title = 'the server stopped: run serve.py start again'; });
+  }
+  (window.STARTERS || []).forEach(question => {
+    const button = el('button', '', question);
+    button.type = 'button';
+    button.addEventListener('click', () => { text.value = question; draw(); text.focus(); });
+    panel.querySelector('.ap-starters').append(button);
+  });
+  let left = null;
+  try { left = localStorage.getItem('assess-agent-open'); } catch (e) {}
+  draw(); open(left === null ? matchMedia('(min-width: 1000px)').matches : left === '1'); refresh(); setInterval(refresh, 3000);
+}
+"""
+
+
+def agent_acts(intents: tuple[str, ...] = ("explain", "fix", "question")) -> str:
+    """Buttons that add the enclosing [data-about] element to the message; serve.py's page shows them."""
+    labels = {"explain": "Explain", "fix": "Suggest a fix", "question": "Ask…"}
+    return ('<span class="agent-acts" hidden>' + " ".join(
+        f'<button type="button" data-intent="{intent}">{labels[intent]}</button>' for intent in intents) + "</span>")
+
+
+def ask_why(quote: str, about_id: str = "") -> str:
+    """Shown only when served: asks the agent for the reasoning behind the claim it sits beside."""
+    return (f' <button class="ask-why" type="button" hidden data-quote="{html.escape(" ".join(quote.split())[:1000])}" '
+            f'data-about="{html.escape(about_id)}">Ask why</button>')
+
+
+PREVIEW_EXAMPLES = 2
+
+
+def code_block(title: str, kind: str, rows: list[str]) -> str:
+    """A slice of code drawn like html-plan's doc-code: a file header, a line-number gutter, and pins under lines."""
+    return (f'<div class="code"><div class="c-head"><span class="c-file">{html.escape(title)}</span>'
+            f'<span class="c-lang">{kind}</span></div><div class="c-body"><table><tbody>{"".join(rows)}'
+            '</tbody></table></div></div>')
+
+
+def code_row(number: str, code: str, kind: str = "", escaped: bool = False) -> str:
+    return (f'<tr class="{kind}"><td class="ln">{number}</td>'
+            f'<td class="src">{code if escaped else html.escape(code) or " "}</td></tr>')
+
+
+def pin_row(title: str, text: str) -> str:
+    return f'<tr class="pin-row"><td class="ln"></td><td><div class="c-pin"><b>{title}</b> {text}</div></td></tr>'
+
+
+def hunk_with(diff: list[str], component: str) -> list[str]:
+    """The hunk of a file's diff that puts @Nullable on this component, header included."""
+    hunks, current = [], []
+    for line in diff:
+        if line.startswith("@@"):
+            current = [line]
+            hunks.append(current)
+        elif current:
+            current.append(line)
+    added = re.compile(rf"^\+.*@Nullable\b.*\b{re.escape(component)}\b")
+    return next((hunk for hunk in hunks if any(added.match(line) for line in hunk)), [])
+
+
+def diff_rows(hunk: list[str], component: str, errors: int) -> list[str]:
+    numbers = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", hunk[0]) if hunk else None
+    if not numbers:
+        return []
+    old, new = int(numbers[1]), int(numbers[2])
+    added = re.compile(rf"@Nullable\b.*\b{re.escape(component)}\b")
+    rows = []
+    for line in hunk[1:]:
+        sign, code = line[:1], line[1:]
+        if sign == "+":
+            rows.append(code_row(f"+{new}", code, "add"))
+            if added.search(code):
+                rows.append(pin_row(f"Gets null in {errors} {'call' if errors == 1 else 'calls'}",
+                                    "so the type says so: every reader of this component must now handle null."))
+            new += 1
+        elif sign == "-":
+            rows.append(code_row(f"−{old}", code, "rem"))
+            old += 1
+        else:
+            rows.append(code_row(str(new), code))
+            old, new = old + 1, new + 1
+    return rows
+
+
+def caller_rows(first: int, lines: list[str], argument: str) -> list[str]:
+    """The call that passes null, with the argument NullAway named marked, and a pin under the first line that has it."""
+    escaped = html.escape(argument)
+    found = re.compile(r"\bnull\b" if argument == "null" else re.escape(escaped))
+    indent = min((len(line) - len(line.lstrip()) for line in lines if line.strip()), default=0)
+    rows, pinned = [], False
+    for number, line in enumerate(lines, first):
+        code = html.escape(line[indent:])
+        marked = found.search(code) is not None
+        rows.append(code_row(str(number), found.sub(lambda match: f"<mark>{match[0]}</mark>", code),
+                             "hl" if marked else "", escaped=True))
+        if marked and not pinned:
+            rows.append(pin_row(f"Passes <code>{escaped}</code>",
+                                "today, where the component says it can't be null: NullAway's error."))
+            pinned = True
+    if not pinned:
+        rows.append(pin_row(f"Passes <code>{escaped}</code>", "in this call, where the component says it can't be "
+                                                              "null: NullAway's error."))
+    return rows
+
+
+def nullaway_preview_html(preview: dict | None) -> str:
+    """The Causes tab's preview of fix_nullaway.py, closed until the reader asks for it."""
+    if not preview or not preview["components"]:
+        return ""
+    components = preview["components"]
+    examples, shown = [], set()
+    for entry in components:
+        if len(examples) == PREVIEW_EXAMPLES:
+            break
+        # One example per record: two components of one record would show the same diff twice.
+        if entry["file"] in shown:
+            continue
+        component = entry["name"].rsplit(".", 1)[-1]
+        rows = diff_rows(hunk_with(preview["diffs"].get(entry["file"], []), component), component, entry["errors"])
+        if not rows or not entry["sites"]:
+            continue
+        shown.add(entry["file"])
+        site = entry["sites"][0]
+        caller = caller_rows(site["line"], site["code"], site.get("argument", "null"))
+        more = len(entry["sites"]) - 1 + max(0, entry["errors"] - len(entry["sites"]))
+        examples.append(
+            f'<figure class="np-ex"><figcaption><b>{html.escape(entry["name"])}</b> · {entry["errors"]} '
+            f'{"call passes" if entry["errors"] == 1 else "calls pass"} null</figcaption>'
+            + code_block(entry["file"], "java · diff", rows)
+            + code_block(f'{site["file"]}:{site["line"]}', "java", caller)
+            + (f'<p class="small">and {more} more {"call" if more == 1 else "calls"}</p>' if more else "")
+            + "</figure>")
+    listed = "".join(f'<tr><td><code>{html.escape(entry["name"])}</code></td><td>{entry["errors"]}</td>'
+                     f'<td class="small">{html.escape(entry["file"])}</td></tr>' for entry in components)
+    count = len(components)
+    return (f'<div class="np" {about("rule:NullAway", "NullAway: the preview of fix_nullaway.py", "NullAway preview")}>'
+            f'<div class="np-head"><div><h3>Clear the NullAway marks</h3><p class="lead">{preview["settled"]} of the '
+            f'{preview["errors"]} NullAway errors are callers passing <code>null</code> to a record component. '
+            f'<code>fix_nullaway.py</code> would make {count} {"component" if count == 1 else "components"} '
+            f'<code>@Nullable</code>, which settles them; the other {preview["left"]} come down to '
+            f'{preview["decisions"]} decisions for a person.</p></div>'
+            '<button class="primary" type="button" id="np-toggle" aria-expanded="false" aria-controls="np-body">'
+            f'Preview null fixes</button>{agent_acts(("explain", "question"))}</div>'
+            f'<div id="np-body" hidden>{"".join(examples)}'
+            f'<details class="np-all"><summary>All {count} proposed components</summary><div class="scroll"><table>'
+            f'<thead><tr><th scope="col">Component</th><th scope="col">Calls passing null</th><th scope="col">File'
+            f'</th></tr></thead><tbody>{listed}</tbody></table></div></details>'
+            '<p class="small">Each <code>@Nullable</code> widens a contract, so check that the record is meant to '
+            'allow null; where it isn\'t, the caller is the bug. Nothing changes until you apply: after the harness '
+            'is in, ask the agent to clear the marks.</p></div></div>')
+
+
+def about(identifier: str, label: str, short: str) -> str:
+    return (f'data-about="{html.escape(identifier)}" data-label="{html.escape(label)}" '
+            f'data-short="{html.escape(short)}"')
+
+
+PAGE_CSS = """
+:root{--ink:#18212B;--muted:#56616E;--line:#E3E7EC;--line-strong:#CBD2DA;--surface:#F4F6F8;--paper:#FFFFFF;
+--hot:#9E2A2B;--hot-soft:#FBEDEB;--cool:#FFF4EC;--accent:#3346C8;--accent-soft:#EEF0FD;--accent-line:#C5CCF5;
+--good:#2F6B4F;--signal:#8A5800;--warn-soft:#FFF8E8;--warn-line:#EBCF94;--page:#eef2f1;--act:#0e5e6f;
+--bug:#7a0f1c;--t1:#c21f32;--t2:#d9622b;--t3:#b7871a;--t4:#44718f;--t5:#6e8b57;--t6:#8a7aa8;--t0:#6b777d;
+--head:"Bahnschrift","DIN Alternate","DIN 2014","Barlow Semi Condensed","Arial Narrow",sans-serif;
+--sans:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+--mono:ui-monospace,"Cascadia Code","SF Mono",Consolas,monospace}
+*{box-sizing:border-box}
+html{scrollbar-color:var(--line-strong) transparent;accent-color:var(--accent);caret-color:var(--accent)}
+::selection{background:var(--accent-soft);color:var(--ink)}
+html{background:var(--page)}
+body{font:15px/1.55 var(--sans);margin:0;color:var(--ink);font-variant-numeric:tabular-nums}
+.wrap{max-width:1180px;margin:0 auto;padding:0 28px}
+header{background:var(--paper);border-bottom:1px solid var(--line);padding:22px 0 0}
+h1{font:600 clamp(24px,2.6vw,30px)/1.15 var(--head);letter-spacing:-.005em;margin:4px 0}
+.where{color:var(--muted);font-size:14px;margin:0 0 10px;max-width:62em}
+.headline{font-size:16px;max-width:72ch;margin:0 0 14px}
+table.summary{border:0;background:none;margin:0 0 14px;width:100%}
+.summary th,.summary td{border-bottom:1px solid var(--line);padding:7px 12px 7px 0;text-align:left;vertical-align:baseline;
+font:400 15px/1.45 var(--sans);color:var(--ink);white-space:normal;background:none}
+.summary thead th{font-size:12px;color:var(--muted);padding-top:0}.summary .num{text-align:right;padding-right:20px}
+.summary td.num{font:600 17px/1.3 var(--head);width:4em}
+.summary tbody th{white-space:nowrap;width:1%}.summary tbody th button{border:0;background:none;padding:0;font:inherit;
+color:var(--ink);cursor:pointer;display:flex;gap:8px;align-items:center}
+.summary tbody th button:hover{text-decoration:underline}
+.summary tr.t1 th,.summary tr.bug th{font-weight:600}.summary tr.t1 td.num{color:var(--t1)}
+.summary tr.bug td.num{color:var(--bug)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:4px 0 16px}
+.tile{display:flex;flex-direction:column;gap:2px;padding:12px 16px;border:1px solid var(--line);border-radius:8px;
+background:var(--paper);color:var(--ink);text-decoration:none}
+.tile:hover{border-color:var(--accent-line)}.tile b{font:600 26px/1.1 var(--head)}.tile span{font-size:14px}
+.tile small{font-size:12px;color:var(--muted)}.tile.hot{border-color:var(--hot)}.tile.hot b{color:var(--hot)}
+.lead-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:24px;align-items:start;
+border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:22px;margin:0 0 20px}
+.lead-card h2{margin:6px 0 4px;font-size:26px}.lead-card h2 a{color:var(--ink);text-decoration:none}
+.lead-card .how{font-size:13px;color:var(--muted);margin:0 0 10px}
+.kicker{font-size:12px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--act);margin:0;
+display:flex;gap:8px;align-items:center}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 0}
+a.btn{display:inline-block;padding:7px 14px;border:1px solid var(--line-strong);border-radius:6px;text-decoration:none;
+color:var(--ink);font-size:14px}a.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.excerpt{margin:0;border-radius:8px;background:#13212b;color:#dfe7ee;font:13px/1.6 var(--mono);overflow-x:auto}
+.excerpt .file{display:flex;justify-content:space-between;padding:8px 14px;border-bottom:1px solid #2a3a46;
+font-family:var(--sans);font-size:13px;font-weight:600}
+.excerpt ol{margin:0;padding:8px 0;list-style:none}.excerpt li{display:flex;white-space:pre;padding:0 14px}
+.excerpt li span{width:3em;flex:none;color:#7f909c;user-select:none}.excerpt li.at{background:#1f4d3f}
+.cols2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;margin:0 0 20px}
+.card{border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:18px 20px}
+.card h2{margin:0 0 6px;font-size:20px;display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.card h2 span{font:600 14px/1 var(--sans);color:var(--act)}
+.meter{display:block;height:6px;border-radius:3px;background:var(--line);margin:6px 0 12px;overflow:hidden}
+.meter span{display:block;height:100%;background:var(--act)}
+details.conclusion{padding:12px 0;border-top:1px solid var(--line)}
+details.conclusion summary{cursor:pointer;font-weight:600}details.conclusion dl{margin-top:10px}
+ol.first li.none{display:block;color:var(--muted)}
+.sw{width:11px;height:11px;border-radius:2px;display:inline-block;flex:none}
+nav.tabs{display:flex;flex-wrap:wrap;gap:0 4px;margin-top:18px}
+nav.tabs button{font:500 15px var(--head);letter-spacing:.01em;border:0;border-radius:0;background:none;color:var(--muted);
+padding:10px 14px 11px;border-bottom:3px solid transparent;cursor:pointer;white-space:nowrap}
+nav.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--act)}
+nav.tabs .c{font-weight:400;color:var(--muted);margin-left:5px}
+main{padding:26px 0 60px}.js .panel{display:none}.js .panel.on{display:block}
+.panel>h2:first-child,.brief h2{margin-top:0}
+.lead{color:var(--muted);margin:0 0 14px;max-width:62em}
+.cols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:36px}
+.brief{border:1px solid #c9b8e6;background:#faf7ff;padding:14px 18px;margin:0 0 26px}
+.panel table:not(.grid):not(.areas){width:100%;background:var(--paper);border:1px solid var(--line)}
+.panel table th[scope=row]{font-weight:600;white-space:normal;width:16em}
+.panel td{white-space:normal} .panel th.num{text-align:right}
+details.output pre{max-height:360px;overflow:auto;padding:10px 12px;font:12px/1.5 var(--mono);white-space:pre-wrap;
+background:var(--paper);border:1px solid var(--line)}
+h2{font:600 24px/1.2 var(--head);margin:38px 0 6px}
+h3{font-size:16px;line-height:1.35;font-weight:650;margin:0 0 10px;text-wrap:balance}#tests h3{margin-top:32px}
+p{max-width:72ch;margin:0 0 12px}
+.meta{font-size:13px;color:var(--muted);margin:0}
+.deck{font-size:16px;color:var(--muted);max-width:68ch}
+code{font:12.5px var(--mono);color:var(--muted)}
+a{color:inherit;text-decoration-color:var(--line-strong);text-underline-offset:3px}
+a:hover{text-decoration-color:currentColor;color:var(--accent)}
+button{font:13px/1.4 var(--sans);padding:4px 12px;border:1px solid var(--line-strong);border-radius:6px;
+background:var(--paper);color:var(--ink);cursor:pointer;transition:border-color .15s,background .15s}
+button:hover{border-color:var(--muted)} button:active{background:var(--surface)}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+.warn{margin:0 0 14px;padding:8px 14px;border:1px solid var(--warn-line);border-radius:8px;background:var(--warn-soft)}
+.warn p{margin:0;font-size:13.5px;max-width:none} .warn summary{margin-top:6px;font-size:13px;color:var(--muted);cursor:pointer}
+.warn pre{max-height:280px;overflow:auto;margin:8px 0 0;padding:10px 12px;font:12px/1.5 var(--mono);
+white-space:pre-wrap;background:var(--paper);border:1px solid var(--line);border-radius:6px}
+.verdict{font-size:17px;line-height:1.5;max-width:66ch}
+.conclusion{padding:18px 0;border-top:1px solid var(--line)}
+.conclusion dl{display:grid;grid-template-columns:132px minmax(0,1fr);gap:8px 20px;margin:0;max-width:880px}
+.conclusion dt{font-size:13px;font-weight:600;color:var(--muted);padding-top:2px}
+.conclusion dd{margin:0;max-width:72ch}
+.check{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.check code{color:var(--ink);background:var(--surface);padding:3px 8px;border-radius:5px;overflow-wrap:anywhere}
+.evidence{font-size:13px;color:var(--muted);margin:10px 0 0}
+.byline{font-size:13px;color:var(--muted);margin:4px 0 0}
+.pending{color:var(--muted)} .pending p{max-width:66ch}
+ol.first{list-style:none;margin:12px 0 0;padding:0;counter-reset:first;max-width:880px}
+ol.first li{counter-increment:first;display:grid;grid-template-columns:28px minmax(0,1fr);gap:2px 10px;padding:12px 0;
+border-top:1px solid var(--line)}
+ol.first li::before{content:counter(first);font-weight:650;color:var(--muted);grid-row:span 3}
+ol.first .what{font-weight:600} ol.first .how{font-size:13px;color:var(--muted)}
+ol.first .reason{margin:4px 0 0;font-size:14px}
+.read{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px 48px;align-items:start}
+.read dl{display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px 16px;margin:0;font-size:14px}
+.read dt{font-weight:600;color:var(--muted)} .read dd{margin:0}
+.bars{display:grid;gap:14px;margin:0}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:baseline;font-size:14px}
+.bar b{font-weight:650} .bar .track{grid-column:1/-1;height:8px;border-radius:4px;background:var(--hot-soft);overflow:hidden}
+.bar .fill{display:block;height:100%;background:var(--good);border-radius:4px 0 0 4px}
+.scroll{overflow-x:auto;margin:16px 0}
+table{border-collapse:collapse;font-size:13.5px}
+th,td{padding:7px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+thead th{font-size:12px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line-strong);
+vertical-align:bottom}
+tr:hover td{background:var(--surface)} tr:target td{background:var(--accent-soft)}
+td.num{text-align:right} td.rule{white-space:normal;min-width:240px} td.rule code{font-size:11.5px}
+.areas td{vertical-align:top;white-space:normal} .areas td.part{min-width:250px;max-width:330px}
+.areas td.part span{display:block;font-size:12.5px;color:var(--muted);margin-top:2px}
+.areas td.where{max-width:190px;color:var(--muted)} .areas td.effect{max-width:380px;font-size:13px}
+.areas input,.scroll input{width:16px;height:16px}
+.impact{font-weight:550;max-width:none}
+.grid td{text-align:center;min-width:46px} .grid td.num{text-align:right} .grid td.zero{color:#66707C}
+.grid td.heat,.grid tr:hover td.heat{background:color-mix(in oklch,var(--hot) calc(var(--h)*100%),var(--cool));
+font-weight:600;border:2px solid var(--paper)}
+.grid td.hot{color:#fff}
+.gate,.signal,.act,.area-tag,.module-tag{display:inline-block;font-size:11.5px;font-weight:600;line-height:1;
+padding:4px 8px;border-radius:5px;white-space:nowrap}
+.gate{background:var(--ink);color:#fff}
+.signal{color:var(--signal);box-shadow:inset 0 0 0 1px var(--signal)}
+.area-tag{color:var(--muted);box-shadow:inset 0 0 0 1px var(--line-strong);font-weight:500}
+.module-tag{background:var(--surface);font-weight:500}
+.act{box-shadow:inset 0 0 0 1px var(--line-strong)} .act.fix{background:var(--hot-soft);color:var(--hot);box-shadow:none}
+.act.encode{background:var(--accent-soft);color:var(--accent);box-shadow:none}
+.act.prune{background:var(--surface);color:var(--muted);box-shadow:none}
+.act.strengthen{background:var(--warn-soft);color:var(--signal);box-shadow:none}
+.verdict-tag{font-size:12px;font-weight:600;padding:1px 7px;border-radius:4px;white-space:nowrap}
+.v-bug{background:var(--hot-soft);color:var(--hot)}.v-guarded,.v-false-positive{color:var(--good);box-shadow:inset 0 0 0 1px var(--good)}
+.v-real{background:var(--accent-soft);color:var(--accent)}.v-unknown{background:var(--warn-soft);color:var(--signal)}.v-none{color:var(--muted);box-shadow:inset 0 0 0 1px var(--line-strong);font-weight:500}
+.checked{margin:0 0 8px}
+#tests code,.summary td{overflow-wrap:anywhere}
+#tests pre{white-space:pre-wrap;font-size:12.5px;background:var(--surface);padding:8px 10px;border-radius:6px;margin:6px 0}.methods td{vertical-align:top}
+.cmd{display:flex;align-items:center;gap:10px;margin:16px 0;padding:8px 8px 8px 14px;background:var(--surface);
+border:1px solid var(--line);border-radius:8px}
+.cmd code{flex:1;color:var(--ink);overflow-wrap:anywhere}
+.filters{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;
+margin:16px 0 0;padding:10px 0;background:var(--paper);border-bottom:1px solid var(--line-strong);font-size:13px}
+.filters label{display:flex;gap:6px;align-items:center;color:var(--muted)}
+.filters select,.filters input{font:13px var(--sans);padding:3px 6px;border:1px solid var(--line-strong);
+border-radius:6px;background:var(--paper);color:var(--ink)} .filters input{flex:1;min-width:200px}
+details.cause{border-bottom:1px solid var(--line)}
+details.cause>summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:12px 0;cursor:pointer;
+list-style:none} details.cause>summary::-webkit-details-marker{display:none}
+details.cause>summary::before{content:'';width:7px;height:7px;border-right:2px solid var(--muted);
+border-bottom:2px solid var(--muted);transform:rotate(-45deg);margin:0 4px 0 2px;transition:transform .15s}
+details.cause[open]>summary::before{transform:rotate(45deg)}
+details.cause>summary b{font-weight:600} details.cause>summary:hover b{color:var(--accent)}
+details.cause>summary input{width:16px;height:16px;margin:0}
+.cause-of{font:12.5px var(--mono);color:var(--muted);overflow-wrap:anywhere}
+.tags{flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-left:45px}
+.count{font-weight:650;color:var(--hot)}
+button.link{border:0;padding:0;background:none;font:inherit;font-weight:600;color:var(--ink);text-decoration:underline;
+text-decoration-color:var(--line-strong);text-underline-offset:3px} button.link:hover{color:var(--accent)}
+.rule-body{padding:0 0 14px 19px} .why{background:var(--surface);border-radius:8px;padding:10px 14px;font-size:14px}
+.key{font-size:12.5px;color:var(--muted)}
+.rule-body ul{list-style:none;margin:0;padding:0}
+.rule-body li{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;padding:7px 0;font-size:13.5px;
+border-top:1px dashed var(--line)} .rule-body li:target{background:var(--accent-soft)}
+.rule-body li .detail{flex:1;min-width:280px}
+.small{font-size:12.5px;color:var(--muted)}
+.np{border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:14px 16px;margin:16px 0}
+.np-head{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.np-head h3{margin:0 0 4px} .np-head .lead{margin:0;max-width:72ch} #np-body{margin-top:14px}
+.np-ex{margin:0 0 18px} .np-ex figcaption{font-size:14px;margin:0 0 6px}
+.code{border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:0 0 8px;background:var(--paper)}
+.c-head{display:flex;gap:10px;align-items:center;padding:6px 12px;background:var(--surface);
+border-bottom:1px solid var(--line);font:12px var(--mono)} .c-file{flex:1;overflow-wrap:anywhere}
+.c-lang{color:var(--muted)} .c-body{overflow-x:auto} .c-body table{border-collapse:collapse;width:100%}
+.c-body td{padding:0 12px;font:12.5px/1.65 var(--mono);white-space:pre;vertical-align:top;border:0}
+.c-body td.ln{width:1%;text-align:right;color:var(--muted);user-select:none}
+.c-body tr.add td{background:#E8F4EC} .c-body tr.add td.ln{color:var(--good)}
+.c-body tr.rem td{background:var(--hot-soft)} .c-body tr.rem td.ln{color:var(--hot)}
+.c-body tr.hl td{background:var(--warn-soft)} .c-body mark{background:var(--warn-line);color:inherit;border-radius:3px}
+.c-pin{white-space:normal;font:13px/1.5 var(--sans);margin:4px 0 6px;padding:6px 10px;border-left:3px solid var(--accent);
+background:var(--accent-soft);border-radius:0 6px 6px 0} .c-pin b{margin-right:4px}
+.np-all summary{cursor:pointer;font-size:14px;margin:6px 0}
+@media(max-width:900px){.cols{grid-template-columns:1fr}}
+@media(max-width:760px){.wrap{padding:0 16px} .read{grid-template-columns:1fr}
+.lead-card,.cols2{grid-template-columns:1fr}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+table.stack thead{display:none}table.stack,table.stack tbody,table.stack tr,table.stack td,table.stack th{display:block}
+table.stack tr{padding:10px 0;border-bottom:1px solid var(--line)}
+table.stack td,table.stack th,.areas td.part,.areas td.where,.areas td.effect,.grid td{border:0;padding:2px 0;
+text-align:left;min-width:0;max-width:none;white-space:normal;background:none}
+table.stack td[data-label]::before{content:attr(data-label) ": ";color:var(--muted)}
+table.stack td{overflow-wrap:anywhere}
+table.grid.stack tr{display:flex;flex-wrap:wrap;gap:2px 14px}table.grid.stack th{flex-basis:100%}
+table.grid.stack td.zero,table.grid.stack td:empty{display:none}table.grid.stack td.hot{color:inherit}
+.conclusion dl{grid-template-columns:1fr;gap:2px} .conclusion dd{margin-bottom:8px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+"""
+
+PAGE_JS = r"""
+document.documentElement.classList.add('js');
+(() => {
+  const $ = id => document.getElementById(id);
+  const preview = $('np-toggle');
+  if (preview) preview.addEventListener('click', () => {
+    const open = $('np-body').hidden;
+    $('np-body').hidden = !open;
+    preview.setAttribute('aria-expanded', open);
+    preview.textContent = open ? 'Hide preview' : 'Preview null fixes';
+  });
+  const tabs = [...document.querySelectorAll('nav.tabs button')];
+  function activate(id) {
+    tabs.forEach(tab => { const on = tab.dataset.panel === id; tab.setAttribute('aria-selected', on); tab.tabIndex = on ? 0 : -1; });
+    document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('on', panel.id === id));
+  }
+  // Each tab, and Causes with its filters, is an entry in the history; typing in the search replaces the entry.
+  function remember(panel, replace) {
+    const chosen = new URLSearchParams();
+    if (panel === 'causes') Object.entries(filters).forEach(([key, control]) => control.value && chosen.set(key, control.value));
+    if (panel === 'apply') chosen.set('parts', boxes.filter(box => box.checked).map(box => box.value).join(','));
+    const hash = '#' + panel + (chosen.toString() ? '?' + chosen : '');
+    if (location.hash !== hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash);
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => { activate(tab.dataset.panel); remember(tab.dataset.panel); });
+    tab.addEventListener('keydown', event => {
+      const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+      if (step) { const next = tabs[(i + step + tabs.length) % tabs.length]; next.focus(); next.click(); }
+    });
+  });
+  // The header is tall: a panel opened from it would start below the fold and look like nothing happened.
+  const toPanel = id => { activate(id); document.querySelector('nav.tabs').scrollIntoView({block: 'start'}); };
+  document.querySelectorAll('[data-panel-link]').forEach(button =>
+    button.addEventListener('click', () => toPanel(button.dataset.panelLink)));
+  document.querySelectorAll('button[data-copy]').forEach(button => button.addEventListener('click', () => {
+    const source = $(button.dataset.copy), label = button.textContent;
+    navigator.clipboard.writeText(source.textContent).then(() => {
+      button.textContent = 'Copied';
+      setTimeout(() => button.textContent = label, 1500);
+    }).catch(() => getSelection().selectAllChildren(source));
+  }));
+  const boxes = [...document.querySelectorAll('input.area')];
+  function choose() {
+    const chosen = boxes.filter(box => box.checked).map(box => box.value);
+    const left = boxes.filter(box => !box.checked).map(box => box.value);
+    let frozen = 0, marked = 0;
+    const modules = new Set();
+    chosen.forEach(area => {
+      const data = AREA_DATA[area];
+      if (area === 'null-safety') marked += data.findings; else frozen += data.findings;
+      data.modules.forEach(module => modules.add(module));
+    });
+    $('impact').textContent = !chosen.length ? 'Pick at least one part to apply.'
+      : 'Applying ' + chosen.length + ' of ' + boxes.length + ' parts records ' + frozen + ' of today’s violations'
+        + (chosen.includes('null-safety') ? ' and marks the failing methods of ' + marked + ' classes @NullUnmarked' : '')
+        + ', across ' + modules.size + ' modules. The build still passes; only new violations fail it.'
+        + (left.length ? ' Left out: ' + left.join(', ') + '.' : '');
+    $('apply-command').textContent = chosen.length
+      ? APPLY.apply + ' --areas ' + chosen.join(',') + ' && ' + APPLY.baseline : '';
+    $('apply-copy').disabled = !chosen.length;
+  }
+  boxes.forEach(box => box.addEventListener('change', () => { choose(); remember('apply', true); }));
+  choose();
+
+  const cards = [...document.querySelectorAll('details.cause')], picks = cards.map(card => card.querySelector('summary input'));
+  function pick() {
+    const ticked = picks.filter(box => box.checked);
+    $('command').textContent = ['/fix-audit', REPORT_PATH, ...ticked.map(box => box.value)].join(' ');
+    // A ticked cause stays in the command when a filter hides it, so the count says so.
+    const hidden = ticked.filter(box => box.closest('details.cause').hidden).length;
+    $('picked').hidden = !ticked.length;
+    $('picked').firstChild.textContent = ticked.length + ' selected' + (hidden ? ', ' + hidden + ' hidden by filters' : '') + '.';
+  }
+  picks.forEach(box => box.addEventListener('change', pick));
+  $('pick-clear').addEventListener('click', () => { picks.forEach(box => box.checked = false); pick(); });
+  document.querySelectorAll('button[data-pick]').forEach(button => button.addEventListener('click', () => {
+    const box = picks.find(box => box.value === button.dataset.pick);
+    if (box) { box.checked = true; pick(); button.textContent = 'Selected: see Findings'; }
+  }));
+  pick();
+  const module = $('filter-module'), harm = $('filter-harm'), action = $('filter-action'), review = $('filter-review');
+  const sort = $('filter-sort'), search = $('filter-text');
+  const perModule = new Map(cards.map(card => [card, Object.fromEntries(card.dataset.modules.split(' ')
+    .map(pair => [pair.slice(0, pair.lastIndexOf(':')), +pair.slice(pair.lastIndexOf(':') + 1)]))]));
+  const query = () => search.value.trim().toLowerCase();
+  // The one answer to "what does this card show": its findings in the chosen module, and of those, when the search
+  // doesn't name the cause itself, the ones whose text holds it. The count, the card's visibility and its rows all
+  // come from here, so they can't disagree.
+  function rows(card) {
+    const inModule = FINDINGS[card.id].filter(row => !module.value || row[1] === module.value), q = query();
+    return !q || card.dataset.text.includes(q) ? inModule
+      : inModule.filter(row => row[2].toLowerCase().includes(q));
+  }
+  function fill(card, all) {
+    const list = card.querySelector('ul[data-findings]'), found = rows(card), shown = all ? found : found.slice(0, 5);
+    card.querySelector('.why').textContent = RULES[card.dataset.rule] || '';
+    list.replaceChildren(...shown.map(([id, where, detail]) => {
+      const li = document.createElement('li'), tag = document.createElement('span');
+      const text = document.createElement('span'), code = document.createElement('code');
+      li.id = 'f-' + id; tag.className = 'module-tag'; tag.textContent = where;
+      text.className = 'detail'; text.textContent = detail; code.textContent = id;
+      li.append(tag, text, code); return li;
+    }));
+    if (shown.length < found.length) {
+      const li = document.createElement('li'), more = document.createElement('button');
+      more.type = 'button'; more.textContent = 'Show all ' + found.length;
+      more.addEventListener('click', () => fill(card, true));
+      li.append(more); list.append(li);
+    }
+  }
+  cards.forEach(card => card.addEventListener('toggle', () => {
+    if (card.open && !card.querySelector('ul[data-findings]').children.length) fill(card, false);
+  }));
+  function filter() {
+    let shown = 0, found = 0;
+    cards.forEach(card => {
+      const total = +card.dataset.count, count = rows(card).length;
+      const on = count > 0 && (!harm.value || card.dataset.harm === harm.value)
+        && (!action.value || card.dataset.action === action.value)
+        && (!review.value || card.dataset.review === review.value);
+      card.hidden = !on;
+      card.querySelector('summary .count').textContent = count < total ? count + ' of ' + total : total;
+      if (card.open) fill(card, false); else card.querySelector('ul[data-findings]').replaceChildren();
+      if (on) { shown++; found += count; }
+    });
+    $('filter-shown').textContent = shown + ' of ' + cards.length + ' causes, ' + found + ' findings';
+    pick();
+    $('no-cause').hidden = shown > 0;
+  }
+  function order() {
+    const weight = card => sort.value === 'spread' ? Object.keys(perModule.get(card)).length
+      : sort.value === 'churn' ? +card.dataset.churn : 0;
+    $('cause-list').append(...cards.slice().sort((a, b) => weight(b) - weight(a) || a.dataset.order - b.dataset.order));
+  }
+  // Causes keeps its filters in the address, so a filtered view can be shared, refreshed and returned to with Back.
+  const filters = {module, harm, action, review, q: search};
+  [module, harm, action, review].forEach(control => control.addEventListener('change', () => { filter(); remember('causes', true); }));
+  search.addEventListener('input', () => { filter(); remember('causes', true); });
+  sort.addEventListener('change', order);
+  // A harm row, a module in the grid or a rule in Tests opens Causes filtered to it.
+  document.querySelectorAll('button[data-module], button[data-harm]').forEach(button => button.addEventListener('click', () => {
+    module.value = button.dataset.module || ''; harm.value = button.dataset.harm || '';
+    action.value = review.value = ''; search.value = button.dataset.search || ''; filter(); toPanel('causes'); remember('causes');
+  }));
+  filter();
+  // Evidence links point at a cause, or at a finding inside one: open its card, with every finding drawn.
+  const home = {};
+  Object.entries(FINDINGS).forEach(([key, found]) => found.forEach(row => home[row[0]] = key));
+  function reveal(id) {
+    if (tabs.some(tab => tab.dataset.panel === id)) return toPanel(id);
+    const card = $(id.startsWith('f-') ? home[id.slice(2)] : id);
+    if (card && card.matches('details.cause')) {
+      if (card.hidden || id.startsWith('f-') && !rows(card).some(row => 'f-' + row[0] === id)) {
+        module.value = harm.value = action.value = review.value = search.value = ''; filter();
+      }
+      fill(card, true); card.open = true;
+    }
+    const target = $(id), panel = target && target.closest('.panel');
+    if (panel) activate(panel.id);
+    if (target) target.scrollIntoView({block: 'center'});
+  }
+  // Links within the page open the tab that holds their target, even when the hash is already the same, and Back
+  // returns to where the link was.
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link) return;
+    event.preventDefault();
+    if (location.hash !== link.getAttribute('href')) history.pushState(null, '', link.getAttribute('href'));
+    // #causes?review=open is a filtered view, read the way a refresh reads it.
+    if (link.getAttribute('href').includes('?')) restore(); else reveal(decodeURIComponent(link.getAttribute('href').slice(1)));
+  });
+  // #causes?module=orders&q=clock: a tab with its filters; any other hash is a tab, a cause or a finding.
+  function restore() {
+    const [target, params] = location.hash.slice(1).split('?');
+    if (!target) return activate(tabs[0].dataset.panel);
+    if (target === 'causes') {
+      const chosen = new URLSearchParams(params || '');
+      Object.entries(filters).forEach(([key, control]) => control.value = chosen.get(key) || '');
+      filter();
+    }
+    const parts = new URLSearchParams(params || '').get('parts');
+    if (target === 'apply' && parts !== null) {
+      boxes.forEach(box => box.checked = parts.split(',').includes(box.value));
+      choose();
+    }
+    reveal(decodeURIComponent(target));
+  }
+  addEventListener('popstate', restore);
+  restore();
+})();
+"""
+
+# The rows at the top of the page, worst first: what goes wrong if a cause is left. Each part of the harness lands in one.
+HARM = {"bug": ("Confirmed bugs", "Causes the agent read the code behind and found a bug in. Each card is named by "
+                                     "what goes wrong; the rule that found it is inside."),
+        "t1": ("Can misbehave at runtime", "Spring and JPA patterns that compile, then can fail, leak or run twice in "
+                                           "production. Each is a match, not a confirmed bug: the code may guard it "
+                                           "another way."),
+        "t2": ("Blocks safe change", "Modules use each other's internals, so changing one breaks another."),
+        "t3": ("NullAway can't prove null-safe", "NullAway can't prove these classes never dereference null: a "
+                                                "missing @Nullable as often as a real null bug."),
+        "t4": ("Tests can't be trusted", "Tests that pass while the code is wrong, sleep, or read the wall clock."),
+        "t5": ("Shape", "Design and observability rules: harder to change or to watch; not urgent."),
+        "t6": ("Comments", "Comments to prune, and rules written in prose to encode as tests.")}
+HARM_OF = {"correctness": "t1", "modules": "t2", "null-safety": "t3", "tests": "t4", "determinism": "t4",
+           "design": "t5", "observability": "t5", "comments": "t6"}
+TEST_GROUPS = {
+    "wrong": ("Tests that may not catch a bug", "in tests that may not catch a bug",
+              "What the scan saw: no recognized assertion, a value that also appears in a stub, an exception "
+              "swallowed or accepted whatever its type, or a skip. Read each before changing it: some protect a "
+              "contract through a stub or a rule check. Strengthen the ones that check nothing; deleting one loses "
+              "the bug it could catch."),
+    "slow": ("Slow or flaky tests", "in tests that slow CI or fail at random",
+             "A test that sleeps is slow when the wait is long and flaky when it is short: wait for the condition."),
+    "control": ("Code a test can't control", "in production code a test can't control",
+                "Production code that reads the wall clock or starts its own threads, so a test can't fix the time or "
+                "wait for the work. Inject a Clock or an executor.")}
+SLOW_TEST_RULES = {"testsWaitForWhatTheyNeed"}
+
+
+def test_group(key: str) -> str:
+    """Which part of the Tests tab a test-tier rule belongs to."""
+    name = key.rsplit(".", 1)[-1]
+    if name in SLOW_TEST_RULES:
+        return "slow"
+    return "control" if "." in key and rule_area(key.split(".")[0], name) == "determinism" else "wrong"
+
+
+STARTERS = ["Which of these findings point at a real bug, not style?",
+            "What should we apply first, and what should wait?",
+            "What can't this assessment see that I should worry about?"]
+FRACTIONS = ((0.9, "almost all of them"), (0.6, "most of them"), (0.45, "about half of them"),
+             (0.3, "about a third of them"), (0.2, "about a quarter of them"))
+
+
+def inline(text: str) -> str:
+    """Escaped text with `code` spans: all the formatting the agent's conclusions need."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text))
+
+
+def excerpt(report: dict, where: str, around: int = 3) -> str:
+    """The lines around path:line in the assessed commit, that line marked; nothing when there is no line to show."""
+    match = re.fullmatch(r"(.+?):(\d+)", where or "")
+    if not match or not report.get("revision") or not source_file(report, match.group(1)):
+        return ""
+    path, line = match.group(1), int(match.group(2))
+    shown = run(["git", "show", f"{report['revision']}:./{path}"], Path(report.get("project_path", ".")))
+    lines = shown.stdout.splitlines()
+    if shown.returncode or not 1 <= line <= len(lines):
+        return ""
+    rows = "".join(f'<li{" class=at" if number == line else ""}><span>{number}</span>{html.escape(lines[number - 1])}</li>'
+                   for number in range(max(line - around, 1), min(line + around, len(lines)) + 1))
+    return (f'<figure class="excerpt"><figcaption class="file"><span>{html.escape(Path(path).name)}</span>'
+            f'<span>line {line} at {html.escape(report["commit"])}</span></figcaption><ol>{rows}</ol></figure>')
+
+
+def source_file(report: dict, name: str) -> bool:
+    """Whether name is a file of the assessed project, relative to it: what the agent read when no finding points at a
+    bug it found."""
+    if not isinstance(name, str) or not name:
+        return False
+    root = Path(report.get("project_path", ".")).resolve()
+    path = (root / name).resolve()
+    if not path.is_relative_to(root):
+        return False
+    if report.get("revision"):
+        # In the assessed commit, not on disk: a file added or deleted since is not what was assessed.
+        relative = path.relative_to(root).as_posix()
+        return run(["git", "cat-file", "-e", f"{report['revision']}:./{relative}"], root).returncode == 0
+    return path.is_file()
+
+
+VERDICTS = {"bug": "Bug", "real": "Improvement", "guarded": "Already guarded", "false-positive": "Not a problem here",
+            "unknown": "Needs review"}
+KIND_LABEL = {"gate": "build rule", "signal": "potential issue"}
+ACTION_LABEL = {"fix": "fix", "encode": "enforce with a test", "strengthen": "strengthen the test",
+                "prune": "remove comments"}
+# What the Findings tab's review filter and the overview's counts group the verdicts into.
+REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "ruled-out": "Ruled out", "open": "Awaiting review"}
+
+
+def review_of(check: dict | None) -> str:
+    verdict = (check or {}).get("verdict", "unknown")
+    return {"guarded": "ruled-out", "false-positive": "ruled-out", "unknown": "open"}.get(verdict, verdict)
+LARGEST_TO_CHECK = 5
+
+
+def must_check(report: dict) -> list[str]:
+    """The causes the agent reads the code behind before the page is drawn: every one that can misbehave at runtime,
+    and the largest. A rule match is not a bug, and these are the ones a reader acts on first."""
+    grouped = causes(report["findings"])
+    wanted = [entry["id"] for entry in grouped if HARM_OF[entry["area"]] == "t1"]
+    # By size alone: the cards put gates before signals, and a 100-finding signal cause is still among the largest.
+    largest = sorted(grouped, key=lambda entry: -entry["count"])[:LARGEST_TO_CHECK]
+    return wanted + [entry["id"] for entry in largest if entry["id"] not in wanted]
+
+
+def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
+    """The agent's conclusions.json beside the report, and what is wrong with it. Evidence must name a work item, a
+    finding or a rule of this report, or a file of the project, so a claim on the page always leads back to something
+    a reader can check."""
+    path = folder / "conclusions.json"
+    if not path.exists():
+        return {}, []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        return {}, [f"conclusions.json is not JSON: {error}"]
+    if not isinstance(data, dict):
+        return {}, ["conclusions.json must be an object"]
+    items = {item["id"] for item in report["work_items"]} | {entry["id"] for entry in causes(report["findings"])}
+    known = items | {f["id"] for f in report["findings"]} | {f["rule"] for f in report["findings"]}
+    problems = [f"unknown field {key}" for key in sorted(set(data) - {"author", "verdict", "conclusions", "first",
+                                                                       "questions", "checked", "commit"})]
+    checked = data.get("checked", [])
+    if not isinstance(checked, list):
+        problems.append("checked: a list of {id, verdict, why, where}")
+        checked = []
+    cause_ids = {entry["id"] for entry in causes(report["findings"])}
+    for number, entry in enumerate(checked, 1):
+        if not isinstance(entry, dict):
+            problems.append(f"checked {number}: must be an object")
+            continue
+        problems += [f"checked {number}: unknown field {key}" for key in sorted(set(entry) - {"id", "verdict", "why",
+                                                                                               "where"})]
+        if entry.get("id") not in cause_ids:
+            problems.append(f"checked {number}: id {entry.get('id')} is not a cause of this report")
+        if entry.get("verdict") not in VERDICTS:
+            problems.append(f"checked {number}: verdict must be one of {', '.join(VERDICTS)}")
+        if not str(entry.get("why", "")).strip():
+            problems.append(f"checked {number}: why is required: what in the code settles it")
+        where = re.sub(r":\d+$", "", str(entry.get("where", "")))
+        if entry.get("verdict") != "unknown" and not source_file(report, where):
+            problems.append(f"checked {number}: where must be a file of the project, path:line, that shows the verdict")
+    done = {entry.get("id") for entry in checked if isinstance(entry, dict)}
+    problems += [f"checked: no verdict for {name}; every runtime cause and the {LARGEST_TO_CHECK} largest need one "
+                 "(unknown is a verdict)" for name in must_check(report) if name not in done]
+    if not str(data.get("verdict", "")).strip():
+        problems.append("verdict: say in one or two sentences what this codebase needs")
+    conclusions = data.get("conclusions", [])
+    if not isinstance(conclusions, list) or len(conclusions) > 3:
+        problems.append("conclusions: a list of at most three")
+        conclusions = []
+    for number, entry in enumerate(conclusions, 1):
+        if not isinstance(entry, dict):
+            problems.append(f"conclusion {number}: must be an object")
+            continue
+        problems += [f"conclusion {number}: {field} is required" for field in ("title", "seen", "why", "evidence")
+                     if not entry.get(field)]
+        problems += [f"conclusion {number}: unknown field {key}" for key in
+                     sorted(set(entry) - {"title", "seen", "why", "unknown", "check", "evidence"})]
+        problems += [f"conclusion {number}: evidence {name} is neither in report.json nor a file of the project"
+                     for name in entry.get("evidence", []) if name not in known and not source_file(report, name)]
+    first = data.get("first", [])
+    if not isinstance(first, list) or len(first) > 5:
+        problems.append("first: a list of at most five")
+        first = []
+    findings = {f["id"] for f in report["findings"]}
+    for number, entry in enumerate(first, 1):
+        if (not isinstance(entry, dict) or not str(entry.get("why", "")).strip()
+                or (entry.get("item") not in items | findings
+                    and not source_file(report, re.sub(r":\d+$", "", str(entry.get("item")))))):
+            problems.append(f"first {number}: needs a cause, a work item, a finding id or a file of the project, and "
+                            "a why")
+            continue
+        problems += [f"first {number}: unknown field {key}" for key in sorted(set(entry) - {"item", "why", "title"})]
+        if "title" in entry and not (isinstance(entry["title"], str) and entry["title"].strip()):
+            problems.append(f"first {number}: title, when given, is the action in a few words")
+    questions = data.get("questions", [])
+    if not isinstance(questions, list) or len(questions) > 3 or not all(isinstance(q, str) for q in questions):
+        problems.append("questions: at most three strings")
+    return data, problems
+
+
+def violations(count: int) -> str:
+    return "violation is" if count == 1 else f"{count} violations are"
+
+
+def effect(area: str, found: int, rules: int, assessed: bool = True) -> str:
+    """What applying one part of the harness does to the project, in the reader's words."""
+    if not assessed:
+        return ("Not assessed: this part needs Spring Boot 4, so nothing is recorded for it yet."
+                if area == "observability" else "Not assessed: the build didn't run.")
+    if area == "modules":
+        return (f"Adds ModuleBoundariesTests and Spring Modulith's test starter. Today's {violations(found)} "
+                "recorded in modulith_store; a new one fails the build. Left out, tests that use @ApplicationModuleTest "
+                "need the starter in the project's own build file.")
+    if area == "null-safety":
+        return (f"Adds NullAway to the compile, so new code is checked. The {found} classes it rejects today get "
+                "@NullUnmarked on their failing methods. Left out, NullAway checks only packages you mark @NullMarked.")
+    if area == "comments":
+        return "Nothing to install: these are heuristics. Hand them to fix-audit to prune or encode."
+    today = (f"Today's {violations(found)} frozen in archunit_store; a new one fails the build." if found
+             else "Nothing breaks them today; a new violation fails the build.")
+    return (f"Adds {rules} rules. {today}"
+            +(" Also adds the observability pack: dependencies, safe defaults, a local Grafana stack."
+               if area == "observability" else ""))
+
+
+def headline(report: dict, catalog: dict) -> tuple[str, str]:
+    """One claim for the top of the page, and the line under it with what the claim rests on."""
+    gates = [finding for finding in report["findings"] if finding["kind"] == "gate"]
+    if not gates:
+        title = ("The build didn't run, so this shows comment signals only" if report["build_note"]
+                 else "Nothing breaks the harness's rules today")
+        return title, f"{len(report['findings'])} comment signals across {len(report['modules'])} modules."
+    module, count = Counter(finding["module"] for finding in gates).most_common(1)[0]
+    share = next((words for floor, words in FRACTIONS if count / len(gates) >= floor), f"{count} of them")
+    share = "all of them" if count == len(gates) else share
+    rules = Counter(rule_key(finding) for finding in gates).most_common(3)
+    largest = "; ".join(f"{catalog.get(key, {}).get('title', key).rstrip('.')} ({count})" for key, count in rules)
+    claim = (f"1 rule violation today, in {module}" if len(gates) == 1
+             else f"{len(gates)} rule violations today, {share} in {module}")
+    return claim, f"Largest: {largest}."
+
+
+def render(report: dict, conclusions: dict | None = None) -> str:
+    """A page that needs nothing from the network, read top down: what is wrong and what to do first (the claim, the
+    agent's conclusions and first steps), the causes, one card each, filtered by module, part, action or a search and
+    sorted, with their findings drawn on demand, the module grid that sets the module filter, the parts of the harness
+    to apply, and what the assessment read."""
+    conclusions = conclusions or {}
+    rows = report["modules"]
+    # Shaded per column: one module with 2,000 findings in one part would otherwise wash out every other cell.
+    peaks = {area: max([row["areas"][area] for row in rows] + [1]) for area in AREAS}
+    gates = [finding for finding in report["findings"] if finding["kind"] == "gate"]
+    catalog = rule_catalog()
+    rule_counts = Counter(entry["area"] for key, entry in catalog.items() if key not in FIXED_RULES)
+    items = {item["id"]: item for item in report["work_items"]}
+    checks = {entry["id"]: entry for entry in conclusions.get("checked", [])}
+
+    def harm_of(entry: dict) -> str:
+        """A cause's row: Confirmed bugs once the agent found one behind it, else its rule's area."""
+        return "bug" if checks.get(entry["id"], {}).get("verdict") == "bug" else HARM_OF[entry["area"]]
+
+    # Worst harm first, and largest first within it: the order of the cards and of the first steps.
+    grouped = sorted(causes(report["findings"]), key=lambda entry: list(HARM).index(harm_of(entry)))
+    cause_by_id = {entry["id"]: entry for entry in grouped}
+    home = {name: entry["id"] for entry in grouped for name in entry["findings"]}
+
+    def card_of(name: str) -> str:
+        """The cause card a work item, a finding or a rule is shown in: a work item's largest cause, a rule's largest."""
+        if name in items:
+            return Counter(home[finding] for finding in items[name]["findings"]).most_common(1)[0][0]
+        return home.get(name) or next(entry["id"] for entry in grouped
+                                      if name in (entry["rule"], rule_key(entry)))
+
+    def title(finding: dict) -> str:
+        """What is wrong: a signal's title already says, a gate rule's title is the rule, so it is named as broken."""
+        rule = catalog.get(rule_key(finding), {})
+        return rule.get("problem") or rule.get("title", finding["rule"])
+
+    def cause_title(entry: dict) -> str:
+        """A confirmed bug is named by what goes wrong, the first sentence of the agent's check; others by the rule."""
+        if harm_of(entry) != "bug":
+            return title(entry)
+        sentence = re.split(r"(?<=[.!?])\s", checks[entry["id"]]["why"].strip(), maxsplit=1)[0]
+        return clip(sentence.replace("`", "").rstrip("."), 140)
+
+    def cause_label(entry: dict) -> str:
+        """The rule and what one change fixes; a confirmed bug's sentence already says what is wrong, so it stands alone."""
+        return cause_title(entry) if harm_of(entry) == "bug" else f'{title(entry)}: {entry["cause"]}'
+
+    def spread_of(entry: dict) -> str:
+        count, modules = len(entry["modules"]), list(entry["modules"])
+        return (", ".join(modules) if count <= 3 else
+                f'{", ".join(modules[:3])} and {count - 3} more modules')
+
+    def cell(count: int, area: str) -> str:
+        if not count:
+            return f'<td class="zero" data-label="{area}">0</td>'
+        heat = 0.12 + 0.88 * count / peaks[area]
+        return (f'<td class="heat{" hot" if heat > 0.5 else ""}" style="--h:{heat:.2f}" data-label="{area}">'
+                f'{count}</td>')
+
+    def evidence_link(name: str) -> str:
+        if name in cause_by_id:
+            entry = cause_by_id[name]
+            return f'<a href="#{name}">{html.escape(cause_label(entry))} ({entry["count"]})</a>'
+        if name in items:
+            return (f'<a href="#{card_of(name)}">{html.escape(title(items[name]))} in '
+                    f'{html.escape(items[name]["module"])}</a>')
+        finding = next((f for f in report["findings"] if f["id"] == name), None)
+        if finding:
+            return f'<a href="#f-{name}">{html.escape(clip(shorten(finding["detail"]), 80))}</a>'
+        sample = next((f for f in report["findings"] if f["rule"] == name), None)
+        if sample:
+            return f'<a href="#{card_of(name)}">{html.escape(title(sample))}</a>'
+        return f"<code>{html.escape(name)}</code>"
+
+    claim, deck = headline(report, catalog)
+    title_html, verdict = html.escape(claim), conclusions.get("verdict", "")
+    if verdict:
+        # The agent's verdict leads; the counted claim, which can't weigh one finding against another, moves under it.
+        lead = re.match(r"(.+?[.!?])(?:\s+(.*))?$", verdict.strip(), re.S)
+        title_html, verdict = (inline(lead.group(1)), lead.group(2) or "") if lead else (inline(verdict), "")
+        # The verdict weighs only the causes the agent read, so it carries that limit where it is read.
+        title_html += f' <span class="small">({len(checks)} of {len(causes(report["findings"]))} causes checked)</span>'
+        # The tiles carry the counts the claim gave, so the header keeps only the agent's words.
+        deck = ""
+    if conclusions:
+        blocks = []
+        for entry in conclusions.get("conclusions", []):
+            # Collapsed: the titles read as a list, and each opens on what was seen and why it matters.
+            fields = [("Seen", inline(entry["seen"])), ("Why it matters", inline(entry["why"]))]
+            if entry.get("unknown"):
+                fields.append(("Not known", inline(entry["unknown"])))
+            if entry.get("check"):
+                check_id = f"check-{len(blocks)}"
+                fields.append(("To check", f'<span class="check"><code id="{check_id}">{html.escape(entry["check"])}'
+                                           f'</code><button type="button" data-copy="{check_id}">Copy</button></span>'))
+            blocks.append(
+                f'<details class="conclusion"><summary>{inline(entry["title"])}</summary><dl>'
+                + "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in fields)
+                + '</dl><p class="evidence">Evidence: ' + ", ".join(evidence_link(name) for name in entry["evidence"])
+                + "</p></details>")
+        concluded = ((f'<p class="verdict">{inline(verdict)}</p>' if verdict else "") + "".join(blocks)
+                     + f'<p class="byline">Written by {html.escape(conclusions.get("author", "the agent"))} after '
+                       'reading this report and the code. Each conclusion links the findings or files it rests on.</p>')
+    else:
+        concluded = ('<div class="pending"><p>Nothing yet. What follows is what the build measured; the agent adds what '
+                     'it means once it has read the code behind it. Ask it to write the conclusions for this '
+                     'assessment.</p></div>')
+
+    by_id = {f["id"]: f for f in report["findings"]}
+
+    def step(name: str, named: str = "") -> tuple[str, str, str | None, str]:
+        """A first step's link, what it is, the cause card it opens, and where it lives."""
+        if name in cause_by_id:
+            entry = cause_by_id[name]
+            where = (html.escape(spread_of(entry)) if harm_of(entry) == "bug" else
+                     f'{len(entry["modules"])} {"module" if len(entry["modules"]) == 1 else "modules"}')
+            return (f'<a class="what" href="#{name}">{html.escape(named or cause_label(entry))}</a>',
+                    f'{entry["count"]} {"finding" if entry["count"] == 1 else "findings"} in {where}', name,
+                    checks.get(name, {}).get("where", ""))
+        if name in items:
+            item, card_id = items[name], card_of(name)
+            return (f'<a class="what" href="#{card_id}">{html.escape(named or title(item))}</a>',
+                    f'{item["action"]} in {html.escape(item["module"])}, {item["count"]} '
+                    f'{"finding" if item["count"] == 1 else "findings"}', card_id,
+                    checks.get(card_id, {}).get("where", ""))
+        if name in by_id:
+            finding = by_id[name]
+            return (f'<a class="what" href="#f-{name}">{html.escape(named or clip(shorten(finding["detail"]), 100))}</a>',
+                    f'{html.escape(title(finding))} in {html.escape(finding["module"])}', home[name],
+                    checks.get(home[name], {}).get("where", ""))
+        return (f'<code class="what">{html.escape(named or name)}</code>',
+                "found by reading the code; no check here points at it", None, name)
+
+    def first_step(name: str, why: str, named: str = "") -> str:
+        what, how, _, _ = step(name, named)
+        return ("<li>" + what + f'<span class="how">{how}</span>'
+                + (f'<p class="reason">{inline(why)}</p>' if why else "") + "</li>")
+
+    def lead(name: str, why: str, named: str) -> str:
+        """The first step as the page's lead: the action, why, and the code it points at in the assessed commit."""
+        what, how, card_id, where = step(name, named)
+        check = checks.get(card_id or "")
+        tag = (f'<span class="verdict-tag v-{check["verdict"]}">{VERDICTS[check["verdict"]]}</span>' if check else "")
+        heading = re.sub(r'^<(a|code) class="what"', r'<\1', what)
+        pick_button = (f'<button type="button" class="btn" data-pick="{card_id}">Select for fix</button>'
+                       if card_id else "")
+        review = (f'<a class="btn primary" href="#{card_id}">Review the evidence</a>' if card_id else "")
+        asked = (about(card_id, f"First recommendation: {named or card_id}", named or card_id)
+                 if card_id else "")
+        return (f'<div class="lead-card" {asked}><div class="lead-text"><p class="kicker">First recommendation {tag}</p>'
+                f'<h2>{heading}</h2><p class="how">{how}</p>'
+                + (f'<p>{inline(why)}</p>' if why else "")
+                + f'<p class="actions">{review}{pick_button}{agent_acts(("explain", "fix")) if card_id else ""}</p></div>'
+                f'{excerpt(report, where)}</div>')
+
+    chosen = [(entry["item"], entry["why"], entry.get("title", "")) for entry in conclusions.get("first", [])]
+    picked_by = "Picked by the agent." if chosen else "Worst harm first, until the agent ranks them."
+    if not chosen:
+        chosen = [(entry["id"], "", "") for entry in grouped[:5]]
+    first = "".join(first_step(name, why, named) for name, why, named in chosen[1:])
+    lead_card = lead(*chosen[0]) if chosen else '<p class="lead">No findings.</p>'
+    checked_count = sum(1 for entry in grouped if entry["id"] in checks)
+    bugs = sum(1 for entry in grouped if review_of(checks.get(entry["id"])) == "bug")
+    still_open = len(grouped) - checked_count
+    coverage = (f'<div class="card coverage"><h2>Review coverage <span>{checked_count} / {len(grouped)} causes</span></h2>'
+                f'<span class="meter"><span style="width:{100 * checked_count / max(len(grouped), 1):.1f}%"></span></span>'
+                + (f'<p>{"No runtime bug was" if not bugs else str(bugs) + (" bug was" if bugs == 1 else " bugs were")} '
+                   f'confirmed in the {checked_count} reviewed {"cause" if checked_count == 1 else "causes"}.'
+                   + (f' The other {still_open} still need review.' if still_open else "") + "</p>"
+                   if checked_count else "<p>No cause has been checked against the code yet.</p>")
+                + '<p><a href="#causes?review=open">Inspect the causes awaiting review</a></p>'
+                '<p><a href="#blind">What this assessment can\'t see</a></p></div>')
+
+    classes = report.get("main_classes", 0)
+    rejected = sum(1 for finding in gates if finding["area"] == "null-safety")
+    clean_modules = sum(1 for row in rows if not row["gate_findings"])
+    archunit = [key for key in catalog if key not in FIXED_RULES]
+    broken = {rule_key(finding) for finding in gates} & set(archunit)
+    built = not report["build_note"]
+    bars = [("Modules with no rule violations", clean_modules, len(rows)),
+            ("ArchUnit rules nothing breaks", len(archunit) - len(broken), len(archunit))]
+    if classes:
+        bars.append(("Classes NullAway accepts", classes - rejected, classes))
+    # A build that didn't run found nothing; "7 of 7" there would read as a clean pass.
+    bar_html = "".join(
+        f'<div class="bar"><span>{label}</span><b>{good} of {total}</b>'
+        f'<span class="track"><span class="fill" style="width:{100 * good / max(total, 1):.1f}%"></span></span></div>'
+        if built else f'<div class="bar"><span>{label}</span><b>not run</b><span class="track"></span></div>'
+        for label, good, total in bars)
+    shapes = report.get("test_contexts", {})
+    # Each distinct test configuration starts its own Spring context: on most Spring suites that, not the number of
+    # tests, is what makes CI slow, and it is fixed without losing a test.
+    contexts = (f'{shapes["spring_test_classes"]} test files start a Spring context, with '
+                f'{shapes["distinct_contexts"]} distinct source configurations detected'
+                + (f' and {shapes["dirties_context"]} @DirtiesContext' if shapes["dirties_context"] else "")
+                + '. That is read from their annotations and @MockitoBean types, not measured: Spring may share or split '
+                'contexts differently. Its cache log, org.springframework.test.context.cache at DEBUG on a suite run, '
+                'gives the real count; fewer configurations start fewer contexts without losing a test.'
+                if shapes.get("spring_test_classes")
+                else "No test file starts a Spring context.")
+    read = (f'<dl><dt>Code</dt><dd>Commit <code>{html.escape(report["commit"])}</code> under '
+            f'<code>{html.escape(report["base_package"])}</code>: {classes} main classes in {len(rows)} modules. '
+            'Uncommitted changes are not included.</dd>'
+            '<dt>Gates</dt><dd>'
+            + ("The harness applied in a temporary worktree, and <code>baseline.py</code> recorded what fails: "
+               f"{len(archunit)} ArchUnit rules, Spring Modulith's boundary checks and NullAway."
+               if built else html.escape(report["build_note"].partition("\n")[0]))
+            + '</dd><dt>Signals</dt><dd>Comments, suppressions, tests that assert little, and Spring test contexts, '
+              f'read from the files; commits from the last {report["days"]} days.</dd>'
+            + '</dl>')
+
+    skipped = {"observability"} if re.match(r"[0-3]\.", report.get("boot_version", "")) else set()
+    area_data, area_rows, unassessed = {}, [], []
+    for area in AREAS:
+        # Only what applying records: a signal, such as a test that asserts nothing, isn't frozen by the gate.
+        mine = [finding for finding in report["findings"] if finding["area"] == area
+                and (finding["kind"] == "gate" or area == "comments")]
+        assessed = area == "comments" or built and area not in skipped
+        modules = sorted({finding["module"] for finding in mine})
+        area_data[area] = {"findings": len(mine), "modules": modules}
+        if not assessed:
+            unassessed.append((area, effect(area, 0, 0, False)))
+        # The observability pack changes what the app does at runtime, so the team opts into it.
+        box = ("" if area == "comments" else
+               f'<input type="checkbox" class="area" value="{area}"{"" if area == "observability" else " checked"}'
+               f' aria-label="Apply {area}">')
+        where = (", ".join(modules[:4]) + (f" and {len(modules) - 4} more" if len(modules) > 4 else "")) or "none"
+        area_rows.append(
+            f'<tr><td>{box}</td><td class="part"><b>{area}</b><span>{html.escape(AREA_ABOUT[area])}</span></td>'
+            f'<td class="num" data-label="Findings today">{len(mine) if assessed else "not run"}</td>'
+            f'<td class="where" data-label="Modules">{html.escape(where)}</td>'
+            f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed))}</td></tr>')
+    scripts = Path(report.get("assess_script", SCRIPTS / "assess.py")).parent
+    project_path = report.get("project_path", ".")
+    apply_commands = {"apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
+                      "baseline": f'python3 "{scripts / "baseline.py"}" "{project_path}"'}
+
+    churned = {row["module"]: row["churn"] for row in rows}
+    grid = "".join(
+        f'<tr {about("module:" + row["module"], "module " + row["module"], row["module"])}>'
+        f'<th scope="row"><button type="button" class="link" data-module="{html.escape(row["module"])}" '
+        f'title="Show the causes in {html.escape(row["module"])}">{html.escape(row["module"])}</button></th>'
+        f'<td class="num" data-label="recent changes">{row["churn"]}</td>'
+        f'<td class="num" data-label="test methods">{row["tests"]}</td>'
+        + "".join(cell(row["areas"][area], area) for area in AREAS)
+        + f'<td class="num" data-label="comment lines">'
+        f'{"–" if row["comment_density"] is None else format(row["comment_density"], ".0%")}</td>'
+        f'<td class="num" data-label="why comments">{row.get("decision_comments", 0)}</td>'
+        f'<td>{agent_acts(("explain", "question"))}</td></tr>'
+        for row in rows)
+
+    def card(order: int, entry: dict) -> str:
+        """One cause: what one change fixes. Its rule's reason and its findings are drawn from RULES and FINDINGS when
+        it opens; data-* carries what the filters, the sort and the search read."""
+        name, key, modules = entry["id"], rule_key(entry), entry["modules"]
+        named, kind, action, harm = cause_title(entry), entry["kind"], entry["action"], harm_of(entry)
+        tags = "".join(f'<span class="module-tag">{html.escape(module)} {count}</span>'
+                       for module, count in list(modules.items())[:3])
+        if len(modules) > 3:
+            tags += f'<span class="small">and {len(modules) - 3} more modules</span>'
+        searched = " ".join((named, entry["cause"], entry["rule"], name)).lower()
+        # A cause that is its one module would repeat the module's tag.
+        cause = ("" if list(modules) == [entry["cause"]] or harm == "bug"
+                 else f'<span class="cause-of">{html.escape(entry["cause"])}</span>')
+        check = checks.get(name)
+        if check:
+            where = f' <code>{html.escape(check["where"])}</code>' if check.get("where") else ""
+            verdict_tag = f'<span class="verdict-tag v-{check["verdict"]}">{VERDICTS[check["verdict"]]}</span>'
+            checked_note = f'<p class="checked"><b>Checked:</b> {inline(check["why"])}{where}</p>'
+        else:
+            verdict_tag = '<span class="verdict-tag v-none">Not checked</span>' if checks else ""
+            checked_note = ""
+        return (f'<details class="cause" id="{name}" data-order="{order}" data-harm="{harm}" '
+                f'data-action="{action}" data-review="{review_of(check)}" data-rule="{html.escape(key)}" '
+                f'data-count="{entry["count"]}" '
+                f'data-churn="{sum(churned.get(module, 0) for module in modules)}" '
+                f'data-modules="{html.escape(" ".join(f"{module}:{count}" for module, count in modules.items()))}" '
+                f'data-text="{html.escape(searched)}" '
+                f'{about(name, f"{named}: {entry["cause"]} ({entry["count"]} findings)", named)}>'
+                f'<summary><input type="checkbox" value="{name}" aria-label="Hand {name} to an agent">'
+                f'<span class="sw" style="background:var(--{harm})" title="{HARM[harm][0]}"></span>'
+                f'<span class="{kind}">{KIND_LABEL.get(kind, kind)}</span><b>{html.escape(named)}</b>'
+                f'{cause}<span class="count">{entry["count"]}</span>{verdict_tag}'
+                f'<span class="act {action}">{ACTION_LABEL.get(action, action)}</span><span class="area-tag">{entry["area"]}</span>'
+                f'{agent_acts(("explain",))}<span class="tags">{tags}</span></summary>'
+                f'<div class="rule-body">{checked_note}<p class="why"></p><p class="key">'
+                + (f'{html.escape(title(entry))} · ' if named != title(entry) else "")
+                + f'Rule <code>{html.escape(entry["rule"])}</code>'
+                f' · cause <code>{name}</code></p><ul data-findings="{name}"></ul></div></details>')
+
+    cards = "".join(card(order, entry) for order, entry in enumerate(grouped))
+    # The finding lines and the rules' reasons are drawn when a cause opens: thousands of rows made the page several MB.
+    listed = {entry["id"]: [[name, by_id[name]["module"], shorten(by_id[name]["detail"])] for name in entry["findings"]]
+              for entry in grouped}
+    reasons = {rule_key(entry): catalog.get(rule_key(entry), {}).get("why", "") for entry in grouped}
+
+    def options(values: list[tuple[str, str]], everything: str) -> str:
+        return f'<option value="">{everything}</option>' + "".join(
+            f'<option value="{html.escape(value)}">{html.escape(label)}</option>' for value, label in values)
+
+    in_module = Counter(by_id[name]["module"] for entry in grouped for name in entry["findings"])
+    filters = (
+        '<div class="filters" role="search" aria-label="Filter the causes">'
+        '<label>Module <select id="filter-module">'
+        + options([(row["module"], f'{row["module"]} ({in_module[row["module"]]})')
+                   for row in sorted(rows, key=lambda row: row["module"])], "all modules") + '</select></label>'
+        '<label>Harm <select id="filter-harm">'
+        + options([(key, label) for key, (label, _) in HARM.items()
+                   if any(harm_of(entry) == key for entry in grouped)], "any harm")
+        + '</select></label><label>Action <select id="filter-action">'
+        + options([(action, ACTION_LABEL[action]) for action in ("fix", "encode", "strengthen", "prune")
+                   if any(entry["action"] == action for entry in grouped)], "all actions")
+        + '</select></label><label>Review <select id="filter-review">'
+        + options([(key, label) for key, label in REVIEW.items()
+                   if any(review_of(checks.get(entry["id"])) == key for entry in grouped)], "any review")
+        + '</select></label><label>Sort <select id="filter-sort"><option value="order">worst harm first'
+        '</option><option value="spread">most modules</option><option value="churn">busiest modules</option>'
+        '</select></label><input type="search" id="filter-text" placeholder="Search causes and class names" '
+        'aria-label="Search causes and class names"><span class="small" id="filter-shown" aria-live="polite"></span>'
+        '</div>')
+    first_line, _, rest = report["build_note"].partition("\n")
+    note = (f'<div class="warn" role="note"><p>{html.escape(first_line)}</p></div>' if report["build_note"] else "")
+    if report.get("build_warning"):
+        note = f'<div class="warn" role="note"><p>{html.escape(report["build_warning"])}</p></div>' + note
+    busiest = rows[0]["module"] if rows else ""
+    start_here = (f"Start with module {busiest}: it changes most and breaks most rules" if busiest
+                  else "Nothing to start with")
+
+    tiers = {key: [entry for entry in grouped if harm_of(entry) == key] for key in HARM}
+    counts = {key: sum(entry["count"] for entry in mine) for key, mine in tiers.items()}
+
+    def tier_row(key: str) -> str:
+        label, meaning = HARM[key]
+        largest = tiers[key][0]
+        spread = len({module for entry in tiers[key] for module in entry["modules"]})
+        ruled_out = sum(entry["count"] for entry in tiers[key]
+                        if checks.get(entry["id"], {}).get("verdict") in ("guarded", "false-positive"))
+        ruled = f'<br><span class="small">{ruled_out} ruled out</span>' if ruled_out else ""
+        return (f'<tr class="{key}"><th><button type="button" data-harm="{key}"><span class="sw" '
+                f'style="background:var(--{key})"></span>{label}</button></th><td class="num">{counts[key]}{ruled}</td>'
+                f'<td>{html.escape(meaning)} {len(tiers[key])} {"cause" if len(tiers[key]) == 1 else "causes"} in '
+                f'{spread} {"module" if spread == 1 else "modules"}; largest: <a href="#{largest["id"]}">'
+                f'{html.escape(cause_label(largest))}</a> ({largest["count"]}).</td></tr>')
+
+    summary_rows = "".join(tier_row(key) for key in HARM if counts[key])
+    if unassessed:
+        summary_rows += (f'<tr class="t0"><th><button type="button" data-panel-link="blind"><span class="sw" '
+                         f'style="background:var(--t0)"></span>Not assessed</button></th><td class="num">'
+                         f'{len(unassessed)}</td><td>{"Parts" if len(unassessed) > 1 else "A part"} that didn\'t run '
+                         f'here: {", ".join(area for area, _ in unassessed)}. They are not passes.</td></tr>')
+    summary = ('<table class="summary"><thead><tr><th>Harm</th><th class="num">Findings</th><th>What it means</th>'
+               f'</tr></thead><tbody>{summary_rows}</tbody></table>' if summary_rows
+               else '<p class="lead">No findings.</p>')
+    reviews = Counter(review_of(checks.get(entry["id"])) for entry in grouped)
+    signals = len(report["findings"]) - len(gates)
+    tile_data = [(len(report["findings"]), f'Findings in {len(grouped)} {"cause" if len(grouped) == 1 else "causes"}',
+                  f'{len(gates)} from the build\'s rules, {signals} read from the code', "causes")]
+    tile_data += [(reviews[key], label + ("s" if reviews[key] != 1 and key in ("bug", "real") else ""), "",
+                   f"causes?review={key}")
+                  for key, label in REVIEW.items() if reviews[key] or key != "bug"]
+    tiles = "".join(f'<a class="tile{" hot" if href.endswith("bug") else ""}" href="#{href}"><b>{count}</b>'
+                    f'<span>{html.escape(label)}</span>{f"<small>{html.escape(note_)}</small>" if note_ else ""}</a>'
+                    for count, label, note_, href in tile_data)
+
+    test_rules = {group: defaultdict(list) for group in TEST_GROUPS}
+    for entry in (entry for entry in grouped if HARM_OF[entry["area"]] == "t4"):
+        test_rules[test_group(rule_key(entry))][rule_key(entry)].append(entry)
+    found = {group: sum(entry["count"] for mine in rules.values() for entry in mine)
+             for group, rules in test_rules.items()}
+
+    def test_table(rules: dict) -> str:
+        rows = "".join(
+            f'<tr><td>{html.escape(catalog.get(key, {}).get("title", key))}<br><code>{html.escape(key)}</code></td>'
+            f'<td class="num" data-label="Findings">{sum(entry["count"] for entry in mine)}</td>'
+            f'<td class="num" data-label="Causes">{len(mine)}</td>'
+            f'<td><button type="button" class="btn" data-harm="t4" data-search="{html.escape(key.lower())}">'
+            'Show causes</button></td></tr>'
+            for key, mine in sorted(rules.items(), key=lambda pair: -sum(entry["count"] for entry in pair[1])))
+        return ('<div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th class="num">Findings</th>'
+                f'<th class="num">Causes</th><th></th></tr></thead>{rows}</table></div>' if rows else "")
+
+    tests_lead = ", ".join(f"{found[group]} {TEST_GROUPS[group][1]}" for group in TEST_GROUPS if found[group])
+    tests_panel = (f'<p class="lead">{html.escape(tests_lead[0].upper() + tests_lead[1:])}.</p>' if tests_lead
+                   else '<p class="lead">No test findings.</p>')
+    # One row per flagged test method, with its body: a reader judges the test, not a count of it.
+    methods = [finding for finding in report["findings"] if finding["kind"] == "signal" and finding["area"] == "tests"]
+    method_rows = "".join(
+        f'<tr><td><details><summary><b>{html.escape(finding["detail"].split(": ", 1)[1])}</b></summary>'
+        f'<pre>{html.escape(finding.get("excerpt", ""))}</pre></details>'
+        f'<code>{html.escape(finding["detail"].split(": ", 1)[0])}</code></td>'
+        f'<td>{html.escape(title(finding))}</td><td>{html.escape(finding["module"])}</td>'
+        f'<td><a href="#f-{finding["id"]}">Open its cause</a></td></tr>' for finding in methods)
+    method_table = ('<div class="scroll"><table class="methods stack"><thead><tr><th>Test method</th><th>What the scan saw'
+                    f'</th><th>Module</th><th></th></tr></thead>{method_rows}</table></div>' if method_rows else "")
+    signal_rules = {rule_key(finding) for finding in methods}
+    for group, (heading, _, advice) in TEST_GROUPS.items():
+        extra = f"<p>{html.escape(contexts)}</p>" if group == "slow" else ""
+        if found[group] or extra:
+            rules = {key: mine for key, mine in test_rules[group].items() if key not in signal_rules}
+            tests_panel += (f'<h3>{heading}</h3><p class="lead">{html.escape(advice)}</p>{extra}'
+                            f'{method_table if group == "wrong" else ""}{test_table(rules)}')
+
+    blind = [(f"Part not assessed: {area}", reason) for area, reason in unassessed]
+    if report["build_note"]:
+        blind.insert(0, ("The build", first_line))
+    blind.append(("Behaviour", "How the code behaves when it runs, its configuration per environment, and whether the "
+                               "tests would catch a bug. Mutation testing answers the last one; this assessment ran no "
+                               "tests for it."))
+    blind_rows = "".join(f'<tr><th scope="row">{html.escape(what)}</th><td>{html.escape(why)}</td></tr>'
+                         for what, why in blind)
+    build_output = (f'<details class="output"><summary>Build output</summary><pre>{html.escape(rest)}</pre></details>'
+                    if rest else "")
+
+    tabs = [("start", "Overview", ""), ("causes", "Findings", len(grouped)), ("modules", "Modules", len(rows)),
+            ("tests", "Tests", sum(found.values())), ("apply", "Prevention", ""), ("blind", "Limits", len(blind))]
+    nav = "".join(f'<button type="button" role="tab" id="tab-{key}" data-panel="{key}" aria-controls="{key}">{label}'
+                  f'{f"<span class=c>{count}</span>" if count != "" else ""}</button>' for key, label, count in tabs)
+    data = json.dumps({"AREA_DATA": area_data, "APPLY": apply_commands, "FINDINGS": listed, "RULES": reasons,
+                       "REPORT_PATH": report.get("report_path", "report.json"),
+                       "STARTERS": conclusions.get("questions") or STARTERS}).replace("</", "<\\/")
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assessment: {html.escape(report["project"])}</title>
+<style>{PAGE_CSS}{AGENT_CSS}</style></head><body>
+<header><div class="wrap">
+<h1>Spring Boot assessment</h1>
+<p class="where">{html.escape(report["project"])} · commit <code>{html.escape(report["commit"])}</code> · {classes} main
+classes in {len(rows)} modules · assessed {html.escape(report["generated"])}</p>
+<p class="headline"><b>{title_html}</b> {html.escape(deck)}{ask_why(deck if conclusions.get("verdict") else claim + ". " + deck)}</p>
+<div class="tiles">{tiles}</div>
+{note}
+<nav class="tabs" role="tablist" aria-label="Report sections">{nav}</nav></div></header>
+<main class="wrap">
+<section class="panel" id="start" role="tabpanel" aria-labelledby="tab-start">
+{lead_card}
+<div class="cols2"><div class="card"><h2>Up next</h2><p class="lead">{picked_by}</p>
+<ol class="first">{first or '<li class="none">Nothing else yet.</li>'}</ol></div>{coverage}</div>
+<div class="brief"><h2>Reviewer conclusions</h2>
+{concluded}</div>
+<div><h2>Findings by harm</h2><div class="scroll">{summary}</div></div>
+<div><h2>What this assessment read</h2><p class="lead">What it did not read is not a pass: see Limits.</p>
+<div class="read">{read}<div class="bars">{bar_html}</div></div></div></section>
+<section class="panel" id="causes" role="tabpanel" aria-labelledby="tab-causes">
+<h2>Findings, by cause</h2>
+<p class="lead">One card per cause: what one change fixes, such as every use of one module's internal type, one package
+NullAway rejects, or one rule broken in one module, worst harm first. Open a card for the rule's reason and the
+findings. A build rule fails the build once the harness is applied; a potential issue is read from the code and only
+shown. Its action says what the change is: <b>fix</b> the code until the build passes, <b>enforce with a test</b> a rule
+written in a comment, with the <code>add-rule</code> skill, <b>remove comments</b> that only narrate or apologise,
+<b>strengthen the test</b> so it asserts an outcome. Tick the causes to hand to an agent, copy the command,
+and paste it into Claude Code (in Codex, start it with <code>$fix-audit</code>). The <code>fix-audit</code> skill comes
+with the harness: apply it first.</p>
+<div class="cmd"><code id="command">/fix-audit</code>
+<button class="primary" type="button" data-copy="command">Copy command</button></div>
+<p class="small" id="picked" aria-live="polite" hidden><span></span> <button type="button" id="pick-clear">Clear</button></p>
+{nullaway_preview_html(report.get("nullaway_preview"))}
+{filters}
+<div id="cause-list">{cards}</div>
+<p class="meta" id="no-cause" hidden>No cause matches these filters.</p></section>
+<section class="panel" id="modules" role="tabpanel" aria-labelledby="tab-modules">
+<h2>Modules</h2>
+<p class="lead">Busiest and most flagged first: recent changes counts commits in the last {report["days"]} days, and a module
+that changes often and breaks many rules is where a fix pays most.{ask_why(start_here)} Click a module to see its
+causes. Each column is shaded against its own largest count.</p>
+<div class="scroll"><table class="grid stack"><thead><tr><th scope="col">Module</th><th scope="col">Recent changes</th><th scope="col">Test methods</th>{"".join(f'<th scope="col">{area.capitalize()}</th>' for area in AREAS)}<th scope="col">Comment lines</th><th scope="col" title="Comments that give a reason the code can't show">Why comments</th><th scope="col"></th></tr></thead>
+{grid}</table></div></section>
+<section class="panel" id="tests" role="tabpanel" aria-labelledby="tab-tests">
+<h2>Tests</h2>
+{tests_panel}</section>
+<section class="panel" id="apply" role="tabpanel" aria-labelledby="tab-apply">
+<h2>Choose what to apply</h2>
+<p class="lead">Each part installs on its own; untick a part to leave it out of the command. Applying never breaks
+today's build: what fails today is recorded, and only new violations fail.</p>
+<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part</th><th scope="col">Findings today</th><th scope="col">Modules</th><th scope="col">When applied</th></tr></thead>
+{"".join(area_rows)}</table></div>
+<p class="impact" id="impact" aria-live="polite"></p>
+<div class="cmd"><code id="apply-command"></code>
+<button class="primary" type="button" data-copy="apply-command" id="apply-copy">Copy command</button></div></section>
+<section class="panel" id="blind" role="tabpanel" aria-labelledby="tab-blind">
+<h2>Limits</h2>
+<p class="lead">What this assessment could not read. None of these is a pass.</p>
+<table><tbody>{blind_rows}</tbody></table>{build_output}</section>
+</main>
+<script>const {{AREA_DATA, APPLY, FINDINGS, RULES, REPORT_PATH, STARTERS}} = {data}; window.STARTERS = STARTERS;{PAGE_JS}</script>
+{AGENT_PANEL}
+<script>{AGENT_JS}</script>
+</body></html>
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("project", nargs="?")
+    parser.add_argument("--out", help="Folder for report.json, and report.html once rendered; default: a new temp "
+                                      "folder")
+    parser.add_argument("--render", metavar="FOLDER",
+                        help="Write FOLDER/report.html from its report.json and the agent's conclusions.json, which "
+                             "must hold a verdict for each cause it has to check")
+    parser.add_argument("--days", type=int, default=90, help="How far back churn counts commits (default 90)")
+    parser.add_argument("--no-build", action="store_true", help="Skip the worktree build; report the signals only")
+    parser.add_argument("--check", metavar="ITEMS",
+                        help="Comma-separated cause or work item ids from --against: exit 1 unless each is fixed, with "
+                             "no new finding under its rule or in its modules and no test method lost there")
+    parser.add_argument("--against", metavar="REPORT", help="The report.json the --check items come from")
+    parser.add_argument("--judge", choices=["jev"],
+                        help="Also judge each one-line comment with TypeSafe's Jev: sends the comment and its line of "
+                             "code, string literals masked and never a configuration value, to api.typesafe.ai, so "
+                             "use it only where that is allowed. Needs TYPESAFE_API_KEY")
+    parser.add_argument("--brief", metavar="FOLDER",
+                        help="Print FOLDER/report.json as causes, one line and one example each: where an agent starts")
+    parser.add_argument("--show", nargs=2, metavar=("FOLDER", "ID"),
+                        help="Print every finding of one cause, work item or rule of FOLDER/report.json")
+    args = parser.parse_args()
+    if args.brief or args.show:
+        sys.stdout.reconfigure(encoding="utf-8")
+        folder = Path(args.brief or args.show[0])
+        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        print(brief(report) if args.brief else show(report, args.show[1]))
+        return
+    if args.render:
+        folder = Path(args.render)
+        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        conclusions, problems = read_conclusions(folder, report)
+        if not (folder / "conclusions.json").exists():
+            problems = [f"no conclusions.json: read the code behind {', '.join(must_check(report)) or 'the causes'} "
+                        "and write it first; the page shows what the agent checked, not rule matches alone"]
+        elif conclusions.get("commit") != report["commit"]:
+            problems.append(f"commit: {conclusions.get('commit')} is not the assessed commit {report['commit']}; "
+                            "check the code again for this one")
+        if problems:
+            sys.exit("ERROR: conclusions.json was not used:\n  " + "\n  ".join(problems))
+        (folder / "report.html").write_text(render(report, conclusions), encoding="utf-8")
+        print(f"Report: {(folder / 'report.html').resolve()}")
+        return
+    if not args.project:
+        parser.error("the project is required, unless --render")
+    if bool(args.check) != bool(args.against):
+        parser.error("--check and --against go together")
+    if args.judge and not os.environ.get("TYPESAFE_API_KEY"):
+        parser.error("--judge jev needs TYPESAFE_API_KEY in the environment")
+    if args.check and args.no_build:
+        parser.error("--check needs the build: a gate item can't be confirmed fixed without it")
+    sys.stdout.reconfigure(encoding="utf-8")
+    project = Path(args.project).resolve()
+    rev = run(["git", "rev-parse", "HEAD"], project)
+    if rev.returncode != 0:
+        sys.exit("ERROR: the project must be in a git repository with at least one commit.")
+    rev = rev.stdout.strip()
+    out = Path(args.out).resolve() if args.out else Path(tempfile.mkdtemp(prefix="springboot-assess-"))
+    detectors = ["patterns"] + ([] if args.no_build else ["gates"])
+    with snapshot(project, rev) as source:
+        base = base_package(source)
+        candidates = [] if args.judge else None
+        comments, density = comment_signals(source, base, candidates)
+        signals = comments + test_signals(source, base)
+        facts = {"boot_version": boot_version(source), "test_contexts": test_contexts(source),
+                 "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
+                     "*.java")), "tests": test_counts(source, base)}
+        # The gates change the checkout, so they run after everything else has read it.
+        findings, note, warning = ([], "The build was skipped (--no-build), so there are no gate findings.", "")             if args.no_build else assess_gates(source, base, out / "build.log")
+        # One more compile in the baselined worktree, for the page's preview; --check only compares findings.
+        preview = (nullaway_preview(source) if not (args.no_build or note or args.check)
+                   and any(finding["rule"] == "NullAway" for finding in findings) else None)
+    findings += signals
+    churned = churn(project, base, args.days, rev)
+    if args.judge:
+        try:
+            answers = jev.judge(candidates, os.environ["TYPESAFE_API_KEY"], out / "jev-judgments.json")
+            findings += judged_signals(candidates, answers, findings)
+            detectors.append("jev")
+            sent = (f"{len(candidates)} one-line comments, each with the line of code it sits on, were sent to "
+                    f"TypeSafe's Jev to judge; a category it gives {jev.THRESHOLD} or more is a finding.")
+        except (OSError, KeyError, ValueError) as error:
+            sent = f"Judging the comments with Jev failed ({error}); the comment findings are the patterns' alone."
+        warning = " ".join(filter(None, (warning, sent)))
+    report = {"project": project.name, "project_path": str(project), "assess_script": str(Path(__file__).resolve()),
+              "report_path": str(out / "report.json"), "commit": rev[:7], "revision": rev,
+              "base_package": base, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+              "days": args.days, "build_note": note, "build_warning": warning, "detectors": detectors,
+              "boot_version": facts["boot_version"], "test_contexts": facts["test_contexts"],
+              "main_classes": facts["main_classes"],
+              "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
+              "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview}
+
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    # No page until the agent has checked the code: unchecked rule matches read as harm the code may already guard.
+    (out / "report.html").unlink(missing_ok=True)
+    gates = sum(1 for finding in findings if finding["kind"] == "gate")
+    print(f"{gates} gate findings, {len(findings) - gates} signals across {len(report['modules'])} modules.")
+    for line in (warning, note):
+        if line:
+            print(line)
+    print(f"Data: {out / 'report.json'}")
+    print(f"Next: run assess.py --brief {out}, read the code behind each cause it must check ("
+          f"{', '.join(must_check(report)) or 'none'}), write {out / 'conclusions.json'} with a verdict for each, "
+          f"then run assess.py --render {out} for the page.")
+    if args.check:
+        previous = json.loads(Path(args.against).read_text(encoding="utf-8"))
+        passed, lines = check(report, previous, [item.strip() for item in args.check.split(",") if item.strip()])
+        print("\n".join(lines))
+        sys.exit(0 if passed else 1)
+
+
+if __name__ == "__main__":
+    main()

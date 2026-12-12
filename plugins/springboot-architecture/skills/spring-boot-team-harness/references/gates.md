@@ -8,7 +8,7 @@ SessionStart and Stop hook, for Claude Code and Codex. It records the code each 
 
 ## `.claude/hooks/guard.sh`
 
-PreToolUse hook, for Claude Code and Codex (which edits files with `apply_patch`; the hook reads each file the patch updates, deletes or moves to). Refuses `git push --force`, `git reset --hard`, `git clean -f`, edits to a Flyway migration that is already on the main branch, edits to the ArchUnit freeze record or `modulith_store`, any edit or shell write to a module's `package-info.java`, since telling a widening edit from a harmless one would take parsing Java (creating one for a new module passes), and edits to the rule tests (`CodeRulesTests`, `ConfigurationKeysTests`, `BuildSetupTests`, `ModuleBoundariesTests`, `LogLeakCheck`, the team's own `*ArchRuleTests`, and progen's `ArchUnitTests` and `ModularityTests`). A developer changes a rule by hand. It also refuses Bash commands that write to those files and the Maven flags that record violations as accepted (`allowStoreCreation=true`, `freeze.refreeze=true`, `modulith.store.record=true`), and gate runs that skip checks: `verify` or `install` with `-DskipTests`, `-Dmaven.test.skip`, `-Djacoco.skip` or `-Denforcer.skip`, and Gradle `build` or `check` with `-x test`. Packaging without tests, as `./mvnw package -DskipTests`, passes. It is advisory, not a boundary: a command it doesn't recognise gets through, so `harness-integrity.yml` backs it up in CI.
+PreToolUse hook, for Claude Code and Codex (which edits files with `apply_patch`; the hook reads each file the patch updates, deletes or moves to). Refuses `git push --force`, `git reset --hard`, `git clean -f`, edits to a Flyway migration that is already on the main branch, edits to the ArchUnit freeze record or `modulith_store`, any edit or shell write to a module's `package-info.java`, since telling a widening edit from a harmless one would take parsing Java (creating one for a new module passes), and edits to the rule tests (`CodeRulesTests`, `ConfigurationKeysTests`, `BuildSetupTests`, `ModuleBoundariesTests`, `LogLeakCheck`, the team's own `*ArchRuleTests`, and a project's own `ArchUnitTests` and `ModularityTests`). A developer changes a rule by hand. It also refuses Bash commands that write to those files and the Maven flags that record violations as accepted (`allowStoreCreation=true`, `freeze.refreeze=true`, `modulith.store.record=true`), and gate runs that skip checks: `verify` or `install` with `-DskipTests`, `-Dmaven.test.skip`, `-Djacoco.skip` or `-Denforcer.skip`, and Gradle `build` or `check` with `-x test`. Packaging without tests, as `./mvnw package -DskipTests`, passes. It is advisory, not a boundary: a command it doesn't recognise gets through, so `harness-integrity.yml` backs it up in CI.
 
 ## `scripts/report.py`
 
@@ -30,7 +30,7 @@ IntelliJ IDEA Ultimate's Spring Modulith plugin flags internal-type access and d
 
 ArchUnit rules for mistakes that compile and pass most tests:
 
-- a class calling its own `@Transactional`, `@Async`, `@Cacheable` or `@Retryable` method (the proxy is skipped)
+- a class calling its own `@Transactional`, `@Async`, `@Cacheable` or `@Retryable` method (the proxy is skipped). A call into a `@Transactional` method that would only have joined the caller's transaction passes: the caller is `@Transactional`, and the callee sets nothing but a joining propagation and `readOnly`, and isn't a writer called from a read-only transaction
 - controllers that start transactions, use repositories (Spring Data, `@Repository` classes, or an interface one of them implements), or take or return JPA entities
 - `@Retryable` or `@ConcurrencyLimit` with nothing switching them on
 - `@ManyToMany` fields that aren't a `Set` (with a `List`, removing one element rewrites every join row)
@@ -46,6 +46,9 @@ ArchUnit rules for mistakes that compile and pass most tests:
 - `@Deprecated` code outside controllers (update the callers and delete it)
 - `@Autowired` fields, `System.out`, Jackson 2 (Boot 4 ignores it), Spring's deprecated nullness annotations
 - JUnit 4 tests (never run) and `@Disabled` tests
+- `Thread.sleep` or `TimeUnit.sleep` called in a test method (deslop-please's `time-in-test`): the test guesses how long the work takes. A helper that polls a condition with a deadline passes, since it waits for the thing itself
+- a Mockito `@Mock` field whose type is a `@Service` of the test's own module (the first package under the base package): the test splits the module in pieces and misses how they call each other. Clients, gateways, repositories, event publishers and other modules' services stay mockable, and a slice test's `@MockitoBean` isn't checked
+- `@Timed` on a controller or one of its methods, on a `@KafkaListener`, `@RabbitListener`, `@JmsListener` or `@SqsListener` method, or a `Timer` built or started in a controller: Boot, the load balancer and the broker already measure these (rule 1 in `observability.md`)
 - a `@RequestBody` or `@RequestPart` whose type declares `jakarta.validation` constraints, without `@Valid` on the parameter (the constraints never run)
 - a `@ConfigurationProperties` class that declares constraints without `@Validated` (Boot binds the bad value and starts)
 - a record whose generated `toString` prints a component named like a credential (`password`, `secret`, `apiKey`, `token`, `jwt`, `authorization`, ...), matched on whole camelCase words and skipping primitives, so `passwordExpired` and `tokenCount` pass; a hand-written `toString` passes
@@ -70,6 +73,7 @@ Structure rules from the design books, on the compiled classes. Each `because` n
 - a type in a `domain` or `model` package, or an `@Entity`, that depends on `controller`, `web`, `service`, `repository`, `infrastructure`, `config`, `client`, `gateway` or `adapter` packages, on a Spring bean, or on Spring web, http, servlet, security, transaction, scheduling, cache or JDBC types (Martin, *Clean Architecture*: the Dependency Rule; Evans, *Domain-Driven Design*, ch. 4). Layer names are matched below the base package, so a base package such as `com.acme.gateway` names no layer; a dependency between two domain types passes, so entities in a `persistence` package may refer to each other; JPA, Jackson and logging are allowed on purpose
 - a `repository`, `persistence`, `service` or `application` package that depends on a `controller`, `web` or `rest` package
 - a controller that depends on `JdbcClient`, `JdbcTemplate`, `NamedParameterJdbcTemplate`, `JdbcAggregateOperations`, `MongoOperations`, `EntityManager` or `DataSource`: the Spring Data case is in `CodeRulesTests`; this closes the rest
+- a bean whose every public method reads one of its fields, calls one method on it, and does nothing else (Ousterhout, *A Philosophy of Software Design*, ch. 7: pass-through methods). A bean that implements an interface, carries an annotation beyond its stereotype (`@Transactional`, `@Validated`, ...), has an annotated method (an entry point) or is a controller passes
 - a vendor SDK service package (`software.amazon.awssdk.services.s3`, `com.google.cloud.storage`, `com.azure.storage`, `com.stripe`, `com.twilio`, ...) used from more than one top-level package, `@Configuration` classes aside (Cockburn, Ports and Adapters; Evans, Anticorruption Layer). The service package, not the SDK root: S3 in one module and SQS in another is sound, and the packages every client shares (`com.azure.core`, `com.azure.identity`, STS) don't count
 
 Error Prone already fails `equals` without `hashCode`, so that rule isn't repeated here.
@@ -80,12 +84,13 @@ Fails a pull request that:
 
 - adds entries to the ArchUnit freeze record or `modulith_store`
 - widens a module's rules in `package-info.java` (adds to or removes `allowedDependencies`, lists an entry that isn't a quoted module name, such as a constant, or changes the module's type; dropping entries passes)
-- changes `archunit.properties`, or changes or deletes an existing rule test, including a team-written `*ArchRuleTests`
+- changes `archunit.properties`, or changes or deletes an existing rule test, including a team-written `*ArchRuleTests` or `*PropertyTests`
 - changes or deletes a migration on the base branch
 - changes the hooks or this check, unregisters a harness hook or narrows its matcher in `.claude/settings.json` or `.codex/hooks.json`
 - changes the harness's plugin block in the pom (NullAway, Spotless) or `gradle/harness.gradle`, or stops a Gradle build file applying that script
 - removes a line from `.mvn/jvm.config`
 - changes or deletes the verify workflow the harness added
 - stops `LogLeakCheck` running by unregistering it or turning off extension autodetection
+- adds `@NullUnmarked` to Java code: NullAway skips the marked method or class from then on. `baseline.py` marks today's failing methods when the harness is adopted, in a pull request that needs the label anyway for the records it writes
 
 whichever tool made the change. Removing fixed violations from the record and adding new migrations or rule tests pass, and so do other edits to those two JUnit files, which aren't checked at all in a project without `LogLeakCheck`. It runs the base branch's copy of the script, so a pull request can't weaken it. A maintainer accepts an intended change, such as a harness update, with the `harness-rule-change` label; the files are still listed for the reviewer. Make it a required status check and put `.github/` and the rule tests under CODEOWNERS. Added for every project, also when CI already runs Maven.

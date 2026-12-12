@@ -2,6 +2,7 @@ package {{PACKAGE}}.orders.domain;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -10,18 +11,21 @@ import java.util.SplittableRandom;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 /**
  * Property tests for domain logic: each test states a rule that holds for every input, then checks it on generated
- * inputs. Plain JUnit, no library: jqwik tells AI agents in its output to ignore its results, and its engine targets
- * JUnit Platform 1.x while Boot 4 manages 6.x.
+ * inputs. Plain JUnit, no library: jqwik says it is "not meant to be used by any 'AI' coding agents at all", and its
+ * engine targets JUnit Platform 1.x while Boot 4 manages 6.x. The PropertyTests suffix is the one the team harness
+ * protects from agent edits.
  *
  * Properties, written down before the code (from the requirement, not from the code):
  * - invariant: after any sequence of added lines, the order total is the sum of quantity x unit price, never negative
  * - round trip: an order number printed and parsed back is the same order number
  * - idempotence: cancelling a cancelled order changes nothing
+ * - boundary: a quantity below 1 or above MAX_QUANTITY is rejected and leaves the order as it was
  */
-class OrderPropertiesTest {
+class OrderPropertyTests {
 
     // A fixed seed makes every run see the same inputs, so a failure reproduces. Change it to explore new inputs;
     // keep the failing case as an example test once it's fixed.
@@ -97,6 +101,18 @@ class OrderPropertiesTest {
 
         assertThat(order.status()).as("status after cancelling twice, lines %s", lines).isEqualTo(status);
         assertThat(order.total()).as("total after cancelling twice, lines %s", lines).isEqualByComparingTo(total);
+    }
+
+    // The generator only makes valid quantities, so the values just outside the range are listed by hand.
+    @ParameterizedTest
+    @ValueSource(ints = {Integer.MIN_VALUE, -1, 0, Order.MAX_QUANTITY + 1, Integer.MAX_VALUE})
+    void aQuantityOutsideTheRangeIsRejected(int quantity) {
+        Order order = Order.open();
+        order.addLine("P-1", 1, BigDecimal.TEN);
+
+        assertThatIllegalArgumentException().as("quantity %d", quantity)
+                .isThrownBy(() -> order.addLine("P-2", quantity, BigDecimal.ONE));
+        assertThat(order.total()).as("total after rejecting quantity %d", quantity).isEqualByComparingTo("10");
     }
 }
 

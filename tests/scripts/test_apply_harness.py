@@ -212,21 +212,21 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root)
         self.assertEqual((root / "AGENTS.md").read_text(encoding="utf-8"), agents)
 
-    def test_progen_style_project_keeps_its_spotless_modulith_and_boundary_test(self):
-        progen_pom = add_after(STANDARD, "<java.version>25</java.version>\n",
+    def test_project_keeps_its_spotless_modulith_and_boundary_test(self):
+        existing_pom = add_after(STANDARD, "<java.version>25</java.version>\n",
                                "    <spotless.version>3.10.0</spotless.version>\n")
-        progen_pom = add_after(progen_pom, "</dependency>\n", """    <dependency>
+        existing_pom = add_after(existing_pom, "</dependency>\n", """    <dependency>
       <groupId>org.springframework.modulith</groupId>
       <artifactId>spring-modulith-starter-test</artifactId>
       <scope>test</scope>
     </dependency>
 """)
-        progen_pom = add_after(progen_pom, "</plugin>\n", """      <plugin>
+        existing_pom = add_after(existing_pom, "</plugin>\n", """      <plugin>
         <groupId>com.diffplug.spotless</groupId>
         <artifactId>spotless-maven-plugin</artifactId>
       </plugin>
 """)
-        root = self.project(progen_pom, {
+        root = self.project(existing_pom, {
             "src/test/java/com/acme/orders/ModularityTests.java": "class ModularityTests { void v() { ApplicationModules.of(X.class).verify(); } }\n"})
         self.assertEqual(self.run_script(root).returncode, 0)
         pom_text = (root / "pom.xml").read_text(encoding="utf-8")
@@ -235,6 +235,46 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertEqual(pom_text.count("<spotless.version>"), 1)
         self.assertIn("<artifactId>maven-compiler-plugin</artifactId>", pom_text)
         self.assertTrue((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
+
+    def test_a_project_on_formatter_maven_plugin_keeps_it_instead_of_getting_spotless(self):
+        root = self.project(add_after(STANDARD, "</plugin>\n", """      <plugin>
+        <groupId>net.revelc.code.formatter</groupId>
+        <artifactId>formatter-maven-plugin</artifactId>
+      </plugin>
+"""))
+        result = self.run_script(root)
+        self.assertNotIn("spotless", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertIn("| formatter-maven-plugin | Code isn't formatted | Run `./mvnw formatter:format` |",
+                      (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("Next: ./mvnw formatter:format", result.stdout)
+
+    def test_a_build_running_checkstyle_is_told_to_align_it_with_the_formatter(self):
+        root = self.project(add_after(STANDARD, "</plugin>\n", """      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-checkstyle-plugin</artifactId>
+      </plugin>
+"""))
+        self.assertIn("the build runs Checkstyle", self.run_script(root).stdout)
+        self.assertNotIn("Checkstyle", self.run_script(self.project(STANDARD)).stdout)
+
+    def test_a_pom_already_running_error_prone_is_refused_in_a_profile_too(self):
+        error_prone = """      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <compilerArgs>
+            <arg>-Xplugin:ErrorProne</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
+"""
+        for pom in (add_after(STANDARD, "</plugin>\n", error_prone),
+                    STANDARD.replace("</project>", "  <profiles><profile><id>errorprone</id><build><plugins>\n"
+                                     + error_prone + "</plugins></build></profile></profiles>\n</project>")):
+            root = self.project(pom)
+            result = self.run_script(root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("pom.xml already runs Error Prone", result.stderr)
+            self.assertEqual((root / "pom.xml").read_text(encoding="utf-8"), pom)
 
     def test_a_project_on_spring_java_format_keeps_it_instead_of_getting_spotless(self):
         pom = add_after(STANDARD, "</plugin>\n", """      <plugin>
@@ -285,6 +325,8 @@ class ApplyHarnessTests(unittest.TestCase):
             rule = (root / skills_dir / "add-rule/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("src/test/java/com/acme/orders/<Rule>ArchRuleTests.java", rule)
             self.assertIn('resideOutsideOfPackage("com.acme.orders.access..")', rule)
+            audit = (root / skills_dir / "fix-audit/SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("Run `./mvnw verify`.", audit)
 
     def test_migration_skill_is_added_only_for_flyway_projects(self):
         root = self.project(STANDARD.replace("spring-boot-starter-webmvc", "spring-boot-starter-flyway"))
@@ -292,9 +334,20 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertTrue((root / ".claude/skills/db-migration/SKILL.md").exists())
         self.assertTrue((root / ".agents/skills/db-migration/SKILL.md").exists())
 
-    def test_observability_comes_by_default_and_once(self):
+    def test_a_first_install_adds_the_log_leak_check_but_not_the_runtime_pack(self):
         root = self.project(STANDARD)
         self.run_script(root)
+        pom_text = (root / "pom.xml").read_text(encoding="utf-8")
+        self.assertNotIn("opentelemetry", pom_text)
+        self.assertFalse((root / "compose.observability.yml").exists())
+        self.assertFalse(next(root.rglob("HandledFailureFilter.java"), None))
+        self.assertFalse((root / "src/main/resources/logback-spring.xml").exists())
+        self.assertTrue(next(root.rglob("LogLeakCheck.java"), None))
+        self.assertIn("LogLeakCheck", (root / "AGENTS.md").read_text(encoding="utf-8"))
+
+    def test_observability_comes_once(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--observability")
         self.run_script(root)
         pom_text = (root / "pom.xml").read_text(encoding="utf-8")
         self.assertEqual(pom_text.count("<artifactId>spring-boot-starter-opentelemetry</artifactId>"), 1)
@@ -342,7 +395,7 @@ class ApplyHarnessTests(unittest.TestCase):
             logback = root / "src/main/resources/logback-spring.xml"
             logback.parent.mkdir(parents=True, exist_ok=True)
             logback.write_text(existing, encoding="utf-8")
-            self.run_script(root)
+            self.run_script(root, "--observability")
             patched = logback.read_text(encoding="utf-8")
             ET.fromstring(patched)
             self.assertEqual(patched.count("ThresholdFilter"), 1)
@@ -358,7 +411,7 @@ class ApplyHarnessTests(unittest.TestCase):
         for level, expected in (("DEBUG", "level is DEBUG: set it to INFO by hand"), ("WARN", "already stops at WARN"),
                                 ("${LEVEL}", "level is ${LEVEL}: set it to INFO by hand")):
             root = self.project(STANDARD, {"src/main/resources/logback-spring.xml": appender.format(level)})
-            self.assertIn(expected, self.run_script(root).stdout)
+            self.assertIn(expected, self.run_script(root, "--observability").stdout)
             self.assertEqual((root / "src/main/resources/logback-spring.xml").read_text(encoding="utf-8"),
                              appender.format(level))
 
@@ -394,7 +447,7 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_install_warns_that_an_existing_meter_stops_exporting(self):
         root = self.project(STANDARD, {"src/main/java/com/acme/orders/Jobs.java":
                                        'class Jobs { Jobs(MeterRegistry r) { r.counter("acme.job.run"); } }\n'})
-        result = self.run_script(root)
+        result = self.run_script(root, "--observability")
         note = next(line for line in result.stdout.splitlines() if "acme.job.run" in line)
         self.assertIn("management.metrics.enable.[acme.job.run]: true", note)
         self.assertIn("alarm or panel", note)
@@ -409,7 +462,7 @@ class ApplyHarnessTests(unittest.TestCase):
       <artifactId>resilience4j-spring-boot3</artifactId>
     </dependency>
   </dependencies>""")
-        notes = [line for line in self.run_script(self.project(build)).stdout.splitlines()
+        notes = [line for line in self.run_script(self.project(build), "--observability").stdout.splitlines()
                  if line.startswith("note") and "the build publishes meters" in line]
 
         self.assertEqual(2, len(notes), notes)
@@ -440,7 +493,7 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_messaging_and_reactive_defaults_follow_the_starters(self):
         dependency = "<dependency><artifactId>{}</artifactId></dependency></dependencies>"
         root = self.project(STANDARD.replace("</dependencies>", dependency.format("spring-boot-starter-kafka"), 1))
-        self.run_script(root)
+        self.run_script(root, "--observability")
         defaults = (root / "src/main/resources/application-observability-defaults.yml").read_text(encoding="utf-8")
         self.assertIn("kafka:", defaults)
         self.assertNotIn("rabbitmq:", defaults)
@@ -459,12 +512,13 @@ class ApplyHarnessTests(unittest.TestCase):
         root = self.project(STANDARD)
         self.run_script(root, "--no-observability")
         guides = (root / "AGENTS.md").read_text(encoding="utf-8") + (root / "REVIEW.md").read_text(encoding="utf-8")
-        for missing in ("LogLeakCheck", "HandledFailureFilter", "docs/observability.md", "panel", ":begin"):
+        for missing in ("HandledFailureFilter", "docs/observability.md", "panel", ":begin"):
             self.assertNotIn(missing, guides)
+        self.assertIn("LogLeakCheck", guides)
 
     def test_the_pack_is_described_when_installed(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--observability")
         guides = (root / "AGENTS.md").read_text(encoding="utf-8") + (root / "REVIEW.md").read_text(encoding="utf-8")
         for present in ("LogLeakCheck", "HandledFailureFilter", "docs/observability.md"):
             self.assertIn(present, guides)
@@ -473,7 +527,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_a_project_without_the_filter_is_not_told_about_it(self):
         root = self.project(STANDARD.replace("spring-boot-starter-webmvc", "spring-boot-starter"))
-        self.run_script(root)
+        self.run_script(root, "--observability")
         guides = "".join((root / name).read_text(encoding="utf-8")
                          for name in ("AGENTS.md", "REVIEW.md", "docs/observability.md"))
         self.assertNotIn("HandledFailureFilter", guides)
@@ -481,7 +535,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_a_rerun_opting_out_keeps_describing_an_installed_pack(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--observability")
         (root / "REVIEW.md").unlink()
         self.run_script(root, "--no-observability")
         self.assertIn("HandledFailureFilter", (root / "REVIEW.md").read_text(encoding="utf-8"))
@@ -489,22 +543,57 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_adding_the_pack_later_flags_the_agents_file(self):
         root = self.project(STANDARD)
         self.run_script(root, "--no-observability")
-        self.assertIn("AGENTS.md doesn't mention the observability pack", self.run_script(root).stdout)
+        self.assertIn("AGENTS.md doesn't mention the observability pack",
+                      self.run_script(root, "--observability").stdout)
+
+    def test_a_bare_rerun_keeps_the_last_installs_opt_outs_until_a_flag_adds_them(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--no-modules", "--no-observability")
+        installed = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+        pom = (root / "pom.xml").read_text(encoding="utf-8")
+        for _ in range(2):
+            result = self.run_script(root)
+            self.assertIn("kept --no-modules from the last install; pass --modules to add them", result.stdout)
+            self.assertEqual(sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()), installed)
+            self.assertEqual((root / "pom.xml").read_text(encoding="utf-8"), pom)
+
+        self.run_script(root, "--modules", "--observability")
+        self.assertTrue((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
+        self.assertTrue((root / "docs/observability.md").exists())
+        self.assertNotIn("kept --no", self.run_script(root).stdout)
+
+    def test_a_rerun_without_areas_does_not_add_the_areas_left_out(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--areas", "correctness")
+        self.run_script(root)
+        self.assertFalse((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
+        self.assertFalse((root / "docs/observability.md").exists())
+
+    def test_a_lock_from_before_the_saved_options_infers_them(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--no-modules", "--no-observability")
+        lock = root / ".claude/harness.lock"
+        saved = json.loads(lock.read_text(encoding="utf-8"))
+        del saved["options"]
+        lock.write_text(json.dumps(saved), encoding="utf-8")
+        result = self.run_script(root)
+        self.assertIn("kept --no-modules from the last install", result.stdout)
+        self.assertFalse((root / "docs/observability.md").exists())
 
     def test_jdbc_query_time_has_a_histogram(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--observability")
         self.assertIn("jdbc.query: true", (root / "src/main/resources/application-observability-defaults.yml")
                       .read_text(encoding="utf-8"))
 
     def test_sql_tracing_comes_only_with_a_database(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--observability")
         self.assertNotIn("datasource-micrometer", (root / "pom.xml").read_text(encoding="utf-8"))
         with_jdbc = STANDARD.replace("<dependencies>", """<dependencies>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-jdbc</artifactId></dependency>""", 1)
         root = self.project(with_jdbc)
-        self.run_script(root)
+        self.run_script(root, "--observability")
         pom_text = (root / "pom.xml").read_text(encoding="utf-8")
         self.assertEqual(pom_text.count("<artifactId>datasource-micrometer-spring-boot</artifactId>"), 1)
         self.assertIn("<datasource-micrometer.version>", pom_text)
@@ -513,7 +602,7 @@ class ApplyHarnessTests(unittest.TestCase):
         root = self.project(STANDARD, {"src/main/resources/application.properties":
                                        "spring.application.name=orders\n"
                                        "management.endpoints.web.exposure.include=configprops,env,health,info\n"})
-        self.run_script(root)
+        self.run_script(root, "--observability")
         config = (root / "src/main/resources/application.properties").read_text(encoding="utf-8")
         self.assertIn("spring.config.import=optional:classpath:application-observability-defaults.yml", config)
         self.assertIn("management.endpoints.web.exposure.include=health,info\n", config)
@@ -529,7 +618,7 @@ class ApplyHarnessTests(unittest.TestCase):
         root = self.project(STANDARD, {"src/main/resources/application.properties":
                                        "spring.application.name=orders\n"
                                        "spring.config.import=optional:file:.env.properties\n"})
-        self.run_script(root)
+        self.run_script(root, "--observability")
         self.run_script(root)
         config = (root / "src/main/resources/application.properties").read_text(encoding="utf-8")
         self.assertIn("spring.config.import=optional:file:.env.properties,"
@@ -540,7 +629,7 @@ class ApplyHarnessTests(unittest.TestCase):
         root = self.project(STANDARD, {"src/main/resources/application.yml":
                                        "spring:\n  config:\n    import: optional:file:.env[.properties]\n"
                                        "  application:\n    name: orders\n"})
-        self.run_script(root)
+        self.run_script(root, "--observability")
         config = (root / "src/main/resources/application.yml").read_text(encoding="utf-8")
         self.assertIn("    import: optional:file:.env[.properties],"
                       "optional:classpath:application-observability-defaults.yml\n", config)
@@ -572,7 +661,7 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_a_list_import_stays_valid_yaml_after_a_second_run(self):
         root = self.project(STANDARD, {"src/main/resources/application.yml":
                                        "spring:\n  application:\n    name: orders\n  config:\n    import: [a.yml]\n"})
-        self.run_script(root)
+        self.run_script(root, "--observability")
         self.run_script(root)
         config = (root / "src/main/resources/application.yml").read_text(encoding="utf-8")
         self.assertEqual(config.count("application-observability-defaults.yml"), 1)
@@ -580,7 +669,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_yaml_config_gets_the_import_under_spring(self):
         root = self.project(STANDARD, {"src/main/resources/application.yml": "spring:\n  application:\n    name: orders\n"})
-        self.run_script(root)
+        self.run_script(root, "--observability")
         config = (root / "src/main/resources/application.yml").read_text(encoding="utf-8")
         self.assertIn("spring:\n  config:\n    import: optional:classpath:application-observability-defaults.yml\n"
                       "  application:\n", config)
@@ -595,6 +684,65 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("ModuleBoundariesTests", agents)
         self.assertNotIn("## Modules", agents)
         self.assertNotIn("modules:", agents)
+
+    def test_areas_install_only_the_rules_of_the_parts_named(self):
+        root = self.project(STANDARD)
+        self.assertEqual(self.run_script(root, "--areas", "design,determinism").returncode, 0)
+        tests = root / "src/test/java/com/acme/orders"
+        code_rules = (tests / "CodeRulesTests.java").read_text(encoding="utf-8")
+        self.assertIn("void timeComesFromAClock()", code_rules)
+        self.assertNotIn("void testsWaitForWhatTheyNeed()", code_rules)
+        self.assertNotIn("void exceptionHandlersLiveInControllerAdvice()", code_rules)
+        self.assertIn("void parameterListsStayShort()", (tests / "DesignRulesTests.java").read_text(encoding="utf-8"))
+        body = re.sub(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*[\s\S]*?\*/', " ",
+                      re.sub(r"^import .*\n", "", code_rules, flags=re.M))
+        unused = [name for name in re.findall(r"^import (?:static )?[\w.]+\.(\w+);", code_rules, re.M)
+                  if not re.search(rf"\b{name}\b", body)]
+        self.assertEqual([], unused, "Spotless's check rejects unused imports")
+        self.assertLess(len(re.findall(r"^import ", code_rules, re.M)),
+                        len(re.findall(r"^import ", (SKILL / "assets/tests/CodeRulesTests.java").read_text(encoding="utf-8"),
+                                       re.M)))
+        self.assertFalse((tests / "ModuleBoundariesTests.java").exists())
+        self.assertFalse((root / "compose.observability.yml").exists())
+        self.assertIn("NullAway:OnlyNullMarked=true", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.run_script(root, "--no-modules", "--no-observability")
+        self.assertEqual(code_rules, (tests / "CodeRulesTests.java").read_text(encoding="utf-8"),
+                         "a rerun without --areas keeps the rule areas installed")
+        self.run_script(root, "--areas", "design,determinism,tests")
+        self.assertIn("void testsWaitForWhatTheyNeed()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+
+    def test_boot3_leaves_out_what_needs_boot_4(self):
+        root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>3.5.0</version>"))
+        self.assertEqual(self.run_script(root, "--boot3").returncode, 0)
+        tests = root / "src/test/java/com/acme/orders"
+        self.assertNotIn("void jsonUsesJackson3()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+        self.assertIn("void timeComesFromAClock()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+        build_setup = (tests / "BuildSetupTests.java").read_text(encoding="utf-8")
+        self.assertNotIn("void flywayMigrationsRun()", build_setup)
+        self.assertIn("void schemaComesFromMigrations()", build_setup)
+        patched = (root / "pom.xml").read_text(encoding="utf-8")
+        self.assertIn("<spring-modulith.version>1.4.14</spring-modulith.version>", patched)
+        self.assertNotIn("opentelemetry", patched)
+        self.assertFalse((root / "compose.observability.yml").exists())
+
+    def test_unmanaged_versions_follow_the_boot_line(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--observability")
+        pom_text = (root / "pom.xml").read_text(encoding="utf-8")
+        self.assertIn("<spring-modulith.version>2.1.3</spring-modulith.version>", pom_text)
+        self.assertIn("<opentelemetry-logback-appender.version>2.28.1-alpha</opentelemetry-logback-appender.version>",
+                      pom_text)
+        (root / "pom.xml").write_text((root / "pom.xml").read_text(encoding="utf-8")
+                                      .replace("<version>4.1.1</version>", "<version>4.2.0</version>"), encoding="utf-8")
+        result = self.run_script(root)
+        self.assertIn("<spring-modulith.version>2.2.0</spring-modulith.version>", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertIn("spring-modulith.version 2.1.3 -> 2.2.0", result.stdout, "upgrading Boot raises Modulith on a rerun")
+        self.assertIn("opentelemetry-logback-appender.version 2.28.1-alpha -> 2.34.0-alpha", result.stdout)
+
+    def test_an_unknown_area_is_refused(self):
+        result = self.run_script(self.project(STANDARD), "--areas", "design,speed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown areas speed", result.stderr)
 
     def test_nullaway_checks_the_whole_base_package_by_default(self):
         root = self.project(STANDARD)
@@ -626,6 +774,18 @@ class ApplyHarnessTests(unittest.TestCase):
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("| NullAway, at compile | Code in a `@NullMarked` package", agents)
         self.assertNotIn("{{", agents)
+
+    def test_a_project_on_nullability_maven_plugin_gets_marked_mode(self):
+        root = self.project(add_after(STANDARD, "</plugin>\n", """      <plugin>
+        <groupId>am.ik.maven</groupId>
+        <artifactId>nullability-maven-plugin</artifactId>
+        <extensions>true</extensions>
+      </plugin>
+"""))
+        self.assertEqual(self.run_script(root).returncode, 0)
+        text = (root / "pom.xml").read_text(encoding="utf-8")
+        self.assertIn("-XepOpt:NullAway:OnlyNullMarked=true", text)
+        self.assertNotIn("AnnotatedPackages", text)
 
     def test_nullaway_marked_with_no_marked_package_says_nothing_is_checked(self):
         root = self.project(STANDARD)
@@ -747,7 +907,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertEqual(json.loads(codex)["hooks"]["PreToolUse"][0]["matcher"], "Bash|apply_patch")
         self.assertEqual((root / ".gitattributes").read_text(encoding="utf-8"), "*.sh text eol=lf\n")
 
-        root = self.project(STANDARD, {".github/workflows/ci.yml": "steps:\n  - run: ./mvnw -ntp verify\n"})
+        root = self.project(STANDARD, {".github/workflows/ci.yml": "on: [push, pull_request]\nsteps:\n  - run: ./mvnw -ntp verify\n"})
         result = self.run_script(root)
         self.assertIn("kept     .github/workflows/ci.yml", result.stdout)
         self.assertNotIn("Error Prone needs", result.stdout)
@@ -760,13 +920,13 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn('java-version: "25"', (root / ".github/workflows/verify.yml").read_text(encoding="utf-8"))
         self.assertIn("on Java 17, built on JDK 25", (root / "AGENTS.md").read_text(encoding="utf-8"))
 
-        matrix = "strategy:\n  matrix:\n    java: [ '17' ]\nsteps:\n  - uses: actions/setup-java@v4\n" \
+        matrix = "on: pull_request\nstrategy:\n  matrix:\n    java: [ '17' ]\nsteps:\n  - uses: actions/setup-java@v4\n" \
                  "    with:\n      java-version: ${{matrix.java}}\n  - run: ./mvnw -B verify\n"
         root = self.project(java17, {".github/workflows/maven-build.yml": matrix})
         result = self.run_script(root)
         self.assertIn("but on JDK 17; Error Prone needs 21.0.8 or later, so set java-version to 25", result.stdout)
 
-        root = self.project(java17, {".github/workflows/ci.yml": "java-version: '21.0.8'\nrun: ./mvnw verify\n"})
+        root = self.project(java17, {".github/workflows/ci.yml": "on: pull_request\njava-version: '21.0.8'\nrun: ./mvnw verify\n"})
         self.assertNotIn("Error Prone needs", self.run_script(root).stdout)
 
     def test_archunit_freeze_store_is_configured_without_dropping_existing_properties(self):
@@ -928,7 +1088,7 @@ class ApplyHarnessTests(unittest.TestCase):
                          "#!/usr/bin/env bash\n# older harness\n")
 
     def test_existing_workflow_is_never_overwritten(self):
-        maven_ci = "steps:\n  - run: mvn -B verify\n"
+        maven_ci = "on: [pull_request]\nsteps:\n  - run: mvn -B verify\n"
         root = self.project(STANDARD, {".github/workflows/verify.yml": maven_ci})
         self.run_script(root)
         self.assertEqual((root / ".github/workflows/verify.yml").read_text(encoding="utf-8"), maven_ci)
@@ -940,8 +1100,35 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertEqual((root / ".github/workflows/verify.yml").read_text(encoding="utf-8"), other_ci)
         self.assertIn("./mvnw -B verify", (root / ".github/workflows/harness-verify.yml").read_text(encoding="utf-8"))
 
+    def test_only_a_workflow_running_the_gates_on_every_change_counts_as_ci(self):
+        release = "on: workflow_dispatch\njobs:\n  release:\n    steps:\n      - run: ./mvnw -B verify\n"
+        skipping = "on: [pull_request]\njobs:\n  build:\n    steps:\n      - run: ./mvnw -B -DskipTests verify\n"
+        packaging = "on: [pull_request]\njobs:\n  build:\n    steps:\n      - run: ./mvnw -B package\n"
+        after_merge = "on:\n  push:\n    branches: [main]\njobs:\n  build:\n    steps:\n      - run: ./mvnw -B verify\n"
+        commented = ("on: pull_request\njobs:\n  build:\n    steps:\n      - run: ./mvnw package -DskipTests\n"
+                     "      # run: ./mvnw verify\n")
+        target = "on: pull_request_target\njobs:\n  build:\n    steps:\n      - run: ./mvnw -B verify\n"
+        for workflow in (release, skipping, packaging, after_merge, commented, target):
+            root = self.project(STANDARD, {".github/workflows/release.yml": workflow})
+            result = self.run_script(root)
+            self.assertEqual((root / ".github/workflows/release.yml").read_text(encoding="utf-8"), workflow)
+            self.assertIn("./mvnw -B verify", (root / ".github/workflows/verify.yml").read_text(encoding="utf-8"))
+            self.assertIn("release.yml runs Maven but not the gates on every pull request", result.stdout)
+
+        root = self.project(STANDARD, {".github/workflows/ci.yml": "on:\n  push:\n    branches: [main]\n"
+                                       "  pull_request:\njobs:\n  build:\n    steps:\n      - run: |\n"
+                                       "          ./mvnw -B verify\n"})
+        self.run_script(root)
+        self.assertFalse((root / ".github/workflows/verify.yml").exists())
+
+    def test_a_root_workflow_building_a_sibling_service_does_not_count(self):
+        ci = "on: [pull_request]\njobs:\n  build:\n    steps:\n      - run: cd payments && ./mvnw -B verify\n"
+        root, backend = self.monorepo({".github/workflows/ci.yml": ci})
+        self.run_script(backend)
+        self.assertTrue((root / ".github/workflows/verify.yml").exists())
+
     def test_the_integrity_check_is_added_even_when_ci_already_runs_maven(self):
-        root = self.project(STANDARD, {".github/workflows/verify.yml": "steps:\n  - run: mvn -B verify\n"})
+        root = self.project(STANDARD, {".github/workflows/verify.yml": "on: pull_request\nsteps:\n  - run: mvn -B verify\n"})
         self.run_script(root)
         workflow = (root / ".github/workflows/harness-integrity.yml").read_text(encoding="utf-8")
         self.assertIn("harness-rule-change", workflow)
@@ -1109,7 +1296,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertEqual(after, before)
 
     def test_subfolder_project_keeps_a_root_workflow_that_builds_it(self):
-        ci = "jobs:\n  build:\n    steps:\n      - run: cd backend && ./mvnw -B verify\n"
+        ci = "on:\n  pull_request:\njobs:\n  build:\n    steps:\n      - run: cd backend && ./mvnw -B verify\n"
         root, backend = self.monorepo({".github/workflows/ci.yml": ci, "AGENTS.md": "# Repo\n"})
         result = self.run_script(backend)
         self.assertIn("../.github/workflows/ci.yml", result.stdout)
@@ -1176,6 +1363,16 @@ class ApplyHarnessGradleTests(unittest.TestCase):
     def read(self, root: Path, relative: str) -> str:
         return (root / relative).read_text(encoding="utf-8")
 
+    def test_unmanaged_versions_follow_the_boot_line(self):
+        root = self.project(GROOVY_BUILD)
+        self.assertEqual(self.run_script(root, "--observability").returncode, 0)
+        self.assertIn("spring-modulith-bom:2.1.3", self.read(root, "gradle/harness.gradle"))
+        self.assertIn("opentelemetry-logback-appender-1.0:2.28.1-alpha", self.read(root, "gradle/harness.gradle"))
+        root = self.project(GROOVY_BUILD.replace("'4.1.1'", "'4.2.0'"))
+        self.assertEqual(self.run_script(root, "--observability").returncode, 0)
+        self.assertIn("spring-modulith-bom:2.2.0", self.read(root, "gradle/harness.gradle"))
+        self.assertIn("opentelemetry-logback-appender-1.0:2.34.0-alpha", self.read(root, "gradle/harness.gradle"))
+
     def test_writes_the_gate_script_and_applies_it_from_a_groovy_build(self):
         root = self.project(GROOVY_BUILD)
         result = self.run_script(root)
@@ -1199,7 +1396,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
                    '"org.springframework.boot:spring-boot-starter-data-jpa" }\n'
                    'archunit = { module = "com.tngtech.archunit:archunit-junit5", version = "1.5.1" }\n')
         root = self.project(KOTLIN_BUILD, "build.gradle.kts", {"gradle/libs.versions.toml": catalog})
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, "--observability").returncode, 0)
         self.assertTrue(self.read(root, "build.gradle.kts").endswith('\napply(from = "gradle/harness.gradle")\n'))
         script = self.read(root, "gradle/harness.gradle")
         self.assertNotIn("com.tngtech.archunit:archunit:", script)
@@ -1208,7 +1405,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
 
     def test_templates_name_the_gradle_commands(self):
         root = self.project(GROOVY_BUILD)
-        self.run_script(root)
+        self.run_script(root, "--observability")
         agents = self.read(root, "AGENTS.md")
         self.assertIn("Run `./gradlew build` (`gradlew.bat build` on Windows)", agents)
         self.assertIn("Run `./gradlew spotlessApply`", agents)
@@ -1277,7 +1474,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
 
     def test_a_rerun_without_observability_keeps_the_installed_packs_dependencies(self):
         root = self.project(GROOVY_BUILD)
-        self.run_script(root)
+        self.run_script(root, "--observability")
         self.assertEqual(self.run_script(root, "--no-observability").returncode, 0)
         self.assertIn("opentelemetry-logback-appender", self.read(root, "gradle/harness.gradle"))
 
@@ -1338,7 +1535,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertIn("both pom.xml and build.gradle", result.stderr)
 
     def test_keeps_a_workflow_that_already_runs_gradle(self):
-        ci = "jobs:\n  build:\n    steps:\n      - run: ./gradlew build\n"
+        ci = "on: [pull_request]\njobs:\n  build:\n    steps:\n      - run: ./gradlew build\n"
         root = self.project(GROOVY_BUILD, extra={".github/workflows/ci.yml": ci})
         result = self.run_script(root)
         self.assertIn("kept     .github/workflows/ci.yml (already runs Gradle in CI)", result.stdout)
