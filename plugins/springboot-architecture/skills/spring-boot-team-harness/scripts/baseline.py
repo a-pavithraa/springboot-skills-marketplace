@@ -47,7 +47,7 @@ BOUNDARY_TEST = "ModuleBoundariesTests.java"
 RECORD_FLAG = "modulith.store.record=true"
 # The recording steps build code the formatter hasn't run on yet (the harness's own tests, the @NullUnmarked marks);
 # a format check bound to compile or test would fail them before anything is recorded. main() formats at the end.
-SKIP_FORMAT_CHECK = ("-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true")
+SKIP_FORMAT_CHECK = ("-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true")
 MODULITH_STORE = "src/test/resources/modulith_store"
 # What a failed build's last lines often hide, found in the whole output, and what to do about each.
 KNOWN_FAILURES = (
@@ -69,7 +69,7 @@ def gradle_build_file(project: Path) -> Path | None:
 
 
 def format_goal(project: Path) -> str:
-    """The goal that formats the project: apply_harness.py keeps Spring Java Format where the build uses it."""
+    """The goal that formats the project: apply_harness.py keeps Spring Java Format or formatter-maven-plugin where the build uses one."""
     if gradle_build_file(project):
         # apply_harness.py resolved the formatter, catalog aliases included, and configured Spotless only for it.
         script = project / "gradle" / "harness.gradle"
@@ -79,6 +79,8 @@ def format_goal(project: Path) -> str:
     text = re.sub(r"<!--.*?-->", "", pom.read_text(encoding="utf-8"), flags=re.S) if pom.exists() else ""
     if re.search(r"<artifactId>\s*spring-javaformat-maven-plugin\s*</artifactId>", text):
         return "spring-javaformat:apply"
+    if re.search(r"<artifactId>\s*formatter-maven-plugin\s*</artifactId>", text):
+        return "formatter:format"
     return "spotless:apply"
 
 

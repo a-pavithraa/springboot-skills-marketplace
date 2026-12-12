@@ -19,7 +19,7 @@ dependencies {
     errorprone "com.google.errorprone:error_prone_core:2.51.0"
     errorprone "com.uber.nullaway:nullaway:0.14.3"
     // modules:begin
-    testImplementation platform("org.springframework.modulith:spring-modulith-bom:2.1.2")
+    testImplementation platform("org.springframework.modulith:spring-modulith-bom:2.2.0")
     testImplementation "org.springframework.modulith:spring-modulith-starter-test"
     // modules:end
     // archunit:begin
@@ -28,7 +28,7 @@ dependencies {
     // observability:begin
     implementation "org.springframework.boot:spring-boot-starter-actuator"
     implementation "org.springframework.boot:spring-boot-starter-opentelemetry"
-    implementation "io.opentelemetry.instrumentation:opentelemetry-logback-appender-1.0:2.28.1-alpha"
+    implementation "io.opentelemetry.instrumentation:opentelemetry-logback-appender-1.0:2.34.0-alpha"
     // observability:end
     // datasource-observation:begin
     implementation "net.ttddyy.observation:datasource-micrometer-spring-boot:2.3.0"

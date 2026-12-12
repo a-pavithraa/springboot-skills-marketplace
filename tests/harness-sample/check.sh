@@ -17,7 +17,7 @@ cd "$WORK"
 # The hooks and baseline.py call ./mvnw; this one runs the Maven in use.
 printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$(command -v "$MVN")" > mvnw && chmod +x mvnw
 git init -q && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm sample
-python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE"
+python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" --observability
 "$MVN" -B -q spotless:apply
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm harness
 

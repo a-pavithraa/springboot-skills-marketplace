@@ -7,11 +7,13 @@ One page for developers: how to install the skills, what each one does, and what
 ```bash
 git clone https://github.com/a-pavithraa/springboot-skills-marketplace.git
 cd springboot-skills-marketplace
-python3 install.py --with extras            # Claude Code
-python3 install.py --with extras --codex    # Codex, if you use it
+python3 install.py            # Claude Code
+python3 install.py --codex    # Codex, if you use it
 ```
 
-Then restart Claude Code. The script installs the plugins at user scope, so they work in every project, and turns on auto-update for this marketplace. When the marketplace moves to a newer version of a skill, you get it without doing anything. Without `--with extras` you get only the Spring Boot skills, and the grilling, planning, TDD and debugging rows below won't work. Run `python3 install.py --list` to see every plugin, and add `--with extras,pstack` for pstack.
+That gives you the five Spring Boot skills. The grilling, planning, TDD and debugging rows below come from other authors' skills: add them with `--with extras` (and `pstack` with `--with extras,pstack`) when you want them. `python3 install.py --list` shows every plugin.
+
+**Updates.** In Claude Code, restart after installing. The plugins are installed at user scope, so they work in every project, and the marketplace updates itself: a newer version of a skill arrives without doing anything. Codex gets a copy of the skill folders in `~/.codex/skills` instead, which doesn't update: run `git pull` here and `python3 install.py --codex` again to refresh it.
 
 A repository that has the team harness enables `springboot-architecture` in its `.claude/settings.json`, so a teammate who skipped this step still gets the Spring Boot skills there once they trust the folder. The other plugins need this script.
 
@@ -51,7 +53,7 @@ Codex also picks skills by their description, but that hasn't been trialled here
 
 ## See what a running app did
 
-In a repository with the team harness, start the local stack and run the app with the `observability` profile:
+In a repository where the team harness was applied with `--observability`, start the local stack and run the app with the `observability` profile:
 
 ```bash
 docker compose -f compose.observability.yml up -d

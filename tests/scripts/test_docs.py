@@ -1,9 +1,10 @@
 """The docs name every gate, hook, project skill and script test the repository ships.
 
 A new one that no doc names is invisible to the user and to the next agent, so each must appear where a reader
-looks for it. Whether the prose around the name is right stays a review job.
+looks for it: in a skill's SKILL.md or a reference it links. Whether the prose around the name is right stays a review job.
 """
 
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,7 +13,13 @@ HARNESS = ROOT / "plugins/springboot-architecture/skills/spring-boot-team-harnes
 
 
 def text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    """A doc and, for a skill's SKILL.md, the references it links: a short entry point may leave details to them."""
+    content = path.read_text(encoding="utf-8")
+    if path.name == "SKILL.md":
+        content += "".join(reference.read_text(encoding="utf-8")
+                           for reference in sorted((path.parent / "references").glob("*.md"))
+                           if f"references/{reference.name}" in content)
+    return content
 
 
 class DocsNameWhatShipsTests(unittest.TestCase):
@@ -21,6 +28,19 @@ class DocsNameWhatShipsTests(unittest.TestCase):
         content = text(doc)
         missing = [n for n in names if n not in content and (aliases or {}).get(n, n) not in content]
         self.assertEqual(missing, [], f"{doc.relative_to(ROOT)} doesn't name these")
+
+    def test_a_reference_counts_only_when_the_skill_links_it(self):
+        skill = Path(self._tmp.name) / "SKILL.md"
+        (skill.parent / "references").mkdir()
+        (skill.parent / "references" / "linked.md").write_text("LinkedGate\n", encoding="utf-8")
+        (skill.parent / "references" / "orphan.md").write_text("OrphanGate\n", encoding="utf-8")
+        skill.write_text("See `references/linked.md`.\n", encoding="utf-8")
+        self.assertIn("LinkedGate", text(skill))
+        self.assertNotIn("OrphanGate", text(skill))
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
 
     def test_every_gate_is_named_in_the_skill_and_the_agents_template(self):
         gates = sorted(p.stem for p in (HARNESS / "assets/tests").glob("*.java"))

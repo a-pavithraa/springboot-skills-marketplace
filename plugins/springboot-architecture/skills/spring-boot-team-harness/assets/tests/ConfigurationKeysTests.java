@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
@@ -211,7 +212,7 @@ class ConfigurationKeysTests {
 
         @SuppressWarnings("unchecked")
         private void add(String json) {
-            Map<String, Object> document = (Map<String, Object>) new Json(json).value();
+            Map<String, Object> document = (Map<String, Object>) Objects.requireNonNull(new Json(json).value());
             for (Object item : (List<Object>) document.getOrDefault("properties", List.of())) {
                 Map<String, Object> property = (Map<String, Object>) item;
                 String name = canonical(String.valueOf(property.get("name")));

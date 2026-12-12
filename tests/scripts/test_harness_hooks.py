@@ -529,6 +529,8 @@ case "$*" in
   *spotless:apply*)
     [ -f fail-format ] && { echo "[ERROR] spotless failed"; exit 1; }
     [ -f reformat-two ] && echo "// formatted" >> src/main/java/two/B.java ;;
+  *formatter:validate*)
+    [ -f unformatted ] && { echo "[ERROR] File '/x/$(cat unformatted)' has not been previously formatted."; exit 1; } ;;
   *spring-javaformat:validate*)
     [ -f unformatted ] && { echo "[ERROR] Formatting violations found in the following files:"; sed 's|^|[ERROR]  * /x/|' unformatted; exit 1; } ;;
   *test*) [ -f fail-tests ] && { cat fail-tests; exit 1; } ;;
@@ -787,6 +789,19 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         spotless = next(line for line in self.log().splitlines() if "spotless:apply" in line)
         self.assertIn(r"-DspotlessFiles=.*src[\\/]main[\\/]java[\\/]one[\\/]A\.java", spotless)
         self.assertNotIn("two", spotless)
+
+    def test_on_formatter_maven_plugin_the_sessions_files_are_checked_not_formatted(self):
+        (self.project / "pom.xml").write_text(
+            "<project><build><plugins><plugin><artifactId>formatter-maven-plugin</artifactId></plugin>"
+            "</plugins></build></project>\n")
+        self.start_session()
+        self.edit("A")
+        (self.project / "unformatted").write_text(SOURCES["A"])
+        result = self.stop()
+        self.assertEqual(result.blocked, True)
+        self.assertIn("Run ./mvnw formatter:format", result.reason)
+        self.assertIn(SOURCES["A"], result.reason)
+        self.assertNotIn("spotless", self.log())
 
     def test_on_spring_java_format_the_sessions_files_are_checked_not_formatted(self):
         (self.project / "pom.xml").write_text(
