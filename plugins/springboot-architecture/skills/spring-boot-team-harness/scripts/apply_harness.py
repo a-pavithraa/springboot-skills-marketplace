@@ -79,6 +79,7 @@ BOOT3_MODULITH = "1.4.14"
 # 2.34 on 1.68, Boot 4.2's). A mismatch builds but fails at startup. A Boot line not listed gets the assets' versions.
 PINS_FOR_BOOT = {(4, 0): {"spring-modulith.version": "2.0.10", "opentelemetry-logback-appender.version": "2.21.0-alpha"},
                  (4, 1): {"spring-modulith.version": "2.1.3", "opentelemetry-logback-appender.version": "2.28.1-alpha"}}
+ASSETS_BOOT_LINE = (4, 2)
 GRADLE_PINS = {"spring-modulith.version": r"(spring-modulith-bom:)[\w.-]+",
                "opentelemetry-logback-appender.version": r"(opentelemetry-logback-appender-1\.0:)[\w.-]+"}
 IMPORT = re.compile(r"^import (?:static )?([\w.*]+);\n", re.M)
@@ -956,6 +957,11 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     # A rerun with --no-observability leaves an installed pack in place, so its dependencies and docs stay.
     has_pack = observability or (project / "docs" / "observability.md").exists()
     if gradle:
+        boot_version = gradle_value(declared, (r"org\.springframework\.boot[\"')]*\s+version\s*\(?\s*[\"']([^\"']+)",
+                                               r"^\s*spring-?boot\s*=\s*\"([^\"]+)\""), "4")
+    else:
+        boot_version = pom_value(pom, r"<parent>.*?<version>([^<]+)</version>", "4")
+    if gradle:
         check_gradle_build(project, declared)
         nullaway = nullaway or gradle_nullaway_mode(script_path.read_text(encoding="utf-8")
                                                     if script_path.exists() else "")
@@ -1005,6 +1011,12 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                  "Test compiles run without compilerArgs, yours included: add any a test needs to the "
                                  "default-testCompile execution")
         format_name, format_apply = formatter(patched)
+    boot_line = tuple(version_key(boot_version)[:2])
+    if has_pack and not boot3 and boot_line not in PINS_FOR_BOOT and boot_line != ASSETS_BOOT_LINE:
+        changes.lines.append(f"{'note':8} Spring Boot {boot_version} is a line this harness doesn't know: set "
+                             "opentelemetry-logback-appender.version to the opentelemetry-logback-appender-1.0 "
+                             "release built for the "
+                             "opentelemetry.version Boot manages (appender 2.N for API 1.(N+34))")
     if format_name == "Spotless" and "spotless" not in declared and CHECKSTYLE.search(declared):
         changes.lines.append(f"{'note':8} the build runs Checkstyle: check its rules agree with palantir-java-format "
                              "(4-space indent, 120 columns), or Spotless and Checkstyle fail each other's output")

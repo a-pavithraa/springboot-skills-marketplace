@@ -334,6 +334,15 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertTrue((root / ".claude/skills/db-migration/SKILL.md").exists())
         self.assertTrue((root / ".agents/skills/db-migration/SKILL.md").exists())
 
+    def test_an_unknown_boot_line_keeps_the_shipped_appender_and_says_so(self):
+        root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>4.9.0</version>"))
+        result = self.run_script(root, "--observability")
+        self.assertIn("Spring Boot 4.9.0 is a line this harness doesn't know", result.stdout)
+        self.assertIn("<opentelemetry-logback-appender.version>2.34.0-alpha<",
+                      (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertNotIn("is a line this harness doesn't know", self.run_script(self.project(STANDARD),
+                                                                                "--observability").stdout)
+
     def test_a_first_install_adds_the_log_leak_check_but_not_the_runtime_pack(self):
         root = self.project(STANDARD)
         self.run_script(root)
@@ -1471,6 +1480,11 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         script = self.read(root, "gradle/harness.gradle")
         self.assertNotIn("spring-modulith", script)
         self.assertNotIn("opentelemetry", script)
+
+    def test_logback_appender_follows_the_boot_plugin_version(self):
+        root = self.project(GROOVY_BUILD.replace("version '4.1.1'", "version '4.2.0'"))
+        self.run_script(root, "--observability")
+        self.assertIn("opentelemetry-logback-appender-1.0:2.34.0-alpha", self.read(root, "gradle/harness.gradle"))
 
     def test_a_rerun_without_observability_keeps_the_installed_packs_dependencies(self):
         root = self.project(GROOVY_BUILD)

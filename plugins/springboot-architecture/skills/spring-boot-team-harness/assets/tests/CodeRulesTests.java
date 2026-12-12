@@ -18,6 +18,7 @@ import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaConstructor;
 import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaEnumConstant;
 import com.tngtech.archunit.core.domain.JavaField;
@@ -541,6 +542,21 @@ class CodeRulesTests {
                 .beAnnotatedWith("org.springframework.beans.factory.annotation.Autowired")
                 .because("a final field set in the constructor can't be null and works in plain unit tests. "
                         + "Take the dependency as a constructor parameter")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
+    void beansHaveAConstructorSpringCanChoose() {
+        frozenIfRecorded(classes()
+                .that()
+                .areMetaAnnotatedWith(COMPONENT)
+                .and()
+                .areNotMetaAnnotatedWith(CONFIGURATION_PROPERTIES)
+                .should(haveAConstructorSpringCanChoose())
+                .because("Spring can't pick one of several constructors when none is marked @Autowired and none "
+                        + "takes no parameters, so the context fails to start, and a test that builds the class "
+                        + "with new passes. Keep one constructor, or mark the one Spring should use @Autowired")
                 .allowEmptyShould(true))
                 .check(MAIN);
     }
@@ -1216,16 +1232,40 @@ class CodeRulesTests {
         };
     }
 
+    private static ArchCondition<JavaClass> haveAConstructorSpringCanChoose() {
+        return new ArchCondition<>("have a constructor Spring can choose") {
+            @Override
+            public void check(JavaClass type, ConditionEvents events) {
+                Set<JavaConstructor> constructors = type.getConstructors();
+                boolean chosen = constructors.size() <= 1
+                        || constructors.stream()
+                                .anyMatch(constructor -> constructor.getRawParameterTypes().isEmpty()
+                                        || constructor.isAnnotatedWith(
+                                                "org.springframework.beans.factory.annotation.Autowired")
+                                        || constructor.isAnnotatedWith("jakarta.inject.Inject"));
+                if (!chosen) {
+                    events.add(SimpleConditionEvent.violated(type, type.getDescription() + " has "
+                            + constructors.size() + " constructors, none @Autowired and none without parameters"));
+                }
+            }
+        };
+    }
+
     private static ArchCondition<JavaMethod> notCallRemoteClientsInsideATransaction() {
         return new ArchCondition<>("not call a remote client inside a transaction") {
             @Override
             public void check(JavaMethod method, ConditionEvents events) {
                 boolean annotated = transactional(method);
-                if (!annotated && method.getMethodCallsFromSelf().stream().noneMatch(CodeRulesTests::opensATransaction)) {
+                int transactionStarts = method.getMethodCallsFromSelf().stream()
+                        .filter(CodeRulesTests::opensATransaction)
+                        .mapToInt(JavaMethodCall::getLineNumber)
+                        .min()
+                        .orElse(Integer.MAX_VALUE);
+                if (!annotated && transactionStarts == Integer.MAX_VALUE) {
                     return;
                 }
                 for (JavaMethodCall call : method.getMethodCallsFromSelf()) {
-                    if (!annotated && !call.isDeclaredInLambda()) {
+                    if (!annotated && (!call.isDeclaredInLambda() || call.getLineNumber() < transactionStarts)) {
                         continue;
                     }
                     if (remote(call)) {
@@ -1242,7 +1282,8 @@ class CodeRulesTests {
 
     /**
      * A TransactionTemplate.execute or executeWithoutResult call. ArchUnit puts a lambda's calls on the method
-     * that declares it, so the calls made in any lambda of that method count as inside the transaction.
+     * that declares it, so the calls made in a lambda of that method count as inside the transaction, unless the
+     * lambda sits above the first such call: a callback's body can't start before the call that receives it.
      */
     private static boolean opensATransaction(JavaMethodCall call) {
         return call.getTargetOwner().isAssignableTo("org.springframework.transaction.support.TransactionOperations")

@@ -221,8 +221,21 @@ class ProjectScope(ScannerTestCase):
         self.write("src/main/java/demo/RateClient.java", self.REST_CLIENT_USE)
         with contextlib.redirect_stdout(io.StringIO()):
             result = scanner.MigrationScanner(str(self.root)).scan()
-        severities = [i.severity for i in result.issues if "spring-boot-starter-restclient" in i.issue]
-        self.assertEqual(severities, ["CRITICAL"])
+        found = [(i.severity, i.file_path, i.line_number)
+                 for i in result.issues if "spring-boot-starter-restclient" in i.issue]
+        self.assertEqual(found, [("CRITICAL", str(Path("src/main/java/demo/RateClient.java")), 3)])
+
+    def test_clients_named_in_tests_or_strings_need_no_starter(self):
+        self.write("pom.xml", pom(""))
+        self.write("src/test/java/demo/CodeRulesTests.java", self.REST_CLIENT_USE)
+        self.write("src/main/java/demo/Rules.java", """
+            class Rules {
+                // A WebClient built here has no timeout
+                String reason = "build it from WebClient.Builder or RestClient.Builder";
+            }
+            """)
+        self.assertNoIssue("RestClient used")
+        self.assertNoIssue("WebClient used")
 
     def test_client_names_in_string_literals_are_not_usage(self):
         self.write("pom.xml", pom(""))

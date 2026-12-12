@@ -47,7 +47,7 @@ Use this matrix as the default decision aid. If the choice is not obvious, read 
 
 ### Step 3: Generate the base project
 
-Generate it with Spring Initializr. Capture the baseline:
+Generate it with Spring Initializr, from the CLI (`curl https://start.spring.io/starter.zip -d ...`), not the web page. Take `bootVersion` from the ids in `https://start.spring.io/metadata/client`, which end in `.RELEASE` (`4.1.3.RELEASE`); the pom gets `4.1.3`. Capture the baseline:
 
 - Project: Maven or Gradle
 - Language: Java
@@ -66,7 +66,8 @@ Baseline dependencies for most projects:
 
 Optional dependencies based on architecture or features:
 
-- Spring Modulith for modular monolith or tomato designs
+- Spring Modulith for modular monolith or tomato designs. When modules talk through events, check that the pom has an event publication registry (`spring-modulith-starter-jdbc` with a Flyway-managed table): without one an event is lost if the app stops before the listener finishes. Then follow "Event publication in production" in `../code-reviewer/references/architecture-patterns.md`
+- `spring-boot-starter-restclient` with the first outbound HTTP call: Boot 4 configures `RestClient.Builder` and `spring.http.clients.*` only with it
 - ArchUnit rules (`CodeRulesTests`, Step 6) for every project
 - Additional Spring Boot 4 features only when the use case needs them
 

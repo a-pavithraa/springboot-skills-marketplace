@@ -107,6 +107,27 @@ Check:
 - [ ] Events are records with IDs and facts, not JPA entities.
 - [ ] Event types have a versioning plan if they are stored or sent outside the app.
 
+### Event publication in production
+
+The registry only records a failed listener; nothing runs it again by default. Check:
+
+- [ ] A `@Scheduled` job calls `IncompleteEventPublications.resubmitIncompletePublicationsOlderThan(...)`, with a duration longer than a listener normally takes. Don't set `republish-outstanding-events-on-restart=true` with several instances: each one republishes the same events at startup, while another may still be processing them.
+- [ ] Listeners are idempotent on a key the event carries: a unique constraint (for example on event id plus subscriber) with `on conflict do nothing`, not a read-then-insert check. A resubmitted event then adds no second row.
+- [ ] Completed publications are removed: `spring.modulith.events.completion-mode=delete`, or a job calling `CompletedEventPublications.deletePublicationsOlderThan(...)`. The default keeps every row. The harness's `BuildSetupTests.completedEventPublicationsAreRemoved` checks this.
+- [ ] The `event_publication` table comes from a Flyway migration, not `spring.modulith.events.jdbc.schema-initialization.enabled`.
+
+### Outbound webhooks and outbox delivery
+
+A table of pending deliveries, claimed by a scheduled job and sent over HTTP. Check:
+
+- [ ] A delivery whose send throws (bad URL, DNS failure, a bug in the payload) is counted as an attempt and ends as failed after the last one; otherwise it is claimed again forever.
+- [ ] Only a 2xx answer counts as delivered. The client doesn't follow redirects, so a 301 or 302 is a failure, not a success at the redirect target.
+- [ ] The client has connect and read timeouts, and the claim lease is longer than the read timeout times the batch size, or each delivery is claimed separately.
+- [ ] The lease is tested with two claims in a row (the second returns nothing until the lease ends), not only with two claims racing.
+- [ ] A resubmitted or redelivered event creates no second delivery (the unique key above).
+- [ ] Subscriber URLs are checked against SSRF on registration and again before each send (DNS can change): `https` only in production, and no loopback, link-local (`169.254.0.0/16`, cloud metadata), private or unique-local addresses after resolution.
+- [ ] Unsubscribing keeps the delivery log (deactivate, don't cascade delete), and the signing secret is never returned after creation or written to logs.
+
 ---
 
 ## CQRS

@@ -35,6 +35,7 @@ import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.util.ClassUtils;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
@@ -77,6 +78,13 @@ class BuildSetupTests {
     private static final String SCHEDULES = "org.springframework.scheduling.annotation.Schedules";
 
     private static final String ASYNC = "org.springframework.scheduling.annotation.Async";
+
+    private static final List<String> EVENT_REGISTRIES = List.of(
+            "org.springframework.modulith.events.jdbc.JdbcEventPublicationRepository",
+            "org.springframework.modulith.events.jpa.JpaEventPublicationRepository",
+            "org.springframework.modulith.events.mongodb.MongoDbEventPublicationRepository");
+
+    private static final String COMPLETED_PUBLICATIONS = "org.springframework.modulith.events.CompletedEventPublications";
 
     private static final Set<String> VALIDATORS = Set.of("spring-boot-starter-validation", "hibernate-validator");
 
@@ -237,6 +245,47 @@ class BuildSetupTests {
             awaitsTermination("spring.task.execution.shutdown", "@Async methods", "executor").ifPresent(problems::add);
         }
         assertThat(problems).isEmpty();
+    }
+
+    /**
+     * Spring Modulith's event publication registry keeps each completed publication by default (completion-mode
+     * update, and archive moves it to another table), so the table only grows.
+     */
+    @Test
+    void completedEventPublicationsAreRemoved() throws IOException {
+        boolean registry = EVENT_REGISTRIES.stream()
+                .anyMatch(name -> ClassUtils.isPresent(name, BuildSetupTests.class.getClassLoader()));
+        if (!registry || completionMode().filter(mode -> chosen(mode, "delete"::equalsIgnoreCase)).isPresent()) {
+            return;
+        }
+        boolean purged = MAIN.stream()
+                .flatMap(type -> type.getMethodCallsFromSelf().stream())
+                .anyMatch(call -> call.getTargetOwner().isAssignableTo(COMPLETED_PUBLICATIONS)
+                        && call.getName().startsWith("delete"));
+        assertThat(purged)
+                .as("Spring Modulith stores every event publication and keeps the completed ones, so the "
+                        + "event_publication table grows with every event the app publishes. Set "
+                        + "spring.modulith.events.completion-mode=delete, or delete old ones on a schedule with "
+                        + "CompletedEventPublications.deletePublicationsOlderThan(...)")
+                .isTrue();
+    }
+
+    private static Optional<String> completionMode() throws IOException {
+        for (Path file : configFiles()) {
+            if (!file.startsWith(Path.of("src/main/resources"))) {
+                continue;
+            }
+            for (PropertySource<?> source : load(file)) {
+                if (source instanceof EnumerablePropertySource<?> enumerable) {
+                    for (String key : enumerable.getPropertyNames()) {
+                        if (key.toLowerCase().replaceAll("[-_]", "").equals("spring.modulith.events.completionmode")) {
+                            return Optional.of(String.valueOf(enumerable.getProperty(key)).strip());
+                        }
+                    }
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     /**
