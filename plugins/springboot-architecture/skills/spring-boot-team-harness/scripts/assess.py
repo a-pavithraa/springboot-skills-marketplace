@@ -2,7 +2,7 @@
 """Show what the harness would find in a project, without changing the project.
 
 Usage:
-    python3 assess.py <project-dir> [--out <dir>] [--days 90] [--no-build]
+    python3 assess.py <project-dir> [--out <dir>] [--days 90] [--no-build] [--measure-contexts] [--random-order [SEED]]
     python3 assess.py <project-dir> --check <item,...> --against <report.json>
     python3 assess.py --render <dir>
 
@@ -36,12 +36,14 @@ import hashlib
 import html
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import xml.etree.ElementTree as ElementTree
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +55,7 @@ RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import AREAS as INSTALLABLE, RULE_METHOD, RULE_TEST_FILES, rule_area  # noqa: E402
 import jev  # noqa: E402
+from baseline import nullaway_only  # noqa: E402
 
 AREAS = (*INSTALLABLE, "comments")
 AREA_ABOUT = {
@@ -137,6 +140,19 @@ FIXED_RULES = {
                                    "on a NullPointerException from a bug. Name the exception the code throws."),
     "test-assumes": ("A test that skips itself on an assumption", "When the assumption fails the test is skipped, not "
                      "failed, and CI stays green. Make the setup certain, or say why it may skip."),
+    "test-counts-the-whole-table": ("A Spring test that counts a whole table", "Its expected count includes every "
+                                    "row another test left or the reset kept, so it fails or passes by test order. "
+                                    "Assert on the record this test created, found by its id."),
+    "test-depends-on-order": ("A test that fails in another order", "It passed in the default order and failed in a "
+                              "random one, so it needs what another test left behind, or leaves something another "
+                              "needs. Make it set up and clean up its own state; rerun with the same seed to see it "
+                              "fail. Tests can't run side by side until none does."),
+    "async-code-without-test-reference": ("Background work no test refers to", "Code that runs later, on another "
+                                          "thread or a schedule, and no test names its class. A test may still prove "
+                                          "its outcome without naming it: look for one that waits for the effect "
+                                          "before writing a new one."),
+    "tests.cover": ("Background work to cover", "Methods of one module that run on another thread or a schedule and "
+                    "that no test refers to. Find the test that proves each outcome, or write one that waits for it."),
     "tests.strengthen": ("Tests to strengthen", "Test methods of one module that assert little or nothing. Rewrite each "
                          "to assert an outcome, or delete it and say why."),
     "comments.prune": ("Comments to prune", "Commented-out code, workaround comments and suppressions of one module, "
@@ -144,6 +160,28 @@ FIXED_RULES = {
 }
 # What each harness rule finds, said as the problem in the code: a reader scanning the page shouldn't need the rule's
 # method name to know what is wrong. A rule missing here falls back to its name.
+# BuildSetupTests says why in each failure message, not in a .because text.
+BUILD_RULE_WHY = {
+    "bootDependenciesAreNotTestOnly": "the tests pass with the starter while the application runs without it",
+    "bootAutoConfigurationIsModular": "spring-boot-autoconfigure-classic brings back Boot 3's all-in-one "
+                                      "auto-configuration and hides which modules the application needs",
+    "flywayMigrationsRun": "Boot 4 runs migrations only with spring-boot-starter-flyway; flyway-core alone never "
+                           "migrates",
+    "schemaComesFromMigrations": "a schema Hibernate creates or updates drifts from the migrations production runs",
+    "scheduledJobsDontShareOneThread": "Boot's scheduler has one thread, so one slow job delays the rest",
+    "backgroundWorkFinishesOnShutdown": "without await-termination a deploy interrupts the job or task that is "
+                                        "running",
+    "completedEventPublicationsAreRemoved": "the event publication registry keeps every completed publication, so "
+                                            "its table only grows",
+    "constraintsHaveAValidator": "with no validator on the classpath Spring skips @Valid and @Validated silently",
+    "testJvmsAreReused": "a JVM per test class means Spring can't reuse a context between classes, so every class "
+                         "starts the application and its containers again",
+    "testsRunOnTheProductionDatabase": "on another database, or without the migrations, the SQL, types, "
+                                       "constraints and schema the tests pass with are not production's",
+    "parallelSettingsLiveInOneFile": "a parallel setting in the build file wins over junit-platform.properties, "
+                                     "where the rules that make Spring tests take turns read it",
+}
+
 PROBLEMS = {
     "proxiedMethodsAreNotCalledFromTheirOwnClass": "A class calls its own @Transactional or @Async method, which skips it",
     "controllersDontStartTransactions": "A controller starts a transaction",
@@ -173,6 +211,27 @@ PROBLEMS = {
     "testsAreNotDisabled": "A disabled test",
     "testsWaitForWhatTheyNeed": "A test sleeps instead of waiting for what it needs",
     "unitTestsRunTheirOwnModulesServices": "A test mocks a service of its own module",
+    "testsLeaveTheContextClean": "Tests throw the Spring context away",
+    "springTestsTakeContainersFromTheContext": "A Spring test starts its own containers",
+    "controllerTestsGoThroughSpringMvc": "A controller test bypasses Spring MVC",
+    "testsWaitWithADeadline": "A test waits with no deadline",
+    "webTestsLoadOnlyTheWebLayer": "A full-application test that mocks the services under a controller",
+    "springBootTestsShareOneConfiguration": "A Spring test with its own context settings",
+    "webSlicesUseTheAppsSecurity": "A web slice without the app's security",
+    "integrationTestsCleanUpInsteadOfRollingBack": "A real-port test that expects a rollback",
+    "springTestsHoldTheContextLock": "A Spring test that can run beside another one",
+    "testsThatChangeGlobalStateHoldItsLock": "A test changes JVM-wide state while other tests run beside it",
+    "bootDependenciesAreNotTestOnly": "A Boot starter is on the test classpath only",
+    "bootAutoConfigurationIsModular": "Boot 3's all-in-one auto-configuration is back",
+    "flywayMigrationsRun": "Flyway migrations that Boot never runs",
+    "schemaComesFromMigrations": "The schema comes from Hibernate, not the migrations",
+    "scheduledJobsDontShareOneThread": "Scheduled jobs share one thread",
+    "backgroundWorkFinishesOnShutdown": "A deploy interrupts background work that is running",
+    "completedEventPublicationsAreRemoved": "Completed event publications pile up",
+    "constraintsHaveAValidator": "Constraints with no validator to check them",
+    "testJvmsAreReused": "The build starts a JVM per test class",
+    "testsRunOnTheProductionDatabase": "Tests run on another database than production",
+    "parallelSettingsLiveInOneFile": "The build file sets JUnit's parallel execution",
     "entryPointsAreNotTimedByHand": "Requests are timed by hand, though Boot already measures them",
     "requestBodiesAreValidated": "A request body's constraints are never checked",
     "configurationPropertiesAreValidated": "A configuration class's constraints are never checked",
@@ -343,7 +402,8 @@ def rule_catalog() -> dict[str, dict]:
         for method in RULE_METHOD.finditer(source):
             because = re.search(r'\.because\((.*?")\s*\)', method.group(0), re.S)
             parts = re.findall(r'"((?:[^"\\]|\\.)*)"|\b([A-Z][A-Z0-9_]+)\b', because.group(1)) if because else []
-            why = "".join(literal.replace('\\"', '"') or constant(source, name_) for literal, name_ in parts)
+            why = "".join(literal.replace('\\"', '"') or constant(source, name_) for literal, name_ in parts) \
+                or BUILD_RULE_WHY.get(method.group(1), "")
             test_class = name.removesuffix(".java")
             catalog[f"{test_class}.{method.group(1)}"] = {
                 "title": sentence(method.group(1)),
@@ -420,6 +480,16 @@ def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]
         module = modulith_module(rest, base)
         findings.append({"id": finding_id("modulith", key), "kind": "gate", "area": "modules", "module": module,
                          "rule": f"ModuleBoundariesTests.{kind}", "detail": rest})
+    # "  CodeRulesTests.rule: violation" per violation of a rule baseline.py never records.
+    unrecorded = re.search(r"Not recorded \(fix these\):[^\n]*\n((?:  .+\n?)*)", baseline_output)
+    for line in (unrecorded.group(1).splitlines() if unrecorded else []):
+        named = re.match(r"\s*(\w+)\.(\w+): (.+)", line)
+        if named:
+            test_class, rule, violation = named.groups()
+            subject = first_class(violation, base)
+            findings.append({"id": finding_id(test_class, rule, violation), "kind": "gate",
+                             "area": rule_area(test_class, rule), "module": module_of_class(subject, base) if subject
+                             else "(root)", "rule": f"{test_class}.{rule}", "detail": violation})
     # "  path (class)" or "  path: method, method" per file baseline.py marked.
     marked = re.search(r"NullAway: marked @NullUnmarked in \d+ files[^\n]*\n((?:  .+\n?)*)", baseline_output)
     # "  path:line: message" per file: what a reader opens to settle whether the null is real.
@@ -434,6 +504,48 @@ def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]
         findings.append({"id": finding_id("nullaway", path), "kind": "gate", "area": "null-safety", "module": module,
                          "rule": "NullAway", "detail": detail})
     return findings
+
+
+# "[ERROR]   BuildSetupTests.rule:540 message" in Maven's summary, "BuildSetupTests > rule() FAILED" on Gradle.
+BUILD_SETUP_FAILURE = re.compile(r"^\[ERROR\]\s+BuildSetupTests\.(\w+):\d+ ?(.*)$|^BuildSetupTests > (\w+)\(\) FAILED\s*$", re.M)
+
+
+def build_setup_findings(log: str, worktree: Path, base: str) -> list[dict]:
+    """One finding per problem a failed BuildSetupTests rule lists: an assertThat(problems).isEmpty() prints them as
+    a list of strings, an .as(text).isTrue() prints its text in brackets."""
+    findings, seen = [], set()
+    failures = list(BUILD_SETUP_FAILURE.finditer(log))
+    for index, failure in enumerate(failures):
+        rule = failure[1] or failure[3]
+        body = (failure[2] or "") + "\n" + log[failure.end():failures[index + 1].start() if index + 1 < len(failures)
+                                               else len(log)]
+        listed = body.find("Expecting empty but was: [")
+        if listed >= 0:
+            end = body.find('"]', listed)
+            problems = [text.replace('\\"', '"') for text in
+                        re.findall(r'"((?:[^"\\]|\\.)*)"', body[listed:end + 2 if end >= 0 else len(body)])]
+        else:
+            stated = re.search(r"\[(.+?)\] ?\n\s*Expecting value to be true", body, re.S)
+            problems = [stated.group(1)] if stated else []
+        for problem in problems:
+            item = finding_id("BuildSetupTests", rule, problem)
+            if item in seen:
+                continue
+            seen.add(item)
+            path = problem.split(": ", 1)[0]
+            module = module_of_path(worktree / path, worktree, base) if path.endswith(
+                (".java", ".properties", ".yml", ".yaml")) else None
+            findings.append({"id": item, "kind": "gate", "area": rule_area("BuildSetupTests", rule),
+                             "module": module or "(build)", "rule": f"BuildSetupTests.{rule}", "detail": problem})
+    return findings
+
+
+def build_setup_note(log: str, code: int) -> str:
+    """Why the BuildSetupTests run says nothing, when it failed without a rule failing: its findings are then missing,
+    not zero."""
+    if code == 0 or BUILD_SETUP_FAILURE.search(log):
+        return ""
+    return "BuildSetupTests didn't run, so its findings are missing:\n" + log[-2000:]
 
 
 def words(text: str) -> list[str]:
@@ -577,20 +689,57 @@ def annotation(text: str, start: int, end: int) -> str:
     return text[start:]
 
 
+CONTEXT_LOCK = re.compile(r'@(?:[\w.]+\.)?ResourceLock\(\s*(?:value\s*=\s*)?"spring-context"|@(?:[\w.]+\.)?Isolated\b')
+
+
 def test_contexts(project: Path) -> dict:
     """How many distinct Spring test contexts the tests ask for. Spring caches a context per distinct configuration,
-    so each new combination of test annotations and @MockitoBean types starts another one."""
-    shapes, dirties = Counter(), 0
-    for source in (project / "src" / "test" / "java").rglob("*.java"):
-        text = source.read_text(encoding="utf-8", errors="replace")
-        if not SPRING_TESTS.search(text):
+    so each new combination of test annotations and @MockitoBean types starts another one. A class's configuration
+    includes what its superclass and the composed annotations declared in the test sources carry."""
+    root = project / "src" / "test" / "java"
+    sources = {source.stem: source for source in root.rglob("*.java")} if root.is_dir() else {}
+    texts = {name: source.read_text(encoding="utf-8", errors="replace") for name, source in sources.items()}
+    composed = {name for name, text in texts.items() if re.search(rf"@interface\s+{name}\b", text)}
+
+    def own(text: str) -> list[str]:
+        # Whitespace and line breaks inside an annotation don't change the configuration; its arguments do.
+        return [re.sub(r"\s+", "", annotation(text, match.start(), match.end())) if match.group(1)
+                else f"@MockitoBean {match.group(3)}" for match in CONTEXT_SHAPERS.finditer(text)]
+
+    def settings(name: str, seen: frozenset = frozenset(), read=own) -> set[str]:
+        # shortcut: a class is found by its file name and an annotation by a line starting with it; nested and
+        # same-named classes in two packages are merged. Measure with --measure-contexts for the real count.
+        if name in seen or name not in texts:
+            return set()
+        text, seen = texts[name], seen | {name}
+        found = set(read(text))
+        for other in composed - {name}:
+            if re.search(rf"^\s*@{other}\b", text, re.M):
+                found |= settings(other, seen, read)
+        parent = re.search(rf"\bclass\s+{name}\b[^{{]*?\bextends\s+(\w+)", text)
+        return found | (settings(parent.group(1), seen, read) if parent else set())
+
+    def locks(text: str) -> list[str]:
+        return CONTEXT_LOCK.findall(text)
+
+    shapes, dirties, unlocked = defaultdict(list), 0, []
+    for name, text in sorted(texts.items(), key=lambda item: sources[item[0]].as_posix()):
+        if name in composed or re.search(rf"\babstract\s+class\s+{name}\b", text):
+            continue
+        found = settings(name)
+        if not any(SPRING_TESTS.match(setting) for setting in found):
             continue
         dirties += len(re.findall(r"@DirtiesContext\b", text))
-        # Whitespace and line breaks inside an annotation don't change the configuration; its arguments do.
-        shape = sorted(re.sub(r"\s+", "", annotation(text, match.start(), match.end())) if match.group(1)
-                       else f"@MockitoBean {match.group(3)}" for match in CONTEXT_SHAPERS.finditer(text))
-        shapes["\n".join(shape)] += 1
-    return {"spring_test_classes": sum(shapes.values()), "distinct_contexts": len(shapes), "dirties_context": dirties}
+        shapes[tuple(sorted(found))].append(sources[name].relative_to(project).as_posix())
+        if not settings(name, read=locks):
+            unlocked.append(sources[name].relative_to(project).as_posix())
+    ordered = sorted(shapes.items(), key=lambda shape: (-len(shape[1]), shape[1]))
+    return {"spring_test_classes": sum(len(classes) for classes in shapes.values()), "distinct_contexts": len(shapes),
+            "dirties_context": dirties,
+            "full_contexts": sum(any(setting.startswith("@SpringBootTest") for setting in shape) for shape in shapes),
+            "shapes": [{"classes": classes, "settings": list(shape)} for shape, classes in ordered],
+            # What --parallel-tests needs first: each Spring test holding the lock that makes them take turns.
+            "without_context_lock": unlocked}
 
 
 def churn(project: Path, base: str, days: int, rev: str = "HEAD") -> dict[str, int]:
@@ -769,14 +918,201 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
         output += baselined.stdout + baselined.stderr
         known = {finding["id"] for finding in bugs}
         bugs += [finding for finding in error_prone_findings(target, base, output) if finding["id"] not in known]
-    if bugs:
-        return gate_findings(target, base, output) + bugs, (
-            "" if baselined.returncode == 0 else
-            "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output)), warning
     if baselined.returncode != 0:
-        return (gate_findings(target, base, output),
+        return (gate_findings(target, base, output) + bugs,
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
-    return gate_findings(target, base, output), "", warning
+    code, build_setup = run_build_setup(target)
+    log.parent.mkdir(parents=True, exist_ok=True)  # baseline.py writes build.log only when the build fails
+    log.with_name("build-setup.log").write_text(build_setup, encoding="utf-8")
+    return (gate_findings(target, base, output) + bugs + build_setup_findings(build_setup, target, base),
+            build_setup_note(build_setup, code), warning)
+
+
+def run_build_setup(target: Path) -> tuple[int, str]:
+    """BuildSetupTests on the baselined worktree: it has no record, so baseline.py doesn't run it."""
+    if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
+        command = [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--tests",
+                   "*.BuildSetupTests"]
+    else:
+        command = [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test", "-Dtest=BuildSetupTests",
+                   "-Dsurefire.failIfNoSpecifiedTests=false", "-Dspotless.check.skip=true",
+                   "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
+    # Like baseline.py, with Error Prone's other checks off: their errors would stop the compile before the tests run.
+    with nullaway_only(target):
+        done = run(command, target)
+    return done.returncode, done.stdout + done.stderr
+
+
+CACHE_STATISTICS = re.compile(r"cache statistics: \[?DefaultContextCache@([0-9a-f]+)[^\]\n]*?"
+                              r"hitCount = (\d+), missCount = (\d+)")
+CACHE_SIZE = re.compile(r"DefaultContextCache@[0-9a-f]+ size = (\d+), maxSize = (\d+)")
+# Boot logs this once per context it starts, under the test class that asked for it.
+STARTED = re.compile(r"Started (\w+) in ([\d.]+) seconds \(process running")
+# Testcontainers logs this once per container it starts; Boot's line above doesn't include that time. Ryuk, its reaper,
+# starts once per JVM whatever the tests do, so it isn't counted.
+CONTAINER_STARTED = re.compile(r"Container (?!testcontainers/ryuk)\S+ started in PT(?:(\d+)M)?([\d.]+)S")
+
+
+def context_statistics(sources: list[tuple[str, str]], finished: bool = True) -> dict | None:
+    """The contexts Spring built, from its cache statistics lines. Spring logs one after every lookup, so per cache (a
+    run's origin and the cache's identity hash) the line with the highest (misses, hits) holds its totals."""
+    caches = {}
+    for origin, text in sources:
+        for match in CACHE_STATISTICS.finditer(text):
+            key, counts = (origin, match.group(1)), (int(match.group(3)), int(match.group(2)))
+            caches[key] = max(caches.get(key, counts), counts)
+    if not caches:
+        return None
+    sizes, limit = [], 0
+    for _, text in sources:
+        for match in CACHE_SIZE.finditer(text):
+            sizes.append(int(match.group(1)))
+            limit = int(match.group(2))
+    starts = [int(match.group(1) or 0) * 60 + float(match.group(2))
+              for _, text in sources for match in CONTAINER_STARTED.finditer(text)]
+    contexts = sorted(({"test": match.group(1), "load_seconds": float(match.group(2))}
+                       for _, text in sources for match in STARTED.finditer(text)),
+                      key=lambda context: -context["load_seconds"])
+    return {"status": "complete" if finished else "partial", "contexts": contexts,
+            "load_seconds": round(sum(context["load_seconds"] for context in contexts), 3),
+            "containers_started": len(starts), "container_seconds": round(sum(starts), 3),
+            "peak_size": max(sizes, default=0), "max_size": limit,
+            "cache_misses": sum(misses for misses, _ in caches.values()),
+            "hits": sum(hits for _, hits in caches.values()), "caches": len(caches),
+            "note": "Counted per test JVM by the cache's identity hash, which another JVM can repeat: two caches with "
+                    "the same hash in one run count as one."}
+
+
+def gradle_test_output(results: Path, task: str) -> list[tuple[str, str]]:
+    """The <system-out> of each Gradle test result file: the console shows only failed tests' output."""
+    found = []
+    for xml in sorted(results.glob("TEST-*.xml")):
+        try:
+            found.append((task, "\n".join(node.text or "" for node in ElementTree.parse(xml).iter("system-out"))))
+        except ElementTree.ParseError:
+            continue  # a result file a killed worker left half-written holds no statistics line worth trusting
+    return found
+
+
+def maven_test_output(target: Path, console: str) -> list[tuple[str, str]]:
+    """The console, and each plugin's *-output.txt files for a build that redirects test output to files. A plugin's
+    files share one origin: one JVM's cache shows up in several of them under the same identity hash."""
+    found = [("console", console)]
+    for plugin in ("surefire-reports", "failsafe-reports"):
+        files = sorted((target / "target" / plugin).glob("*-output.txt"))
+        if files:
+            found.append((plugin, "\n".join(file.read_text(encoding="utf-8", errors="replace") for file in files)))
+    return found
+
+
+def measure_contexts(target: Path) -> dict:
+    """The whole test suite with Spring's cache statistics on, and what they say. Needs Docker for container tests."""
+    if not shutil.which("docker") or run(["docker", "info"], target).returncode != 0:
+        return {"not_run": "Docker isn't running, and the suite's container tests need it"}
+    env = {**os.environ, "LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_TEST_CONTEXT_CACHE": "DEBUG"}
+    gradle = any((target / name).exists() for name in ("build.gradle", "build.gradle.kts"))
+    if gradle:
+        done = run([str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue"],
+                   target, env)
+        results = target / "build" / "test-results"
+        sources = [source for task in sorted(results.iterdir()) if task.is_dir()
+                   for source in gradle_test_output(task, task.name)] if results.is_dir() else []
+    else:
+        done = run([str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test",
+                    "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"], target, env)
+        sources = maven_test_output(target, done.stdout + done.stderr)
+    measured = context_statistics(sources, finished=done.returncode == 0)
+    if measured:
+        measured.update(test_times(target))
+    return measured or {"not_run": "the test run printed no Spring cache statistics"
+                                   + ("" if done.returncode == 0 else ", and it failed")}
+
+
+RANDOM_ORDER = ("junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$Random",
+                "junit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer$Random")
+
+
+def test_cases(target: Path) -> list[ElementTree.Element]:
+    """Every <testcase> of the last run's JUnit XML reports, Maven's or Gradle's."""
+    folders = [target / "target" / "surefire-reports", target / "target" / "failsafe-reports"]
+    results = target / "build" / "test-results"
+    folders += [task for task in results.iterdir() if task.is_dir()] if results.is_dir() else []
+    cases = []
+    for xml in (xml for folder in folders for xml in folder.glob("TEST-*.xml")):
+        try:
+            cases += ElementTree.parse(xml).iter("testcase")
+        except ElementTree.ParseError:
+            continue  # a report a killed fork left half-written holds nothing worth trusting
+    return cases
+
+
+def failed_tests(target: Path) -> set[str]:
+    """Each test method with a failure or an error in the last run's JUnit XML reports."""
+    return {f"{case.get('classname')}.{re.sub(r'[\[(].*$', '', case.get('name', ''))}" for case in test_cases(target)
+            if case.find("failure") is not None or case.find("error") is not None}
+
+
+def test_times(target: Path) -> dict:
+    """How long the test methods took, from the JUnit XML reports, and the three slowest classes. Surefire writes a
+    thousands separator into times of 1000 s or more."""
+    per_class = Counter()
+    for case in test_cases(target):
+        per_class[case.get("classname", "").rsplit(".", 1)[-1]] += float((case.get("time") or "0").replace(",", ""))
+    return {"test_seconds": round(sum(per_class.values()), 3),
+            "slowest_classes": [{"class": name, "seconds": round(seconds, 3)}
+                                for name, seconds in per_class.most_common(3)]} if per_class else {}
+
+
+def order_randomly(target: Path, seed: int) -> None:
+    """JUnit's random class and method order with this seed, in the worktree's junit-platform.properties: Maven and
+    Gradle both read it in the test JVM, which a -D on the Gradle command line never reaches."""
+    settings = target / "src" / "test" / "resources" / "junit-platform.properties"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
+    lines = [*RANDOM_ORDER, f"junit.jupiter.execution.order.random.seed={seed}"]
+    settings.write_bytes((text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(lines) + "\n").encode())
+
+
+def order_findings(project: Path, base: str, seed: int, default: set[str], randomly: set[str]) -> list[dict]:
+    """A finding for each test that fails in random order and passes in the default one: it needs what another test
+    left behind, or leaves something another needs."""
+    findings = []
+    for test in sorted(randomly - default):
+        owner, method = test.rsplit(".", 1)
+        source = project / "src" / "test" / "java" / (owner.split("$")[0].replace(".", "/") + ".java")
+        module = module_of_path(source, project, base) if source.is_file() else None
+        if module is None:
+            continue
+        relative = source.relative_to(project).as_posix()
+        finding = {**signal("test-depends-on-order", module, relative, 1, f"{owner.rsplit('.', 1)[1]}.{method}()"),
+                   "area": "tests"}
+        finding["detail"] += f" fails in random order (seed {seed}), passes in the default one"
+        findings.append(finding)
+    return findings
+
+
+def random_order(target: Path, base: str, seed: int) -> tuple[dict, list[dict]]:
+    """The whole suite twice in the worktree, in the default order and in a random one, and what fails only in the
+    second. Needs Docker for container tests."""
+    if not shutil.which("docker") or run(["docker", "info"], target).returncode != 0:
+        return {"not_run": "Docker isn't running, and the suite's container tests need it"}, []
+    gradle = any((target / name).exists() for name in ("build.gradle", "build.gradle.kts"))
+    command = ([str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue"]
+               if gradle else
+               [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test", "-Dmaven.test.failure.ignore=true",
+                "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"])
+    runs = []
+    for randomly in (False, True):
+        for reports in (target / "target" / "surefire-reports", target / "target" / "failsafe-reports",
+                        target / "build" / "test-results"):
+            shutil.rmtree(reports, ignore_errors=True)
+        if randomly:
+            order_randomly(target, seed)
+        run(command, target)
+        runs.append(failed_tests(target))
+    default, shuffled = runs
+    findings = order_findings(target, base, seed, default, shuffled)
+    return {"seed": seed, "failed_in_both": len(default & shuffled), "only_in_random_order": len(findings)}, findings
 
 
 def baseline_failure(output: str) -> str:
@@ -832,11 +1168,18 @@ def echoes_mock(body: str) -> bool:
     return bool(returned and expected) and set(expected) <= returned and len(expected) == len(ASSERTS.findall(body))
 
 
+# A repository's count() asserted to a number, or count(*) over a table with no where before the string ends.
+WHOLE_TABLE_COUNT = re.compile(r"\.count\(\)\s*\)\s*\.(?:isEqualTo|isOne|isZero|hasValue)\b|"
+                               r"assertEquals\(\s*\d+L?\s*,\s*\w+\.count\(\)\s*\)|"
+                               r"count\(\*\)\s+from\s+[\w.]+\s*\"", re.I)
+
+
 def test_signals(project: Path, base: str) -> list[dict]:
     """A finding for each test method that asserts nothing, or only what its mock returns, swallows an exception,
     accepts any exception, or skips itself on an assumption. Signals for a reader to weigh, not gates: the evidence that
     such tests miss bugs is correlational, and a helper the scan can't see may do the asserting."""
     findings = []
+    spring_tests = {path for shape in test_contexts(project)["shapes"] for path in shape["classes"]}
     for source in sorted((project / "src" / "test" / "java").rglob("*.java")):
         module = module_of_path(source, project, base)
         text = source.read_text(encoding="utf-8", errors="replace")
@@ -868,7 +1211,8 @@ def test_signals(project: Path, base: str) -> list[dict]:
                       ("test-echoes-mock", echoes_mock(body)),
                       ("test-swallows-exception", bool(SWALLOWED.search(body))),
                       ("test-expects-any-exception", bool(ANY_EXCEPTION.search(body))),
-                      ("test-assumes", bool(ASSUMES.search(body))))
+                      ("test-assumes", bool(ASSUMES.search(body))),
+                      ("test-counts-the-whole-table", relative in spring_tests and bool(WHOLE_TABLE_COUNT.search(body))))
             # The body, so a reader sees on the page what the scan judged, stub and assertion side by side.
             excerpt = "\n".join(textwrap.dedent(body.strip("\n")).splitlines()[:EXCERPT_LINES])
             findings += [{**signal(rule, module, relative, line, f"{source.stem}.{name}()"), "area": "tests",
@@ -896,6 +1240,37 @@ def judged_signals(candidates: list[dict], answers: dict[str, dict[str, float]],
     return judged
 
 
+ASYNC_WORK = re.compile(r"^[ \t]*@(Async|EventListener|TransactionalEventListener|ApplicationModuleListener|Scheduled|"
+                        r"KafkaListener|RabbitListener|JmsListener|SqsListener)\b", re.M)
+
+
+def async_signals(project: Path, base: str) -> list[dict]:
+    """A finding for each method that runs later (on another thread, a schedule or a broker's delivery) in a class no
+    test refers to once comments, strings and imports are left out. It starts a review: a workflow test can prove the
+    outcome without naming the class, and a test that names it can prove nothing."""
+    tests = project / "src" / "test" / "java"
+    words = set()
+    for source in (tests.rglob("*.java") if tests.is_dir() else []):
+        code = JAVA_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
+        words |= set(re.findall(r"\w+", re.sub(r"^\s*import\s[^;]*;", " ", code, flags=re.M)))
+    findings = []
+    for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
+        module = module_of_path(source, project, base)
+        if module is None or source.stem in words:
+            continue
+        code = JAVA_COMMENT.sub(lambda part: "\n" * part.group(0).count("\n"),
+                                source.read_text(encoding="utf-8", errors="replace"))
+        relative = source.relative_to(project).as_posix()
+        for match in ASYNC_WORK.finditer(code):
+            method = METHOD.search(code, match.start())
+            if method:
+                line = code.count("\n", 0, method.start(1)) + 1
+                findings.append({**signal("async-code-without-test-reference", module, relative, line,
+                                          f"{source.stem}.{method.group(1)}() runs @{match.group(1)}"),
+                                 "area": "tests"})
+    return findings
+
+
 def test_counts(project: Path, base: str) -> dict[str, int]:
     """Test methods per module, so a fix that deletes tests to clear a finding shows up."""
     counts = Counter()
@@ -907,7 +1282,8 @@ def test_counts(project: Path, base: str) -> dict[str, int]:
 
 
 def action_of(finding: dict) -> str:
-    return ("fix" if finding["kind"] == "gate" else "encode" if finding["rule"] == "constraint-comment"
+    return ("fix" if finding["kind"] == "gate" or finding["rule"] == "test-depends-on-order" else "encode" if finding["rule"] == "constraint-comment"
+            else "cover" if finding["rule"] == "async-code-without-test-reference"
             else "strengthen" if finding["area"] == "tests" else "prune")
 
 
@@ -923,8 +1299,8 @@ def work_items(findings: list[dict]) -> list[dict]:
     items = []
     for (key, module), members in grouped.items():
         kind = members[0]["kind"]
-        action = "fix" if kind == "gate" else key
-        merged = "tests.strengthen" if action == "strengthen" else f"comments.{action}"
+        action = action_of(members[0])
+        merged = f"tests.{action}" if action in ("strengthen", "cover") else f"comments.{action}"
         rules = sorted({finding["rule"] for finding in members})
         # The id stays put when fixes leave one kind of signal in the item, so --check still finds it.
         items.append({"id": "W-" + finding_id(key if action == "fix" else merged, module)[:8], "action": action,
@@ -1020,7 +1396,44 @@ def modules_of(item: dict) -> set[str]:
     return set(item["modules"]) if "modules" in item else {item["module"]}
 
 
-def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[str]]:
+def measured_text(measured: dict | None) -> str:
+    """The measured count beside the estimate; a measurement that didn't run says why instead of showing 0."""
+    if not measured:
+        return ""
+    if "not_run" in measured:
+        return f" Contexts were not measured: {measured['not_run']}."
+    started = f"{measured.get('load_seconds', 0):.1f} s starting them" + (
+        " (slowest: " + ", ".join(f"{context['test']} {context['load_seconds']:.1f} s"
+                                  for context in measured["contexts"][:3]) + ")" if measured.get("contexts") else "")
+    if measured.get("containers_started"):
+        count = measured["containers_started"]
+        started += f", and {measured['container_seconds']:.1f} s starting {count} container{'s' if count != 1 else ''}"
+    clauses = [f"{measured['cache_misses']} contexts built (cache misses), {measured['hits']} reuses, {started}"]
+    if measured.get("max_size"):
+        clauses.append(f"the cache held at most {measured['peak_size']} of its {measured['max_size']}, and Spring "
+                       "closes the least used past that")
+    if measured.get("slowest_classes"):
+        clauses.append(f"the test methods took {measured['test_seconds']:.1f} s (slowest classes: "
+                       + ", ".join(f"{timed['class']} {timed['seconds']:.1f} s" for timed in measured["slowest_classes"])
+                       + ")")
+    failed = ", from a test run that failed, so a lower bound" if measured["status"] == "partial" else ""
+    return f" Measured with --measure-contexts: {'; '.join(clauses)}{failed}. {measured['note']}"
+
+
+def order_text(ordered: dict | None) -> str:
+    """What the --random-order run found, beside the measured contexts; a run that didn't happen says why."""
+    if not ordered:
+        return ""
+    if "not_run" in ordered:
+        return f" The random-order run didn't happen: {ordered['not_run']}."
+    only, both = ordered["only_in_random_order"], ordered["failed_in_both"]
+    found = (f"{only} test{'s' if only != 1 else ''} failed only in that order" if only
+             else "no test failed only in that order")
+    return (f" Run in random order with --random-order (seed {ordered['seed']}): {found}"
+            + (f", and {both} failed in both orders." if both else "."))
+
+
+def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | None = None) -> tuple[bool, list[str]]:
     """Whether each wanted work item or cause of the previous report is fixed in this one, and nothing was moved or
     deleted to get there: a new finding under its rule or in its modules fails, as does a module with fewer test
     methods."""
@@ -1047,6 +1460,14 @@ def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[s
                          f"use; check again with {' '.join('--judge ' + name for name in missing)}")
             continue
         left = now.get(item_id, {}).get("count", 0)
+        # A test can prove background work without naming its class; the reader's guarded verdict, citing that test,
+        # settles a cover item the signal can't.
+        cited = next((entry for entry in (conclusions or {}).get("checked", []) if entry.get("id") == item_id
+                      and entry.get("verdict") == "guarded" and str(entry.get("where", "")).startswith("src/test/")),
+                     None)
+        if left and item.get("action") == "cover" and cited:
+            lines.append(f"ok   {item_id} {item['rule']}: guarded by {cited['where']}: {cited.get('why', '')}")
+            left = 0
         passed &= left == 0
         modules = modules_of(item)
         where = f"in {item['module']}" if "module" in item else f"({item['cause']})"
@@ -1065,7 +1486,27 @@ def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[s
                       for item in wanted)]
     lines += [f"note new elsewhere: {finding['rule']} in {finding['module']}: {finding['detail']}"
               for finding in others]
-    return passed, lines
+    return passed, lines + context_warning(report.get("test_contexts", {}), previous.get("test_contexts", {}))
+
+
+def context_warning(now: dict, before: dict) -> list[str]:
+    """A warning, not a failure, when the full-application configurations grew: a first integration test or a second
+    shared annotation adds one legitimately, and the count is read from the sources, not measured."""
+    if "full_contexts" not in before or now.get("full_contexts", 0) <= before["full_contexts"]:
+        return []
+    full = lambda shape: any(setting.startswith("@SpringBootTest") for setting in shape["settings"])
+    existing = [set(shape["settings"]) for shape in before.get("shapes", []) if full(shape)]
+    lines = [f"WARN full-application test configurations rose from {before['full_contexts']} to {now['full_contexts']}"]
+    for shape in now.get("shapes", []):
+        settings = set(shape["settings"])
+        if not full(shape) or settings in existing:
+            continue
+        nearest = min(existing, key=lambda other: len(other ^ settings), default=None)
+        differs = ("; ".join(f"{verb} {', '.join(sorted(part))}" for verb, part in
+                             (("adds", settings - nearest), ("drops", nearest - settings)) if part)
+                   if nearest is not None else ", ".join(sorted(settings)))
+        lines.append(f"  {', '.join(shape['classes'])}: {differs}")
+    return lines
 
 
 def summarise(findings: list[dict], churned: dict[str, int], density: dict[str, dict],
@@ -2035,7 +2476,7 @@ TEST_GROUPS = {
     "control": ("Code a test can't control", "in production code a test can't control",
                 "Production code that reads the wall clock or starts its own threads, so a test can't fix the time or "
                 "wait for the work. Inject a Clock or an executor.")}
-SLOW_TEST_RULES = {"testsWaitForWhatTheyNeed"}
+SLOW_TEST_RULES = {"testsWaitForWhatTheyNeed", "testsWaitWithADeadline"}
 
 
 def test_group(key: str) -> str:
@@ -2170,7 +2611,7 @@ VERDICTS = {"bug": "Bug", "real": "Improvement", "guarded": "Already guarded", "
             "unknown": "Needs review"}
 KIND_LABEL = {"gate": "build rule", "signal": "potential issue"}
 ACTION_LABEL = {"fix": "fix", "encode": "enforce with a test", "strengthen": "strengthen the test",
-                "prune": "remove comments"}
+                "prune": "remove comments", "cover": "write the test"}
 # What the Findings tab's review filter and the overview's counts group the verdicts into.
 REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "ruled-out": "Ruled out", "open": "Awaiting review"}
 
@@ -2559,8 +3000,20 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 + '. That is read from their annotations and @MockitoBean types, not measured: Spring may share or split '
                 'contexts differently. Its cache log, org.springframework.test.context.cache at DEBUG on a suite run, '
                 'gives the real count; fewer configurations start fewer contexts without losing a test.'
+                + measured_text(shapes.get("measured"))
+                + html.escape(order_text(shapes.get("random_order")))
+                + (f' {len(shapes["without_context_lock"])} of them hold no <code>@ResourceLock("spring-context")</code> '
+                   'or <code>@Isolated</code>, which running tests side by side (<code>--parallel-tests</code>) needs '
+                   'first.' if shapes.get("without_context_lock") else "")
                 if shapes.get("spring_test_classes")
                 else "No test file starts a Spring context.")
+    # Shared configurations first: a lone one is where a class's own settings cost a whole context.
+    shape_list = "".join(
+        f'<details><summary>{len(shape["classes"])} {"class" if len(shape["classes"]) == 1 else "classes"}: '
+        f'<code>{html.escape(" ".join(shape["settings"]))}</code></summary><p>'
+        + ", ".join(f"<code>{html.escape(Path(name).stem)}</code>" for name in shape["classes"][:5])
+        + (f' and {len(shape["classes"]) - 5} more' if len(shape["classes"]) > 5 else "") + '</p></details>'
+        for shape in shapes.get("shapes", []))
     read = (f'<dl><dt>Code</dt><dd>Commit <code>{html.escape(report["commit"])}</code> under '
             f'<code>{html.escape(report["base_package"])}</code>: {classes} main classes in {len(rows)} modules. '
             'Uncommitted changes are not included.</dd>'
@@ -2695,7 +3148,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         + options([(key, label) for key, (label, _) in HARM.items()
                    if any(harm_of(entry) == key for entry in grouped)], "any harm")
         + '</select></label><label>Action <select id="filter-action">'
-        + options([(action, ACTION_LABEL[action]) for action in ("fix", "encode", "strengthen", "prune")
+        + options([(action, ACTION_LABEL[action]) for action in ("fix", "encode", "strengthen", "cover", "prune")
                    if any(entry["action"] == action for entry in grouped)], "all actions")
         + '</select></label><label>Review <select id="filter-review">'
         + options([(key, label) for key, label in REVIEW.items()
@@ -2801,7 +3254,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     tests_panel = (f'<p class="lead">{html.escape(tests_lead[0].upper() + tests_lead[1:])}.</p>' if tests_lead
                    else '<p class="lead">No test findings.</p>')
     # One row per flagged test method, with its body: a reader judges the test, not a count of it.
-    methods = [finding for finding in report["findings"] if finding["kind"] == "signal" and finding["area"] == "tests"]
+    methods = [finding for finding in report["findings"] if finding["kind"] == "signal" and finding["area"] == "tests"
+               and finding["rule"].startswith("test-")]
     method_rows = "".join(
         f'<tr><td><details><summary><b>{html.escape(finding["detail"].split(": ", 1)[1])}</b></summary>'
         f'<pre>{html.escape(finding.get("excerpt", ""))}</pre></details>'
@@ -2812,7 +3266,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                     f'</th><th>Module</th><th></th></tr></thead>{method_rows}</table></div>' if method_rows else "")
     signal_rules = {rule_key(finding) for finding in methods}
     for group, (heading, _, advice) in TEST_GROUPS.items():
-        extra = f"<p>{html.escape(contexts)}</p>" if group == "slow" else ""
+        extra = f"<p>{html.escape(contexts)}</p>{shape_list}" if group == "slow" else ""
         if found[group] or extra:
             rules = {key: mine for key, mine in test_rules[group].items() if key not in signal_rules}
             tests_panel += (f'<h3>{heading}</h3><p class="lead">{html.escape(advice)}</p>{extra}'
@@ -2917,6 +3371,13 @@ def main():
                              "must hold a verdict for each cause it has to check")
     parser.add_argument("--days", type=int, default=90, help="How far back churn counts commits (default 90)")
     parser.add_argument("--no-build", action="store_true", help="Skip the worktree build; report the signals only")
+    parser.add_argument("--measure-contexts", action="store_true",
+                        help="Also run the whole test suite with Spring's cache statistics on and record how many "
+                             "contexts it built; needs Docker for container tests")
+    parser.add_argument("--random-order", nargs="?", const=-1, type=int, metavar="SEED",
+                        help="Also run the whole test suite twice, in the default order and in JUnit's random order "
+                             "(this seed, or a new one), and report each test that fails only in the second; needs "
+                             "Docker for container tests")
     parser.add_argument("--check", metavar="ITEMS",
                         help="Comma-separated cause or work item ids from --against: exit 1 unless each is fixed, with "
                              "no new finding under its rule or in its modules and no test method lost there")
@@ -2971,12 +3432,21 @@ def main():
         base = base_package(source)
         candidates = [] if args.judge else None
         comments, density = comment_signals(source, base, candidates)
-        signals = comments + test_signals(source, base)
+        signals = comments + test_signals(source, base) + async_signals(source, base)
         facts = {"boot_version": boot_version(source), "test_contexts": test_contexts(source),
                  "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
                      "*.java")), "tests": test_counts(source, base)}
         # The gates change the checkout, so they run after everything else has read it.
         findings, note, warning = ([], "The build was skipped (--no-build), so there are no gate findings.", "")             if args.no_build else assess_gates(source, base, out / "build.log")
+        if args.measure_contexts and not args.no_build:
+            facts["test_contexts"]["measured"] = (
+                {"not_run": "the gate build didn't finish"} if note else measure_contexts(source))
+        if args.random_order is not None and not args.no_build:
+            seed = args.random_order if args.random_order >= 0 else random.randrange(1, 2 ** 31)
+            ordered, shuffled = ({"not_run": "the gate build didn't finish"}, []) if note else random_order(
+                source, base, seed)
+            facts["test_contexts"]["random_order"] = ordered
+            signals += shuffled
         # One more compile in the baselined worktree, for the page's preview; --check only compares findings.
         preview = (nullaway_preview(source) if not (args.no_build or note or args.check)
                    and any(finding["rule"] == "NullAway" for finding in findings) else None)
@@ -3016,7 +3486,9 @@ def main():
           f"then run assess.py --render {out} for the page.")
     if args.check:
         previous = json.loads(Path(args.against).read_text(encoding="utf-8"))
-        passed, lines = check(report, previous, [item.strip() for item in args.check.split(",") if item.strip()])
+        concluded = Path(args.against).parent / "conclusions.json"
+        passed, lines = check(report, previous, [item.strip() for item in args.check.split(",") if item.strip()],
+                              json.loads(concluded.read_text(encoding="utf-8")) if concluded.is_file() else None)
         print("\n".join(lines))
         sys.exit(0 if passed else 1)
 

@@ -2,6 +2,7 @@ package {{PACKAGE}}.booking;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import {{PACKAGE}}.IntegrationTest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -12,8 +13,6 @@ import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -33,8 +32,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * - a venue sells at most its capacity, counted across every instance
  * - a hold one instance released by timeout is taken again once, not once per instance
  */
-@SpringBootTest
-@Import(TestcontainersConfiguration.class)
+@IntegrationTest
 class TwoInstancesBookingTests {
 
     @Autowired

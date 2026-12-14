@@ -2,33 +2,20 @@ package {{PACKAGE}};
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.client.RestTestClient;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Integration test with Testcontainers (Spring Boot 4).
  *
- * Uses a real PostgreSQL container for realistic testing and the Spring
- * Framework 7 RestTestClient for HTTP assertions.
- *
- * Spring Boot 4 requires @AutoConfigureRestTestClient to enable the
- * RestTestClient bean — HTTP test clients are no longer auto-configured
- * by @SpringBootTest alone.
+ * @IntegrationTest is the project's one shared test configuration: @SpringBootTest on a random port,
+ * @AutoConfigureRestTestClient (Boot 4 no longer configures HTTP test clients for @SpringBootTest alone) and an
+ * @Import of the TestcontainersConfiguration Initializr generates, whose @Bean @ServiceConnection method starts
+ * PostgreSQL. Copy it from writing-springboot-tests (integration-test-annotation.java). Every integration test
+ * carries it and nothing else, so they share one Spring context and one container.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureRestTestClient
-@Import({{NAME}}IntegrationTest.TestcontainersConfig.class)
+@IntegrationTest
 class {{NAME}}IntegrationTest {
 
     @Autowired
@@ -50,34 +37,13 @@ class {{NAME}}IntegrationTest {
     }
 
     // Add more integration tests here
-
-    /**
-     * Testcontainers configuration for integration tests.
-     * Spring Boot 4 pattern: Use @TestConfiguration with @Bean methods.
-     */
-    @TestConfiguration(proxyBeanMethods = false)
-    @Testcontainers
-    static class TestcontainersConfig {
-
-        @Container
-        static PostgreSQLContainer postgres =
-            new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"));
-
-        @Bean
-        @ServiceConnection
-        PostgreSQLContainer postgresContainer() {
-            return postgres;
-        }
-    }
 }
 
 // ============================================================
 // EXAMPLE: ProductController Integration Test
 // ============================================================
 
-// @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-// @AutoConfigureRestTestClient
-// @Import(ProductControllerIntegrationTest.TestcontainersConfig.class)
+// @IntegrationTest
 // class ProductControllerIntegrationTest {
 //
 //     @Autowired
@@ -117,29 +83,13 @@ class {{NAME}}IntegrationTest {
 //                 .expectStatus().isNotFound()
 //                 .expectBody(ProblemDetail.class);
 //     }
-//
-//     @TestConfiguration(proxyBeanMethods = false)
-//     @Testcontainers
-//     static class TestcontainersConfig {
-//         @Container
-//         static PostgreSQLContainer postgres =
-//             new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"));
-//
-//         @Bean
-//         @ServiceConnection
-//         PostgreSQLContainer postgresContainer() {
-//             return postgres;
-//         }
-//     }
 // }
 
 // ============================================================
 // EXAMPLE: Repository Test with @DataJpaTest
 // ============================================================
 
-// @DataJpaTest
-// @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-// @Import(ProductRepositoryTest.TestcontainersConfig.class)
+// @PersistenceTest   // writing-springboot-tests: persistence-test-annotation.java (@DataJpaTest + the containers)
 // class ProductRepositoryTest {
 //
 //     @Autowired
@@ -159,19 +109,5 @@ class {{NAME}}IntegrationTest {
 //
 //         assertThat(found).isPresent();
 //         assertThat(found.get().getSku().code()).isEqualTo("TEST-001");
-//     }
-//
-//     @TestConfiguration(proxyBeanMethods = false)
-//     @Testcontainers
-//     static class TestcontainersConfig {
-//         @Container
-//         static PostgreSQLContainer postgres =
-//             new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"));
-//
-//         @Bean
-//         @ServiceConnection
-//         PostgreSQLContainer postgresContainer() {
-//             return postgres;
-//         }
 //     }
 // }

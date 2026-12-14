@@ -20,7 +20,8 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
  * bean, or constructed here when the app creates it inline, such as new RoleClaimsMapper()), so every
  * test that uses a persona also checks the mapping. oidcLogin() alone skips the mapper: a "roles"
  * claim set on it never becomes ROLE_ADMIN, and a role set with .authorities(...) passes even when the mapper is
- * broken. Use with @Import(Personas.class):
+ * broken.
+ * Import it on a shared test annotation, not on a test class (RouteAccessTest in route-access-test.java):
  *
  *   mvc.post().uri("/api/orders").with(personas.as("customer")).with(csrf())
  *

@@ -13,7 +13,8 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
  * UserDetailsService (form login or HTTP Basic). The user is loaded by the app's own UserDetailsService, so every
  * test that uses a persona also checks how stored roles become authorities. user("ann").roles("ADMIN") skips it and
  * passes even when the service loses the roles. The users must exist: seed them before each test, for example with
- * @Sql("/sql/personas.sql") on the test class. Use with @Import(Personas.class):
+ * @Sql("/sql/personas.sql") on the test class.
+ * Import it on a shared test annotation, not on a test class (RouteAccessTest in route-access-test.java):
  *
  *   mvc.post().uri("/api/orders").with(personas.as("customer")).with(csrf())
  *

@@ -31,6 +31,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ANNOTATION = "@org.jspecify.annotations.NullUnmarked"
+# Rules whose violations are never recorded as accepted: a recorded race is still a race. Their failures don't stop
+# the recording; they are printed for the team to fix, and the assessment reports them.
+NEVER_RECORDED = frozenset({"springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock"})
+# "[ERROR]   CodeRulesTests.rule:812 ..." on Maven, "CodeRulesTests > rule() FAILED" on Gradle.
+FAILED_RULE = re.compile(r"^\[ERROR\]\s+(\w+)\.(\w+):\d+|^(\w+) > (\w+)\(\) FAILED", re.M)
 MARKED = re.compile(r"@(?:org\.jspecify\.annotations\.)?NullUnmarked\b")
 JAVA_NON_CODE = re.compile(r'//[^\r\n]*|/\*.*?\*/|"""(?:\\.|(?!""").)*"""|"(?:\\.|[^"\\])*"|'
                            r"'(?:\\.|[^'\\])*'", re.S)
@@ -282,6 +287,26 @@ def nullaway_only(project: Path):
         path.write_bytes(original)
 
 
+def never_recorded_failures(output: str) -> list[str]:
+    """The failed rules, when every one is a rule that is never recorded; else none, and the failure stops."""
+    failed = sorted({f"{match[1] or match[3]}.{match[2] or match[4]}" for match in FAILED_RULE.finditer(output)})
+    return failed if failed and all(rule.split(".")[1] in NEVER_RECORDED for rule in failed) else []
+
+
+def unrecorded_violations(output: str) -> list[tuple[str, str]]:
+    """Each violation ArchUnit lists under a failed rule, once: Maven prints a failure twice, Gradle indents it."""
+    found: list[tuple[str, str]] = []
+    matches = list(FAILED_RULE.finditer(output))
+    for index, match in enumerate(matches):
+        rule = f"{match[1] or match[3]}.{match[2] or match[4]}"
+        block = output[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(output)]
+        for line in block.splitlines():
+            violation = re.sub(r" in \(\w+\.java:\d+\)$", "", line.strip())
+            if re.match(r"[A-Z][\w ]* <", violation) and (rule, violation) not in found:
+                found.append((rule, violation))
+    return found
+
+
 def steps(project: Path) -> dict[str, tuple[str, ...]]:
     """The build arguments for each step. gradle/harness.gradle turns -Pharness.record=true into both record flags,
     since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date."""
@@ -361,8 +386,13 @@ def main():
         sys.exit(failure(project, "the project still doesn't compile, for reasons other than NullAway.", output))
 
     code, output = build(project, *steps(project)["rules"])
-    if code != 0:
+    unrecorded = never_recorded_failures(output) if code != 0 else []
+    if code != 0 and not unrecorded:
         sys.exit(failure(project, "the ArchUnit rule tests failed while recording today's violations.", output))
+    if unrecorded:
+        print(f"Not recorded (fix these): {', '.join(unrecorded)}")
+        for rule, violation in unrecorded_violations(output):
+            print(f"  {rule}: {violation}")
     print("ArchUnit: recorded today's violations in src/test/resources/archunit_store")
     record_module_violations(project)
     goal = format_goal(project)

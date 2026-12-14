@@ -42,6 +42,16 @@ Each entry is a way a Spring Boot 4.1 test stays green while the behavior it nam
 - **The DLT name changed.** Spring Kafka 4 writes to `<topic>-dlt`, not `<topic>.DLT`.
 - **`auto-offset-reset` defaults to `latest`.** A message sent before the listener joins its group is skipped, and the test fails at random. Set `spring.kafka.consumer.auto-offset-reset=earliest` in tests.
 
+- **A standalone `MockMvc` skips security.** `MockMvcBuilders.standaloneSetup` and `MockMvcTester.of(controller)` call the controller with none of the filters, so a route closed to everyone answers 200. Build the tester from the context (`@WebMvcTest`, or `@AutoConfigureMockMvc`).
+- **`@WebMvcTest` runs Boot's default security, not the app's.** The slice scans `SecurityFilterChain` types, not the `@Configuration` class that declares the app's chain as a `@Bean`, so every route needs a login and a role rule is never checked. `@Import` that class; when the chain uses `oauth2Login`, also give the slice a `ClientRegistrationRepository`.
+
+## Spring test contexts
+
+- **A mock's field name is part of the context's cache key.** Two classes that `@MockitoBean` the same type under different field names build two contexts. Declare shared mocks once, as `@MockitoBean(types = ...)` on the shared test annotation, and `@Autowired` them in the test.
+- **Two Spring test classes on one context must not run at the same time.** A `@MockitoBean` mock is a bean of the cached context, reset after every test method, so with parallel execution on, one class's reset or stubbing changes the mock the other is using, and the failure moves from run to run. Spring tests hold `@ResourceLock("spring-context")` (or are `@Isolated`) for this reason, among others.
+- **An `@Import` of an `ImportSelector` or `ImportBeanDefinitionRegistrar` makes every annotation on the class part of the cache key.** Spring can't tell which annotations the selector reads, so a test that adds an unrelated annotation gets its own context. Keep such imports on the shared annotation.
+- **`@AutoConfigureTestDatabase(replace = NON_TEST)` keeps a `@ServiceConnection` database.** Boot 4's slices default to `NON_TEST`, so a `@DataJpaTest` with the shared `TestcontainersConfiguration` runs on the container. `replace = ANY` swaps it for an embedded one, or fails without one on the classpath.
+
 ## Testcontainers
 
 - **`@ServiceConnection` only reaches Boot's auto-configured connections.** A `DataSource` the app builds itself from its own properties (several databases, custom prefixes) never sees it. There, `DynamicPropertyRegistrar` or `@DynamicPropertySource` is correct, not a smell.
@@ -50,8 +60,12 @@ Each entry is a way a Spring Boot 4.1 test stays green while the behavior it nam
 - **Testcontainers 2 still compiles the 1.x classes.** `org.testcontainers.containers.PostgreSQLContainer` and the other moved modules are deprecated, not removed. For Kafka it matters now: Boot has no `@ServiceConnection` factory for the old `KafkaContainer`. Run `../../../springboot-migration/scripts/scan_migration_issues.py`.
 - **No Docker skips silently.** `@Testcontainers(disabledWithoutDocker = true)` passes a run that tested nothing. CI must have Docker.
 
+- **H2 in "MySQL mode" is not MySQL.** It accepts SQL MySQL rejects and the other way round, and has none of its locking, collation or JSON behaviour. Run the persistence tests on the production engine in a container.
+
 ## Test data
 
 - **`@Transactional` doesn't roll back a `RANDOM_PORT` test.** The server handles the request on another thread and commits. Clean up explicitly.
+- **A rollback undoes only the writes that joined the test's transaction.** A `REQUIRES_NEW` method, an `@Async` method and an after-commit listener each commit on their own, so their rows survive a `@Transactional` test, and a `count()` in the next test is off by them. Clean up committed data explicitly, and assert on the rows a test created, by id.
+- **A reset on a shared annotation runs after the class's own `@Sql`.** Spring returns a class's own `@Sql` before the one on its composed annotation, so a before-each-test reset there wipes the class's fixtures. Run the shared reset before the class and after each test instead.
 - **Clean before each test, not after.** A `@BeforeEach` delete or `@Sql` reset also survives a test that crashed or a run that was killed. A cleanup that runs only after a test leaves the next run dirty.
 - **A fixture for a schema the project doesn't own is a contract copy.** A hand-written `CREATE TABLE` for another system's database drifts from the real one, and the tests then pass against the copy. Keep it as a `.sql` file, note where it came from, and review it when the other side changes. Copy it in with `withCopyFileToContainer`, not a bind mount, so it works on a remote Docker host.

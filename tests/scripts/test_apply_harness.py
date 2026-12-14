@@ -499,6 +499,86 @@ class ApplyHarnessTests(unittest.TestCase):
         root = self.project(STANDARD, {properties: "junit.jupiter.extensions.autodetection.enabled=false\n"})
         self.assertIn("LogLeakCheck doesn't run", self.run_script(root).stdout)
 
+    PARALLEL = ("junit.jupiter.execution.parallel.enabled=true\n"
+                "junit.jupiter.execution.parallel.mode.default=same_thread\n"
+                "junit.jupiter.execution.parallel.mode.classes.default=concurrent\n")
+
+    def test_parallel_tests_write_the_junit_settings_and_a_rerun_keeps_them(self):
+        properties = "src/test/resources/junit-platform.properties"
+        root = self.project(STANDARD)
+        self.run_script(root)
+        self.assertNotIn("parallel", (root / properties).read_text(encoding="utf-8"), "off by default")
+        self.run_script(root, "--parallel-tests")
+        written = (root / properties).read_text(encoding="utf-8")
+        self.assertEqual("junit.jupiter.extensions.autodetection.enabled=true\n" + self.PARALLEL, written)
+        self.run_script(root)
+        self.assertEqual(written, (root / properties).read_text(encoding="utf-8"), "a bare rerun keeps the choice")
+        self.run_script(root, "--no-parallel-tests")
+        self.assertIn("junit.jupiter.execution.parallel.enabled=false\n", (root / properties).read_text(encoding="utf-8"))
+
+    def test_parallel_tests_are_described_in_agents_md_only_when_on(self):
+        on, off = self.project(STANDARD), self.project(STANDARD)
+        self.run_script(on, "--parallel-tests")
+        self.run_script(off)
+        self.assertIn("springTestsHoldTheContextLock", (on / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertNotIn("springTestsHoldTheContextLock", (off / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertNotIn(":begin", (on / "AGENTS.md").read_text(encoding="utf-8"))
+
+    def test_parallel_tests_turned_on_later_name_the_agents_md_lines_to_add_and_remove(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        self.assertIn("AGENTS.md doesn't mention running tests side by side", self.run_script(root, "--parallel-tests").stdout)
+        on = self.project(STANDARD)
+        self.run_script(on, "--parallel-tests")
+        self.assertIn("AGENTS.md still says tests run side by side", self.run_script(on, "--no-parallel-tests").stdout)
+
+    def test_parallel_tests_need_the_tests_area(self):
+        root = self.project(STANDARD)
+        result = self.run_script(root, "--parallel-tests", "--areas", "design,correctness")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("--parallel-tests needs the tests area", result.stdout + result.stderr)
+        self.assertFalse((root / ".claude/harness.lock").exists(), "nothing is applied")
+
+    def test_parallel_tests_replace_the_teams_own_parallel_values(self):
+        properties = "src/test/resources/junit-platform.properties"
+        root = self.project(STANDARD, {properties: "junit.jupiter.execution.parallel.mode.default=concurrent\n"})
+        self.run_script(root, "--parallel-tests")
+        written = (root / properties).read_text(encoding="utf-8")
+        self.assertIn("junit.jupiter.execution.parallel.mode.default=same_thread\n", written)
+        self.assertNotIn("mode.default=concurrent", written)
+
+    def test_parallel_tests_never_write_the_pause_mode(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--parallel-tests")
+        resources = "".join(path.read_text(encoding="utf-8") for path in (root / "src/test/resources").rglob("*")
+                            if path.is_file())
+        self.assertNotIn("spring.test.context.cache.pause", resources)
+        self.assertNotIn("executor-service", resources)
+
+    def test_parallel_tests_keep_extension_autodetection(self):
+        properties = "src/test/resources/junit-platform.properties"
+        root = self.project(STANDARD, {properties: "junit.jupiter.extensions.autodetection.enabled=true\n"})
+        self.run_script(root, "--parallel-tests")
+        self.assertIn("junit.jupiter.extensions.autodetection.enabled=true",
+                      (root / properties).read_text(encoding="utf-8"))
+
+    def test_parallel_tests_stop_when_the_build_file_sets_parallel_keys(self):
+        surefire = add_after(STANDARD, "<plugins>\n", """      <plugin>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <properties>
+            <configurationParameters>junit.jupiter.execution.parallel.enabled=true</configurationParameters>
+          </properties>
+        </configuration>
+      </plugin>
+""")
+        root = self.project(surefire)
+        result = self.run_script(root, "--parallel-tests")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("junit.jupiter.execution.parallel.enabled", result.stdout + result.stderr)
+        self.assertFalse((root / ".claude/harness.lock").exists(), "nothing is applied")
+        self.assertEqual(0, self.run_script(root).returncode, "without --parallel-tests the setting is the team's")
+
     def test_messaging_and_reactive_defaults_follow_the_starters(self):
         dependency = "<dependency><artifactId>{}</artifactId></dependency></dependencies>"
         root = self.project(STANDARD.replace("</dependencies>", dependency.format("spring-boot-starter-kafka"), 1))
@@ -719,6 +799,251 @@ class ApplyHarnessTests(unittest.TestCase):
                          "a rerun without --areas keeps the rule areas installed")
         self.run_script(root, "--areas", "design,determinism,tests")
         self.assertIn("void testsWaitForWhatTheyNeed()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+
+    def test_areas_without_tests_leave_out_the_test_writing_rules(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--areas", "design,correctness")
+        code_rules = root / "src/test/java/com/acme/orders/CodeRulesTests.java"
+        for rule in ("testsLeaveTheContextClean", "springTestsTakeContainersFromTheContext"):
+            self.assertNotIn(f"void {rule}()", code_rules.read_text(encoding="utf-8"))
+        self.run_script(root, "--areas", "design,correctness,determinism,tests")
+        for rule in ("testsLeaveTheContextClean", "springTestsTakeContainersFromTheContext"):
+            self.assertIn(f"void {rule}()", code_rules.read_text(encoding="utf-8"))
+
+    def test_areas_without_tests_leave_out_the_shared_test_guidance(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--areas", "design,correctness")
+        agents = root / "AGENTS.md"
+        self.assertNotIn("Tests that start Spring", agents.read_text(encoding="utf-8"))
+        self.assertNotIn("shared-tests:", agents.read_text(encoding="utf-8"))
+        with_tests = self.project(STANDARD)
+        self.run_script(with_tests, "--areas", "design,correctness,tests")
+        self.assertIn("Tests that start Spring", (with_tests / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertNotIn("shared-tests:", (with_tests / "AGENTS.md").read_text(encoding="utf-8"))
+
+    BUILD_SETUP_RULES = {"bootDependenciesAreNotTestOnly", "bootAutoConfigurationIsModular", "flywayMigrationsRun",
+                         "schemaComesFromMigrations", "scheduledJobsDontShareOneThread",
+                         "backgroundWorkFinishesOnShutdown", "completedEventPublicationsAreRemoved",
+                         "constraintsHaveAValidator"}
+    BUILD_SETUP_TEST_RULES = {"testJvmsAreReused", "testsRunOnTheProductionDatabase", "parallelSettingsLiveInOneFile"}
+
+    @staticmethod
+    def harness_module():
+        spec = importlib.util.spec_from_file_location("apply_harness", SCRIPT)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        return harness
+
+    def build_setup_rules(self, root: Path) -> set[str]:
+        text = (root / "src/test/java/com/acme/orders/BuildSetupTests.java").read_text(encoding="utf-8")
+        return set(re.findall(r"@Test\s+void (\w+)\(\)", text))
+
+    def test_areas_without_tests_leave_out_the_build_setup_test_rules(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--areas", "design,correctness")
+        self.assertEqual(self.BUILD_SETUP_RULES, self.build_setup_rules(root))
+        self.run_script(root, "--areas", "design,tests")
+        self.assertEqual(self.BUILD_SETUP_RULES | self.BUILD_SETUP_TEST_RULES, self.build_setup_rules(root))
+
+    def test_build_setup_keeps_its_other_rules_with_any_areas(self):
+        harness = self.harness_module()
+        for areas, test_rules in (("design", set()), ("tests", self.BUILD_SETUP_TEST_RULES),
+                                  (",".join(harness.AREAS), self.BUILD_SETUP_TEST_RULES)):
+            with self.subTest(areas=areas):
+                root = self.project(STANDARD)
+                self.run_script(root, "--areas", areas)
+                self.assertEqual(self.BUILD_SETUP_RULES | test_rules, self.build_setup_rules(root), "fresh apply")
+                inferred = harness.installed_rule_areas(root / "src/test/java/com/acme/orders")
+                self.assertEqual(set(areas.split(",")) - {"modules", "null-safety"}, inferred - {"modules", "null-safety"})
+                files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+                self.run_script(root)
+                self.assertEqual(files, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}, "reapply")
+
+    def test_an_upgrade_adds_the_build_setup_test_rules_only_with_the_tests_area(self):
+        for areas, test_rules in (("design", set()), ("design,tests", self.BUILD_SETUP_TEST_RULES)):
+            with self.subTest(areas=areas):
+                root = self.project(STANDARD)
+                self.run_script(root, "--areas", areas)
+                installed = root / "src/test/java/com/acme/orders/BuildSetupTests.java"
+                older = installed.read_text(encoding="utf-8")
+                for rule in self.BUILD_SETUP_TEST_RULES:
+                    older = re.sub(rf"\n    @Test\n    void {rule}\(\)(?: throws [\w, ]+)? {{\n.*?\n    }}\n", "", older, flags=re.S)
+                installed.write_text(older, encoding="utf-8", newline="\n")
+                lock = json.loads((root / ".claude/harness.lock").read_text(encoding="utf-8"))
+                lock["src/test/java/com/acme/orders/BuildSetupTests.java"] = hashlib.sha256(older.encode()).hexdigest()
+                (root / ".claude/harness.lock").write_text(json.dumps(lock), encoding="utf-8")
+                self.run_script(root)
+                self.assertEqual(self.BUILD_SETUP_RULES | test_rules, self.build_setup_rules(root))
+
+    POSTGRES = add_after(STANDARD, "<dependencies>\n", textwrap.dedent("""\
+        <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <dependency>
+          <groupId>org.postgresql</groupId>
+          <artifactId>postgresql</artifactId>
+          <scope>runtime</scope>
+        </dependency>
+    """).replace("\n", "\n    ").rstrip(" "))
+    SEEDED = ("IntegrationTest.java", "PersistenceTest.java", "TestcontainersConfiguration.java")
+
+    def seeded(self, root: Path) -> dict[str, str]:
+        folder = root / "src/test/java/com/acme/orders"
+        return {name: (folder / name).read_text(encoding="utf-8") for name in self.SEEDED if (folder / name).exists()}
+
+    def test_a_postgres_project_gets_the_shared_test_configuration_once(self):
+        root = self.project(self.POSTGRES)
+        self.assertEqual(0, self.run_script(root).returncode)
+        seeded = self.seeded(root)
+        self.assertEqual(set(self.SEEDED), set(seeded))
+        self.assertIn("@Import(TestcontainersConfiguration.class)", seeded["IntegrationTest.java"])
+        self.assertIn("RANDOM_PORT", seeded["IntegrationTest.java"])
+        self.assertIn("@ResourceLock(\"spring-context\")", seeded["IntegrationTest.java"])
+        self.assertNotIn("ActiveProfiles", seeded["IntegrationTest.java"])
+        self.assertIn("@DataJpaTest", seeded["PersistenceTest.java"])
+        self.assertIn("org.testcontainers.postgresql.PostgreSQLContainer", seeded["TestcontainersConfiguration.java"])
+        pom_text = (root / "pom.xml").read_text(encoding="utf-8")
+        for artifact in ("testcontainers-postgresql", "spring-boot-testcontainers", "testcontainers-junit-jupiter",
+                         "spring-boot-starter-data-jpa-test", "spring-boot-resttestclient"):
+            self.assertRegex(pom_text, rf"<artifactId>{artifact}</artifactId>\s*<scope>test</scope>")
+        files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.run_script(root)
+        self.assertEqual(files, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}, "second apply")
+        edited = root / "src/test/java/com/acme/orders/IntegrationTest.java"
+        edited.write_text(edited.read_text(encoding="utf-8") + "// team edit\n", encoding="utf-8")
+        self.run_script(root)
+        self.assertTrue(edited.read_text(encoding="utf-8").endswith("// team edit\n"))
+
+    def test_a_test_profile_file_adds_the_profile(self):
+        root = self.project(self.POSTGRES, {"src/test/resources/application-test.yml": "a: b\n"})
+        self.run_script(root)
+        self.assertIn("@ActiveProfiles(\"test\")", self.seeded(root)["IntegrationTest.java"])
+
+    def test_the_compose_image_is_the_container_image(self):
+        root = self.project(self.POSTGRES, {"compose.yaml": "services:\n  db:\n    image: postgres:16.4\n"})
+        self.run_script(root)
+        self.assertIn('parse("postgres:16.4")', self.seeded(root)["TestcontainersConfiguration.java"])
+
+    def test_a_compose_image_built_on_postgres_stands_in_for_it(self):
+        root = self.project(self.POSTGRES, {"compose.yaml": "services:\n  db:\n    image: pgvector/pgvector:pg17\n"})
+        self.run_script(root)
+        self.assertIn('parse("pgvector/pgvector:pg17").asCompatibleSubstituteFor("postgres")',
+                      self.seeded(root)["TestcontainersConfiguration.java"])
+
+    MIGRATIONS = {
+        "src/main/resources/db/migration/V1__orders.sql":
+            "CREATE TABLE orders (id bigint primary key);\ncreate table IF NOT EXISTS order_items (id bigint);\n",
+        "src/main/resources/db/migration/V2__countries.sql":
+            "CREATE TABLE countries (code char(2));\nINSERT INTO countries VALUES ('NL');\n"
+            "CREATE TABLE event_publication (id uuid);\n"}
+
+    def test_a_postgres_project_with_migrations_gets_a_guarded_reset(self):
+        root = self.project(self.POSTGRES, self.MIGRATIONS)
+        output = self.run_script(root).stdout
+        reset = (root / "src/test/resources/sql/reset.sql").read_text(encoding="utf-8")
+        self.assertLess(reset.index("current_database() <> 'test'"), reset.index("TRUNCATE"))
+        self.assertIn("TRUNCATE TABLE orders, order_items RESTART IDENTITY CASCADE;", reset)
+        for kept in ("countries", "event_publication", "flyway_schema_history"):
+            self.assertNotIn(kept, reset.split("TRUNCATE", 1)[1])
+        self.assertIn("countries", output)
+        integration = self.seeded(root)["IntegrationTest.java"]
+        self.assertIn('@Sql(scripts = "/sql/reset.sql", executionPhase = BEFORE_TEST_CLASS', integration)
+        self.assertIn('@Sql(scripts = "/sql/reset.sql", executionPhase = AFTER_TEST_METHOD', integration)
+        self.assertIn("transactionMode = ISOLATED", integration)
+
+    def test_the_reset_follows_drops_renames_and_skips_comments(self):
+        root = self.project(self.POSTGRES, {
+            "src/main/resources/db/migration/V1__orders.sql":
+                "CREATE TABLE orders (id bigint);\nCREATE TABLE legacy_orders (id bigint);\n"
+                "-- create table never_made\n/* CREATE TABLE nor_this (id int); */\n",
+            "src/main/resources/db/migration/V2__tidy.sql":
+                "DROP TABLE IF EXISTS legacy_orders;\nALTER TABLE orders RENAME TO purchases;\n",
+            "src/main/resources/db/migration/V10__later.sql": "CREATE TABLE refunds (id bigint);\n"})
+        self.run_script(root)
+        reset = (root / "src/test/resources/sql/reset.sql").read_text(encoding="utf-8")
+        self.assertIn("TRUNCATE TABLE purchases, refunds RESTART IDENTITY CASCADE;", reset)
+
+    def test_a_team_reset_script_is_kept(self):
+        root = self.project(self.POSTGRES, {**self.MIGRATIONS, "src/test/resources/sql/reset.sql": "DELETE FROM orders;\n"})
+        self.run_script(root)
+        self.assertEqual("DELETE FROM orders;\n", (root / "src/test/resources/sql/reset.sql").read_text(encoding="utf-8"))
+        self.assertIn("@Sql(", self.seeded(root)["IntegrationTest.java"])
+
+    def test_a_project_without_migrations_gets_no_reset(self):
+        root = self.project(self.POSTGRES)
+        output = self.run_script(root).stdout
+        self.assertFalse((root / "src/test/resources/sql/reset.sql").exists())
+        integration = self.seeded(root)["IntegrationTest.java"]
+        for gone in ("@Sql", "jdbc.Sql", "reset.sql", "WHOLE_SCRIPT"):
+            self.assertNotIn(gone, integration)
+        self.assertIn("public @interface IntegrationTest {\n}", integration)
+        self.assertIn("reset", output)
+
+    def test_a_mysql_project_gets_no_reset(self):
+        root = self.project(add_after(STANDARD, "<dependencies>\n", "    <dependency><groupId>com.mysql</groupId>"
+                                      "<artifactId>mysql-connector-j</artifactId></dependency>\n"), self.MIGRATIONS)
+        self.run_script(root)
+        self.assertFalse((root / "src/test/resources/sql/reset.sql").exists())
+        self.assertNotIn("@Sql", self.seeded(root)["IntegrationTest.java"])
+
+    def test_a_mysql_jdbc_project_gets_a_jdbc_slice_and_a_mysql_container(self):
+        root = self.project(add_after(STANDARD, "<dependencies>\n", "    <dependency><groupId>org.springframework.boot"
+                                      "</groupId><artifactId>spring-boot-starter-jdbc</artifactId></dependency>\n"
+                                      "    <dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j"
+                                      "</artifactId><scope>runtime</scope></dependency>\n"))
+        self.run_script(root)
+        seeded = self.seeded(root)
+        self.assertIn("@JdbcTest", seeded["PersistenceTest.java"])
+        self.assertIn("org.testcontainers.mysql.MySQLContainer", seeded["TestcontainersConfiguration.java"])
+        self.assertIn('parse("mysql:8.4")', seeded["TestcontainersConfiguration.java"])
+        self.assertIn("<artifactId>spring-boot-starter-jdbc-test</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
+
+    def test_a_declared_test_module_is_not_added_twice(self):
+        root = self.project(add_after(self.POSTGRES, "<dependencies>\n", "    <dependency><groupId>org.springframework.boot"
+                                      "</groupId><artifactId>spring-boot-starter-data-jpa-test</artifactId><scope>test"
+                                      "</scope></dependency>\n"))
+        self.run_script(root)
+        self.assertEqual(1, (root / "pom.xml").read_text(encoding="utf-8").count("spring-boot-starter-data-jpa-test"))
+
+    def test_a_project_with_its_own_shared_place_gets_none(self):
+        for name, source in (
+                ("src/test/java/com/acme/support/AppTest.java", "@Retention(RUNTIME)\n@SpringBootTest\npublic @interface AppTest {}\n"),
+                ("src/test/java/com/acme/support/Base.java", "@SpringBootTest\npublic abstract class Base {}\n"),
+                ("src/test/java/com/acme/support/Db.java", "@DataJpaTest\npublic @interface Db {}\n"),
+                ("src/test/java/com/acme/support/TestcontainersConfiguration.java", "class TestcontainersConfiguration {}\n"),
+                ("src/test/java/com/acme/support/Containers.java",
+                 "class Containers {\n  @Bean @ServiceConnection PostgreSQLContainer db() { return null; }\n}\n"),
+                ("src/test/java/com/acme/orders/IntegrationTest.java", "class IntegrationTest {}\n")):
+            with self.subTest(name):
+                root = self.project(self.POSTGRES, {name: source})
+                result = self.run_script(root)
+                self.assertEqual(set(), set(self.seeded(root)) - {Path(name).name})
+                self.assertIn(Path(name).stem,
+                              result.stdout)
+
+    def test_annotations_named_in_strings_and_comments_are_not_a_shared_place(self):
+        root = self.project(self.POSTGRES, {"src/test/java/com/acme/orders/Notes.java":
+                                            "// @SpringBootTest abstract class\nclass Notes {\n  String s = \"@Bean "
+                                            "@ServiceConnection @interface\";\n}\n"})
+        self.run_script(root)
+        self.assertEqual(set(self.SEEDED), set(self.seeded(root)))
+
+    def test_no_server_driver_seeds_nothing(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        self.assertEqual({}, self.seeded(root))
+        self.assertNotIn("testcontainers", (root / "pom.xml").read_text(encoding="utf-8"))
+
+    def test_areas_without_tests_seed_nothing(self):
+        root = self.project(self.POSTGRES)
+        self.run_script(root, "--areas", "design,correctness")
+        self.assertEqual({}, self.seeded(root))
+
+    def test_boot3_seeds_nothing(self):
+        root = self.project(self.POSTGRES.replace("<version>4.1.1</version>", "<version>3.5.0</version>"))
+        self.run_script(root, "--boot3")
+        self.assertEqual({}, self.seeded(root))
 
     def test_boot3_leaves_out_what_needs_boot_4(self):
         root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>3.5.0</version>"))
@@ -1372,6 +1697,24 @@ class ApplyHarnessGradleTests(unittest.TestCase):
     def read(self, root: Path, relative: str) -> str:
         return (root / relative).read_text(encoding="utf-8")
 
+    def test_gradle_gets_the_container_dependencies_in_its_build_file(self):
+        groovy = GROOVY_BUILD.replace("testImplementation 'org.springframework.boot:spring-boot-starter-test'",
+                                      "testImplementation 'org.springframework.boot:spring-boot-starter-test'\n"
+                                      "    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'\n"
+                                      "    runtimeOnly 'org.postgresql:postgresql'")
+        kotlin = KOTLIN_BUILD.replace("testImplementation(libs.archunit)",
+                                      "testImplementation(libs.archunit)\n    runtimeOnly(\"org.postgresql:postgresql\")")
+        for build, name in ((groovy, "build.gradle"), (kotlin, "build.gradle.kts")):
+            with self.subTest(name):
+                root = self.project(build, name)
+                self.assertEqual(0, self.run_script(root).returncode)
+                text = self.read(root, name)
+                self.assertEqual(1, text.count('testImplementation("org.testcontainers:testcontainers-postgresql")'))
+                self.assertIn('testImplementation("org.springframework.boot:spring-boot-testcontainers")', text)
+                self.assertTrue((root / "src/test/java/com/acme/orders/TestcontainersConfiguration.java").exists())
+                self.run_script(root)
+                self.assertEqual(text, self.read(root, name), "a rerun adds nothing")
+
     def test_unmanaged_versions_follow_the_boot_line(self):
         root = self.project(GROOVY_BUILD)
         self.assertEqual(self.run_script(root, "--observability").returncode, 0)
@@ -1473,6 +1816,13 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertNotIn("spotless", self.read(root, "gradle/harness.gradle").lower())
         self.assertIn("Run `./gradlew format`", self.read(root, "AGENTS.md"))
         self.assertIn("Next: ./gradlew format", result.stdout)
+
+    def test_parallel_tests_stop_when_a_gradle_task_sets_parallel_keys(self):
+        build = GROOVY_BUILD + "\ntest {\n    systemProperty 'junit.jupiter.execution.parallel.enabled', 'true'\n}\n"
+        root = self.project(build)
+        result = self.run_script(root, "--parallel-tests")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("junit.jupiter.execution.parallel.enabled", result.stdout + result.stderr)
 
     def test_no_modules_and_no_observability_leave_their_dependencies_out(self):
         root = self.project(GROOVY_BUILD)

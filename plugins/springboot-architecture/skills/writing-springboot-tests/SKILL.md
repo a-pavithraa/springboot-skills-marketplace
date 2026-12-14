@@ -13,12 +13,35 @@ Use this for tests where the framework, not the logic, decides whether the test 
 2. **Run the real thing at the edge.** Real HTTP (WireMock), the real broker and database (Testcontainers), real transactions. A mocked client, template, or transaction manager can't show timeouts, retries, redelivery, or publish-after-commit. Timeout tests use the **production** timeout value. Build the client the way production does (its bean, or its builder settings) and point it at the stub. If the client can't be pointed elsewhere, make its base URL or endpoint configurable: that improves the design. If it has no timeout at all, report that as a finding instead of skipping the test. AWS SDK clients count: see `traps.md`.
 3. **Show each test failing once, and treat a failing test as a finding.** Break the guarded line and watch the test go red (PIT for classes with logic). If a test fails on the current code, report it with the contract clause; never weaken the assertion.
 4. **Test through what the code does, not its internals.** Assert on results, stored rows, sent messages, and calls to other services. Don't widen a method's visibility, or add a getter, counter or flag that only a test uses: `UnusedCodeTests` fails on a method only tests call. Changing the code for a test is right when it also improves the design, such as taking a `Clock` or a client through the constructor instead of creating it.
+5. **Every unit test can run beside any other, even while the build runs them one at a time.** Parallel execution gets switched on later, and a test that leans on shared state then fails at random. So: no `static` field a test writes; the time from a `Clock` and the locale or zone passed in, never `Locale.setDefault` or `TimeZone.setDefault`; no `System.setProperty` or environment changes; `Mockito.mockStatic` and `mockConstruction` only in try-with-resources, closed in the test that opened them; temp files under `@TempDir`; a test that must read `System.out` (`OutputCaptureExtension`) marked `@Isolated`, so JUnit runs it alone (a `SYSTEM_OUT` lock protects only tests that take it too), and one that must change JVM-wide state holding that state's `@ResourceLock` (`Resources.SYSTEM_PROPERTIES`, `LOCALE`, `TIME_ZONE`) or marked `@Isolated`. Nothing a test leaves behind may change another test's result, whatever the order.
 
 ## Before writing
 
 Read `../code-reviewer/references/testing/traps.md`: the Boot 4.1 / Framework 7 / Spring Kafka 4 traps found by running these templates (`@Retryable` behind an interface proxy, `@RestClientTest` ignoring timeouts, Apache HttpClient retrying 503, blocked partitions, corrupted dead letters, single-batch topic reads), and the Testcontainers and test-data traps.
 
 Imports, starters and PIT: `../code-reviewer/references/testing/boot4-test-toolkit.md`.
+
+Which test to write, at what scope, and what proves it: `references/test-design.md`.
+
+## Spring contexts and waiting
+
+- Pick the smallest Spring test: a controller is `@WebMvcTest(TheController.class)` with the layer below as `@MockitoBean`; a repository is `@PersistenceTest`; a workflow across layers is `@IntegrationTest`; logic needs no Spring at all.
+- Spring keeps one application context per distinct test configuration, and a mock's field name is part of it. Every Spring test class carries the project's shared annotation (`assets/integration-test-annotation.java`, `assets/persistence-test-annotation.java`) and adds no `@MockitoBean`, `@ActiveProfiles`, `@TestPropertySource`, `@Import`, `@DynamicPropertySource` or `@DirtiesContext` of its own. Mock other systems on the annotation, once, with `@MockitoBean(types = ...)`, and `@Autowired` the mock in the test. A group that really needs other settings gets a second composed annotation, agreed with the user.
+- Containers come only from `TestcontainersConfiguration` (`@Bean @ServiceConnection`), never `@Testcontainers` or a `@Container` field on a Spring test.
+- A web slice imports the class that declares the app's `SecurityFilterChain`. With several chains, import the one whose `securityMatcher` covers the route, and test one allowed and one refused request.
+- Code that runs later (`@Async`, `@TransactionalEventListener`, `@Scheduled`, message listeners) is tested by waiting for its effect: `await().atMost(Duration.ofSeconds(5)).untilAsserted(...)` (Awaitility's default limit is 10 seconds, polled every 100 ms), `assertThat(future).succeedsWithin(...)`, or Spring Modulith's `Scenario`, which uses Awaitility's default unless `andWaitAtMost(...)` sets one. Never a sleep, and never a wait with no limit (`assets/async-work-test.java`).
+- Tests share a context, so they share its database: a row one test commits is there for the next unless something removes it. Find where each write commits before choosing how to clean it up:
+
+  | Test | Isolation |
+  |---|---|
+  | Unit test, `@WebMvcTest` | No database |
+  | `@PersistenceTest` | The slice's transaction, rolled back |
+  | `@SpringBootTest` with MockMvc | Rollback only for writes that join the test's transaction; `REQUIRES_NEW`, `@Async` and after-commit listeners commit on their own |
+  | `@IntegrationTest` (real port) | `reset.sql`, which the annotation runs before each class and after each test; the server commits on its own thread, so `@Transactional` on the test removes nothing |
+  | Work that finishes later | Wait for its effect inside the test, so it doesn't write after the reset |
+
+  Load a class's own rows with `@Sql` on the class: it runs after the reset. Reuse the project's cleanup when it has one; keep the migration history and reference rows. Assert on the records the test created, by id, never on a table's count. A test that really needs its own database gets a second shared annotation agreed with the user, not a container of its own.
+- To see how many contexts a suite builds, run it with `LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_TEST_CONTEXT_CACHE=DEBUG` and read `missCount` on the last cache statistics line (or the harness's `assess.py --measure-contexts`). A change that adds a test class should not add a miss.
 
 ## Templates
 
@@ -35,6 +58,8 @@ Take the mechanics (annotations, wiring, stubbing, polling) from them; take the 
 | Where the transaction starts and ends around a remote call: the read before it, the write and audit row inside it, one commit | `assets/transaction-boundary-test.java` |
 | A rule that must hold across every replica (a cap, a rate limit, a claim, a once-only job, gap-free or sequential numbers, a cache invalidated on save): two instances built by hand over one Postgres, sharing one clock, with the race forced on a row lock | `assets/two-instances-test.java` |
 | Domain rules over generated inputs: invariant, round trip, idempotence | `assets/property-test.java` |
+| Work that finishes later: an `@Async` method, an after-commit event listener, a `@Scheduled` job, a Modulith `Scenario` | `assets/async-work-test.java` |
+| The shared configuration every Spring test class carries instead of its own: whole application, repositories; the reset that empties the tables around each whole-application test | `assets/integration-test-annotation.java`, `assets/persistence-test-annotation.java`, `assets/reset.sql` |
 | Shared containers; PIT | `assets/testcontainers-configuration.java`, `assets/pitest-plugin.xml` |
 
 ## Rules that hold across replicas

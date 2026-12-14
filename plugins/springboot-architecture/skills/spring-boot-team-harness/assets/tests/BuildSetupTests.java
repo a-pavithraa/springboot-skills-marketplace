@@ -46,7 +46,8 @@ import org.w3c.dom.Node;
 class BuildSetupTests {
 
     /** Boot artifacts that belong on the test classpath. */
-    private static final Set<String> TEST_ONLY = Set.of("spring-boot-testcontainers", "spring-boot-docker-compose");
+    private static final Set<String> TEST_ONLY =
+            Set.of("spring-boot-testcontainers", "spring-boot-docker-compose", "spring-boot-resttestclient");
 
     /**
      * HTTP client starters, with what main code uses from them. Tests often use one to call the running app; it
@@ -94,6 +95,18 @@ class BuildSetupTests {
 
     /** A whole-value placeholder, with its default if it has one. */
     private static final Pattern PLACEHOLDER = Pattern.compile("^\\$\\{[^:}]+(?::(.*))?}$");
+
+    /**
+     * Set by the harness's Gradle script: one line per Test task, "<task> forkEvery=<n> maxParallelForks=<n>", then
+     * each junit.jupiter.execution.parallel.* system property the task sets, as key=value.
+     */
+    private static final String TEST_FORKS = System.getProperty("harness.testForks");
+
+    private static final Set<String> SERVER_DRIVERS = Set.of("org.postgresql:postgresql", "com.mysql:mysql-connector-j",
+            "org.mariadb.jdbc:mariadb-java-client", "com.microsoft.sqlserver:mssql-jdbc", "com.oracle.database.jdbc:ojdbc");
+
+    private static final Set<String> EMBEDDED_DRIVERS = Set.of("com.h2database:h2", "org.hsqldb:hsqldb",
+            "org.apache.derby:derby");
 
     private static final Set<String> SCHEMA_FROM_HIBERNATE = Set.of("update", "create", "create-drop", "create-only");
 
@@ -427,6 +440,133 @@ class BuildSetupTests {
         return enough.test(value.strip());
     }
 
+    @Test
+    void testJvmsAreReused() throws Exception {
+        List<String> settings = new ArrayList<>();
+        if (TEST_FORKS != null) {
+            for (String line : Files.readAllLines(Path.of(TEST_FORKS))) {
+                Matcher every = Pattern.compile("^(\\S+) forkEvery=(\\d+)").matcher(line);
+                if (every.find() && Long.parseLong(every.group(2)) > 0) {
+                    settings.add(every.group(1) + ".forkEvery=" + every.group(2));
+                }
+            }
+        } else if (DECLARED == null) {
+            var plugins = pom().getElementsByTagName("plugin");
+            for (int i = 0; i < plugins.getLength(); i++) {
+                Element plugin = (Element) plugins.item(i);
+                String artifact = text(plugin, "artifactId");
+                if (!artifact.equals("maven-surefire-plugin") && !artifact.equals("maven-failsafe-plugin")) {
+                    continue;
+                }
+                for (String name : List.of("reuseForks", "forkMode")) {
+                    var found = plugin.getElementsByTagName(name);
+                    for (int j = 0; j < found.getLength(); j++) {
+                        String value = found.item(j).getTextContent().trim();
+                        if ((name.equals("reuseForks") && value.equals("false"))
+                                || (name.equals("forkMode") && Set.of("always", "pertest").contains(value))) {
+                            settings.add(artifact + " " + name + "=" + value);
+                        }
+                    }
+                }
+            }
+        }
+        List<String> problems = settings.stream()
+                .map(setting -> BUILD_FILE + ": " + setting + " starts a new JVM for every test class, so Spring "
+                        + "can't reuse a context between classes and every class starts the application and its "
+                        + "containers again. Remove it. To run tests side by side, either keep one JVM and rerun "
+                        + "apply_harness.py with --parallel-tests, which the harness prefers, or use several JVMs that "
+                        + "are reused (forkCount=2 with reuseForks=true), each with its own contexts and containers")
+                .toList();
+        assertThat(problems).isEmpty();
+    }
+
+    @Test
+    void parallelSettingsLiveInOneFile() throws Exception {
+        List<String> settings = new ArrayList<>();
+        // Switching it off is left alone: the lock rules then check more than they need to, never less.
+        Pattern parallel = Pattern.compile("junit\\.jupiter\\.execution\\.parallel\\.(?!enabled[\\s=]+false\\b)[\\w.-]+");
+        if (TEST_FORKS != null) {
+            for (String line : Files.readAllLines(Path.of(TEST_FORKS))) {
+                Matcher found = parallel.matcher(line);
+                while (found.find()) {
+                    settings.add(line.split(" ", 2)[0] + " systemProperty " + found.group());
+                }
+            }
+        } else if (DECLARED == null) {
+            var plugins = pom().getElementsByTagName("plugin");
+            for (int i = 0; i < plugins.getLength(); i++) {
+                Element plugin = (Element) plugins.item(i);
+                String artifact = text(plugin, "artifactId");
+                if (!artifact.equals("maven-surefire-plugin") && !artifact.equals("maven-failsafe-plugin")) {
+                    continue;
+                }
+                var elements = plugin.getElementsByTagName("*");
+                for (int j = 0; j < elements.getLength(); j++) {
+                    Node element = elements.item(j);
+                    Matcher found = parallel.matcher(element.getNodeName() + " "
+                            + (element.getChildNodes().getLength() == 1 ? element.getTextContent() : ""));
+                    while (found.find()) {
+                        settings.add(artifact + " " + found.group());
+                    }
+                }
+            }
+        }
+        List<String> problems = settings.stream()
+                .distinct()
+                .map(setting -> BUILD_FILE + ": " + setting + " wins over src/test/resources/junit-platform.properties,"
+                        + " where the rules that make Spring tests take turns read whether tests run side by side, so "
+                        + "they would check the wrong setting. Move it to junit-platform.properties")
+                .toList();
+        assertThat(problems).isEmpty();
+    }
+
+    @Test
+    void testsRunOnTheProductionDatabase() throws Exception {
+        List<String> problems = new ArrayList<>();
+        List<Dependency> dependencies = dependencies();
+        Optional<String> server = dependencies.stream()
+                .filter(dependency -> !dependency.scope().equals("test") && driverIn(SERVER_DRIVERS, dependency))
+                .map(Dependency::artifact)
+                .findFirst();
+        dependencies.stream()
+                .filter(dependency -> dependency.scope().equals("test") && driverIn(EMBEDDED_DRIVERS, dependency))
+                .filter(dependency -> server.isPresent())
+                .forEach(dependency -> problems.add(BUILD_FILE + ": the tests run on " + dependency.artifact()
+                        + " while production runs " + server.get() + " with its migrations, so SQL, types, constraints "
+                        + "and the schema the tests pass with are not production's. Run them on the production "
+                        + "database in a container: TestcontainersConfiguration with @ServiceConnection "
+                        + "(writing-springboot-tests), with the migrations on"));
+        if (hasFiles(Path.of("src/main/resources/db/migration")) || hasFiles(Path.of("src/main/resources/db/changelog"))) {
+            for (Path file : configFiles()) {
+                if (!file.startsWith(Path.of("src/test/resources"))) {
+                    continue;
+                }
+                for (PropertySource<?> source : load(file)) {
+                    if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
+                        continue;
+                    }
+                    for (String key : enumerable.getPropertyNames()) {
+                        String canonical = key.toLowerCase().replaceAll("[-_]", "");
+                        String value = String.valueOf(enumerable.getProperty(key)).trim().toLowerCase();
+                        if ((canonical.equals("spring.flyway.enabled") || canonical.equals("spring.liquibase.enabled"))
+                                && value.equals("false")) {
+                            problems.add(file + ": " + key + "=false runs the tests with no migrations while "
+                                    + "production runs them, so the schema the tests pass with is not production's. "
+                                    + "Remove it and let the migrations run on the test database, in a container: "
+                                    + "TestcontainersConfiguration with @ServiceConnection (writing-springboot-tests)");
+                        }
+                    }
+                }
+            }
+        }
+        assertThat(problems).isEmpty();
+    }
+
+    private static boolean driverIn(Set<String> drivers, Dependency dependency) {
+        String module = dependency.group() + ":" + dependency.artifact();
+        return drivers.stream().anyMatch(module::startsWith);
+    }
+
     private record Dependency(String group, String artifact, String scope) {}
 
     /** The dependencies the build declares itself; managed versions and profiles don't count. */
@@ -442,10 +582,7 @@ class BuildSetupTests {
                     })
                     .toList();
         }
-        var factory = DocumentBuilderFactory.newInstance();
-        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        Element project = factory.newDocumentBuilder().parse(Path.of("pom.xml").toFile()).getDocumentElement();
+        Element project = pom();
         List<Dependency> dependencies = new ArrayList<>();
         for (Element list : children(project, "dependencies")) {
             for (Element dependency : children(list, "dependency")) {
@@ -454,6 +591,13 @@ class BuildSetupTests {
             }
         }
         return dependencies;
+    }
+
+    private static Element pom() throws Exception {
+        var factory = DocumentBuilderFactory.newInstance();
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        return factory.newDocumentBuilder().parse(Path.of("pom.xml").toFile()).getDocumentElement();
     }
 
     private static List<Element> children(Element parent, String name) {

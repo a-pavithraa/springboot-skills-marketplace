@@ -44,7 +44,7 @@ TAG = re.compile(r"<!--.*?-->|<(/?)([\w.:-]+)[^>]*?(/?)>", re.S)
 ITEM = re.compile(r"^ *<(?P<kind>dependency|plugin)>.*?^ *</(?P=kind)>\n|^ *<(?P<property>[\w.-]+)>[^<]*</(?P=property)>\n",
                   re.S | re.M)
 MODULE_BLOCK = re.compile(r"<!-- modules:begin -->\n(.*?)<!-- modules:end -->\n", re.S)
-PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
+PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check|shared-tests|parallel-tests):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
 BUILD_BLOCK = re.compile(r"<!-- (maven|gradle):begin -->\n(.*?)<!-- \1:end -->\n", re.S)
 GRADLE_BLOCK = re.compile(r"^ *// ([\w-]+):begin\n(.*?)^ *// \1:end\n", re.S | re.M)
 SKILL_DIRS = (".claude/skills", ".agents/skills")
@@ -64,12 +64,21 @@ INTEGRITY = (".github/workflows/harness-integrity.yml", ".github/harness/check-p
 LOCK = ".claude/harness.lock"
 # The part of the harness each rule belongs to. --areas installs by it, and assess.py groups its findings by it.
 AREAS = ("modules", "design", "correctness", "null-safety", "tests", "determinism", "observability")
-RULE_TEST_FILES = ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java")
-TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed", "unitTestsRunTheirOwnModulesServices"}
+RULE_TEST_FILES = ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java", "BuildSetupTests.java")
+TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed", "unitTestsRunTheirOwnModulesServices",
+              "testsLeaveTheContextClean", "springTestsTakeContainersFromTheContext",
+              "controllerTestsGoThroughSpringMvc", "testsWaitWithADeadline", "webTestsLoadOnlyTheWebLayer",
+              "webSlicesUseTheAppsSecurity", "springBootTestsShareOneConfiguration", "integrationTestsCleanUpInsteadOfRollingBack",
+              "springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock",
+              "testJvmsAreReused", "parallelSettingsLiveInOneFile",
+              "testsRunOnTheProductionDatabase"}
 AREA_OF_RULE = {"timeComesFromAClock": "determinism", "threadsComeFromTheExecutor": "determinism",
                 "entryPointsAreNotTimedByHand": "observability", "openTelemetryComesFromBoot": "observability",
                 "codeLogsInsteadOfPrinting": "observability", "exceptionsGoToTheLogger": "observability"}
-AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", "UnusedCodeTests": "design"}
+AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", "UnusedCodeTests": "design",
+                 "BuildSetupTests": "correctness"}
+# These check the build, not the code: every install keeps their rules outside the tests area, whatever --areas says.
+ALWAYS_INSTALLED = {"BuildSetupTests"}
 # --boot3, for assess.py on a project not yet on Boot 4: rules that only hold on Boot 4, and the last Spring Modulith
 # that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
 BOOT4_ONLY_RULES = frozenset({"jsonUsesJackson3", "flywayMigrationsRun"})
@@ -87,6 +96,33 @@ TEXT_OR_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]
 RULE_METHOD = re.compile(r"\n    @Test\n    void (\w+)\(\)(?: throws [\w, ]+)? \{\n.*?\n    \}\n", re.S)
 USES_JDBC = declares(r"spring-boot-starter-(?:jdbc|data-jpa|data-jdbc|jooq)")
 USES_TOMCAT = declares(r"spring-boot-starter-(?:web|webmvc)")
+USES_WEB = declares(r"spring-boot-starter-(?:web|webmvc|webflux)")
+WRITING_TESTS_ASSETS = ASSETS.parent.parent / "writing-springboot-tests" / "assets"
+# The production database's driver -> (Testcontainers container class, its module, the image when compose names none).
+DATABASE_CONTAINERS = {
+    "postgresql": ("org.testcontainers.postgresql.PostgreSQLContainer", "testcontainers-postgresql",
+                   "postgres:18-alpine"),
+    "mysql-connector-j": ("org.testcontainers.mysql.MySQLContainer", "testcontainers-mysql", "mysql:8.4"),
+    "mariadb-java-client": ("org.testcontainers.mariadb.MariaDBContainer", "testcontainers-mariadb", "mariadb:11.4"),
+}
+# Images built on a database's own, which Testcontainers accepts once told they stand in for it.
+SUBSTITUTE_IMAGES = {"postgres": ("postgresql", "pgvector", "postgis", "timescaledb", "timescaledb-ha")}
+# The persistence slice for the data starter the project declares, and the Boot 4 test module that brings it.
+PERSISTENCE_SLICES = (
+    ("spring-boot-starter-data-jpa", "org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest",
+     "spring-boot-starter-data-jpa-test"),
+    ("spring-boot-starter-data-jdbc", "org.springframework.boot.data.jdbc.test.autoconfigure.DataJdbcTest",
+     "spring-boot-starter-data-jdbc-test"),
+    ("", "org.springframework.boot.jdbc.test.autoconfigure.JdbcTest", "spring-boot-starter-jdbc-test"))
+SEEDED_TESTS = {"IntegrationTest.java": "integration-test-annotation.java",
+                "PersistenceTest.java": "persistence-test-annotation.java",
+                "TestcontainersConfiguration.java": "testcontainers-configuration.java"}
+# A test configuration the team already shares: a composed annotation or abstract base class, or declared containers.
+SHARED_SPRING_TEST = re.compile(r"@(?:SpringBootTest|DataJpaTest|DataJdbcTest|JdbcTest)\b[\s\S]*?"
+                                r"(?:@interface|abstract\s+class)\s+(\w+)")
+# A container declared as a bean: @Bean and @ServiceConnection on one method, in either order.
+CONTAINER_BEAN = re.compile(r"@Bean\b(?:\s*@\w+(?:\([^)]*\))?)*\s*@ServiceConnection\b"
+                            r"|@ServiceConnection\b(?:\([^)]*\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*@Bean\b")
 OTEL_APPENDER = re.compile(r"<appender\b[^>]*OpenTelemetryAppender[^>]*?(?:/>|[^/]>.*?</appender>)", re.S)
 OTEL_APPENDER_OPEN = re.compile(r"<appender\b[^>]*>\s*")
 OTEL_APPENDER_BODY = re.compile(r"<appender\b[^>]*>(.*)</appender>", re.S)
@@ -108,6 +144,12 @@ PROPERTIES_IMPORT = re.compile(r"^(\s*spring\.config\.import\s*[=:][ \t]*)(\S.*)
 SAFE_EXPORT_LEVELS = {"INFO", "WARN", "ERROR", "OFF"}
 OTEL_THRESHOLD = re.compile(r"<filter\b[^>]*ThresholdFilter[^>]*>.*?<level>\s*(.*?)\s*</level>", re.S)
 AUTODETECTION = re.compile(r"^\s*junit\.jupiter\.extensions\.autodetection\.enabled\s*[=:]\s*(\S*)", re.M)
+# --parallel-tests: classes side by side, a class's methods in its own thread, in order. The rules that make Spring
+# tests take turns read these from junit-platform.properties, so a build file that sets them is refused.
+PARALLEL_TESTS = {"junit.jupiter.execution.parallel.enabled": "true",
+                  "junit.jupiter.execution.parallel.mode.default": "same_thread",
+                  "junit.jupiter.execution.parallel.mode.classes.default": "concurrent"}
+PARALLEL_KEY = re.compile(r"junit\.jupiter\.execution\.parallel\.[\w.-]+")
 EXPOSED_RISKS = {"*", "env", "configprops", "beans", "heapdump", "threaddump", "logfile", "loggers", "shutdown"}
 COMPILER_PLUGIN = re.compile(r"<artifactId>\s*maven-compiler-plugin\s*</artifactId>")
 HARNESS_PLUGINS = re.compile(r"<!-- harness:begin plugins -->.*?<!-- harness:end plugins -->", re.S)
@@ -784,8 +826,29 @@ def dropped_framework_meters(declared: str) -> list[tuple[str, tuple[str, ...]]]
     return [(what, meters) for pattern, what, meters in DROPPED_FRAMEWORK_METERS if pattern.search(declared)]
 
 
-def apply_leak_check(project: Path, changes: "Changes", render):
-    """LogLeakCheck runs around every test with the gates; it needs no part of the runtime pack."""
+def check_parallel_keys(build_file: Path):
+    """Stop when the build file sets JUnit's parallel keys: Surefire's configurationParameters and a Gradle
+    systemProperty win over junit-platform.properties, where the lock rules read them."""
+    text = build_file.read_text(encoding="utf-8")
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S) if build_file.suffix == ".xml" else GRADLE_COMMENT.sub("", text)
+    if found := PARALLEL_KEY.search(text):
+        sys.exit(f"ERROR: {build_file.name} sets {found[0]}, which wins over src/test/resources/junit-platform.properties"
+                 f" where --parallel-tests writes it and the rules that make Spring tests take turns read it. Move the "
+                 f"setting to that file, or remove it, and rerun.")
+
+
+def with_settings(text: str, settings: dict[str, str]) -> str:
+    """The properties text with each key set to its value: in place when present, else added at the end."""
+    for key, value in settings.items():
+        line = re.compile(rf"^[ \t]*{re.escape(key)}[ \t]*[=:].*$", re.M)
+        text = line.sub(f"{key}={value}", text, count=1) if line.search(text) else line_added(text, f"{key}={value}")
+    return text
+
+
+def apply_leak_check(project: Path, changes: "Changes", render, parallel: bool | None = None):
+    """LogLeakCheck runs around every test with the gates; it needs no part of the runtime pack. parallel True writes
+    the --parallel-tests settings beside its autodetection switch, False turns parallel execution off, None leaves
+    the team's settings alone."""
     source = ASSETS / "observability"
     check = Path("src/test/java", *render("{{BASE_PACKAGE}}").split("."), "LogLeakCheck.java")
     changes.own(check.as_posix(), render((source / "LogLeakCheck.java").read_text(encoding="utf-8")),
@@ -798,10 +861,15 @@ def apply_leak_check(project: Path, changes: "Changes", render):
     junit = project / "src" / "test" / "resources" / "junit-platform.properties"
     current = junit.read_text(encoding="utf-8") if junit.exists() else ""
     autodetection = AUTODETECTION.search(current)
-    if not autodetection:
-        changes.write("src/test/resources/junit-platform.properties",
-                      line_added(current, "junit.jupiter.extensions.autodetection.enabled=true"), "added")
-    elif autodetection[1].lower() != "true":
+    updated = current if autodetection else line_added(current, "junit.jupiter.extensions.autodetection.enabled=true")
+    if parallel:
+        updated = with_settings(updated, PARALLEL_TESTS)
+    elif parallel is False and re.search(r"^\s*junit\.jupiter\.execution\.parallel\.enabled\s*[=:]\s*true", updated,
+                                         re.M | re.I):
+        updated = with_settings(updated, {"junit.jupiter.execution.parallel.enabled": "false"})
+    if updated != current:
+        changes.write("src/test/resources/junit-platform.properties", updated, "patched" if current else "added")
+    if autodetection and autodetection[1].lower() != "true":
         changes.keep("src/test/resources/junit-platform.properties",
                      "extension autodetection is off, so LogLeakCheck doesn't run; set it to true")
 
@@ -889,6 +957,136 @@ def apply_observability(project: Path, changes: "Changes", render, pom: str):
                              "remove that service")
 
 
+CREATED_TABLE = re.compile(r"\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?([\w.\"]+)", re.I)
+# What a migration does to a table, in the order it does it: create, drop (a list) or rename.
+TABLE_CHANGE = re.compile(r"\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?P<created>[\w.\"]+)"
+                          r"|\bdrop\s+table\s+(?:if\s+exists\s+)?(?P<dropped>[\w.\"]+(?:\s*,\s*[\w.\"]+)*)"
+                          r"|\balter\s+table\s+(?:if\s+exists\s+)?(?P<renamed>[\w.\"]+)\s+rename\s+to\s+(?P<to>[\w.\"]+)",
+                          re.I)
+SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+FILLED_TABLE = re.compile(r"\binsert\s+into\s+([\w.\"]+)", re.I)
+KEPT_TABLES = {"flyway_schema_history", "event_publication", "event_publication_archive"}
+RESET_LINES = re.compile(r"^(?:import(?: static)? org\.springframework\.test\.context\.jdbc\.Sql.*|@Sql\(.*|"
+                         r"// The server commits(?:.*\n// )*?.*wipe its rows\.|.*WHOLE_SCRIPT.*|.*end-of-script marker.*)\n",
+                         re.M)
+
+
+def reset_script(project: Path) -> tuple[str | None, str]:
+    """reset.sql for a Postgres project from the tables its Flyway migrations create, and a note. Tables a migration
+    also inserts into hold reference data and are kept; so are the migration history and the event publication
+    table. None, with the reason, when there are no SQL migrations to read."""
+    def version(path: Path) -> tuple:
+        # Flyway's order: V2 before V10; repeatable and other scripts after the versioned ones.
+        found = re.match(r"V(\d+(?:[._]\d+)*)__", path.name)
+        return (0, [int(part) for part in re.split(r"[._]", found.group(1))]) if found else (1, [path.name])
+
+    migrations = sorted((project / "src/main/resources/db").rglob("*.sql"), key=version) \
+        if (project / "src/main/resources/db").is_dir() else []
+    text = SQL_COMMENT.sub("", "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in migrations))
+    clean = lambda table: table.strip().replace('"', "").lower()
+    existing: dict[str, None] = {}
+    for change in TABLE_CHANGE.finditer(text):
+        if change["created"]:
+            existing[clean(change["created"])] = None
+        elif change["dropped"]:
+            for table in change["dropped"].split(","):
+                existing.pop(clean(table), None)
+        elif existing.pop(clean(change["renamed"]), "gone") is None:
+            existing[clean(change["to"])] = None
+    created = list(existing)
+    filled = {clean(match.group(1)) for match in FILLED_TABLE.finditer(text)}
+    tables = [table for table in created if table not in filled and table.rsplit(".", 1)[-1] not in KEPT_TABLES]
+    if not tables:
+        return None, (f"{'note':8} no SQL migrations under src/main/resources/db to list the tables from, so "
+                      "IntegrationTest has no reset; add src/test/resources/sql/reset.sql (writing-springboot-tests: "
+                      "reset.sql) and its @Sql line, or each test's rows reach the next")
+    kept = [table for table in created if table in filled]
+    template = (WRITING_TESTS_ASSETS / "reset.sql").read_text(encoding="utf-8")
+    return template.replace("{{TABLES}}", ", ".join(tables)), (
+        f"{'note':8} src/test/resources/sql/reset.sql empties {len(tables)} tables before each IntegrationTest class and after each test; it "
+        + (f"keeps {', '.join(kept)}, which a migration fills with reference data: check no test changes them"
+           if kept else "keeps no table"))
+
+
+def seed_test_configuration(project: Path, test_dir: Path, declared: str,
+                            base_package: str) -> tuple[dict[str, str], list[str], str]:
+    """The shared test configuration for a project on a server database that has none: the files to add, the test
+    dependencies to declare ("group:artifact") and a note. Rendered from writing-springboot-tests' templates."""
+    driver = next((name for name in DATABASE_CONTAINERS if declares(re.escape(name)).search(declared)), None)
+    if not driver:
+        return {}, [], ""
+    sources = sorted((project / "src" / "test" / "java").rglob("*.java")) if (project / "src/test/java").is_dir() else []
+    for source in sources:
+        text = TEXT_OR_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
+        shared = SHARED_SPRING_TEST.search(text)
+        taken = source.relative_to(project).as_posix() in {(test_dir / name).as_posix() for name in SEEDED_TESTS}
+        if shared or taken or CONTAINER_BEAN.search(text) or re.search(r"\bclass\s+TestcontainersConfiguration\b", text):
+            return {}, [], (f"{'note':8} {source.relative_to(project).as_posix()} already shares test configuration "
+                            f"({shared[1] if shared else source.stem}), so none is seeded; the test rules accept it")
+    container, module, image = DATABASE_CONTAINERS[driver]
+    compose = next((project / name for name in ("compose.yaml", "compose.yml", "docker-compose.yml",
+                                                 "docker-compose.yaml") if (project / name).is_file()), None)
+    stem = image.split(":")[0]
+    composed = compose.read_text(encoding="utf-8") if compose else ""
+    pinned = re.search(rf"image:\s*['\"]?((?:[\w./-]+/)?{stem}:[\w.-]+)", composed)
+    substitute = None if pinned else re.search(
+        rf"image:\s*['\"]?((?:[\w./-]+/)?(?:{'|'.join(SUBSTITUTE_IMAGES.get(stem, ('(?!)',)))}):[\w.-]+)", composed)
+    simple = container.rsplit(".", 1)[1]
+    slice_, slice_module = next((annotation, test_module) for starter, annotation, test_module in PERSISTENCE_SLICES
+                                if not starter or declares(starter).search(declared))
+    web = bool(USES_WEB.search(declared))
+    profile = any((project / "src/test/resources").glob("application-test.*"))
+    files, note = {}, ""
+    reset = None
+    if (project / "src/test/resources/sql/reset.sql").exists():
+        reset = ""
+    elif driver == "postgresql":
+        reset, note = reset_script(project)
+    else:
+        note = (f"{'note':8} IntegrationTest has no reset for {driver}; add src/test/resources/sql/reset.sql for this "
+                "database and its @Sql line (writing-springboot-tests: reset.sql), or each test's rows reach the next")
+    if reset:
+        files["src/test/resources/sql/reset.sql"] = reset
+    for name, asset in SEEDED_TESTS.items():
+        text = (WRITING_TESTS_ASSETS / asset).read_text(encoding="utf-8").replace("{{PACKAGE}}", base_package)
+        if name == "TestcontainersConfiguration.java":
+            text = (text.replace("org.testcontainers.postgresql.PostgreSQLContainer", container)
+                    .replace("PostgreSQLContainer postgres()", f"{simple} {stem}()")
+                    .replace("new PostgreSQLContainer(", f"new {simple}(")
+                    .replace('parse("postgres:18-alpine")',
+                             f'parse("{substitute[1]}").asCompatibleSubstituteFor("{stem}")' if substitute
+                             else f'parse("{pinned[1] if pinned else image}")')
+                    .replace("org.testcontainers:testcontainers-postgresql", f"org.testcontainers:{module}"))
+        if name == "PersistenceTest.java":
+            short = slice_.rsplit(".", 1)[1]
+            text = (text.replace("org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest", slice_)
+                    .replace("@DataJpaTest\n", f"@{short}\n")
+                    .replace("spring-boot-starter-data-jpa-test.", f"{slice_module}."))
+        if name == "IntegrationTest.java":
+            if not web:
+                text = re.sub(r".*(?:AutoConfigureRestTestClient|RANDOM_PORT).*\n", "", text)
+                text = text.replace("@Import(TestcontainersConfiguration.class)",
+                                    "@SpringBootTest\n@Import(TestcontainersConfiguration.class)")
+                text = text.replace("spring-boot-resttestclient, ", "")
+            if not profile:
+                text = re.sub(r".*ActiveProfiles.*\n", "", text)
+            if reset is None:
+                text = RESET_LINES.sub("", text)
+        files[(test_dir / name).as_posix()] = text
+    wanted = ["org.springframework.boot:spring-boot-testcontainers", "org.testcontainers:testcontainers-junit-jupiter",
+              f"org.testcontainers:{module}", f"org.springframework.boot:{slice_module}"]
+    wanted += ["org.springframework.boot:spring-boot-resttestclient"] if web else []
+    return files, [item for item in wanted if not declares(re.escape(item.split(":")[1])).search(declared)], note
+
+
+def with_test_dependencies(pom: str, dependencies: list[str]) -> str:
+    block = "".join(f"    <dependency>\n      <groupId>{group}</groupId>\n      <artifactId>{artifact}</artifactId>\n"
+                    f"      <scope>test</scope>\n    </dependency>\n"
+                    for group, artifact in (item.split(":") for item in dependencies))
+    return insert_before_close(pom, ("project", "dependencies"), block) or insert_before_close(
+        pom, ("project",), wrap(block, "dependencies", indent="  "))
+
+
 def null_marked_packages(project: Path, base_package: str) -> tuple[int, int]:
     """(packages with @NullMarked in package-info.java, packages with Java sources) under the base package."""
     base = project / "src" / "main" / "java" / Path(*base_package.split("."))
@@ -902,11 +1100,16 @@ def rule_area(test_class: str, rule: str) -> str:
     return "tests" if rule in TEST_RULES else AREA_OF_RULE.get(rule, AREA_OF_CLASS.get(test_class, "design"))
 
 
+def always_installed(test_class: str, rule: str) -> bool:
+    return test_class in ALWAYS_INSTALLED and rule not in TEST_RULES
+
+
 def keep_rules(text: str, test_class: str, areas: set[str] | frozenset[str],
                dropped: frozenset[str] = frozenset()) -> str:
     """The rule test with only the rules of the given areas, less the dropped ones, and without the imports only the
     others used, which Spotless's check would reject."""
-    text = RULE_METHOD.sub(lambda rule: rule.group(0) if rule_area(test_class, rule.group(1)) in areas
+    text = RULE_METHOD.sub(lambda rule: rule.group(0) if (rule_area(test_class, rule.group(1)) in areas
+                                                          or always_installed(test_class, rule.group(1)))
                            and rule.group(1) not in dropped else "", text)
     # A name in a comment or a .because text isn't a use: "classes" is also an English word.
     body = TEXT_OR_COMMENT.sub(" ", IMPORT.sub("", text))
@@ -921,12 +1124,13 @@ def installed_rule_areas(test_dir: Path) -> set[str] | None:
         return None
     # Loose on layout: a formatter run over the installed tests moves the annotation and the braces.
     return {rule_area(source.stem, rule) for source in sources
-            for rule in re.findall(r"@Test\s+(?:public\s+)?void\s+(\w+)\s*\(\s*\)", source.read_text(encoding="utf-8"))}
+            for rule in re.findall(r"@Test\s+(?:public\s+)?void\s+(\w+)\s*\(\s*\)", source.read_text(encoding="utf-8"))
+            if not always_installed(source.stem, rule)}
 
 
 def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool | None = None,
           nullaway: str | None = None, observability: bool | None = None, areas: set[str] | None = None,
-          boot3: bool = False) -> list[str]:
+          boot3: bool = False, parallel_tests: bool | None = None) -> list[str]:
     tool, build_file = build_of(project)
     gradle = tool == "gradle"
     app_package, app_class = find_application(project)
@@ -953,7 +1157,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         kept += [] if modules else ["--no-modules"]
     if observability is None:
         observability = chosen.get("observability", (project / "docs" / "observability.md").exists())
-    changes.locked[options] = {"modules": modules, "observability": observability}
+    parallel = parallel_tests if parallel_tests is not None else chosen.get("parallel-tests", False)
+    if parallel:
+        check_parallel_keys(build_file)
+    changes.locked[options] = {"modules": modules, "observability": observability, "parallel-tests": parallel}
     # A rerun with --no-observability leaves an installed pack in place, so its dependencies and docs stay.
     has_pack = observability or (project / "docs" / "observability.md").exists()
     if gradle:
@@ -975,6 +1182,14 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     def at_root(relative: str | Path) -> str:
         return Path(os.path.relpath(root / relative, project)).as_posix()
 
+    seed_dir = Path("src/test/java", *base_package.split("."))
+    tests_chosen = "tests" in (areas if areas is not None else installed_rule_areas(project / seed_dir) or set(AREAS))
+    if parallel and not tests_chosen:
+        sys.exit("ERROR: --parallel-tests needs the tests area: its rules make Spring tests and tests that change "
+                 "JVM-wide state take turns, and without them tests run side by side unchecked. Add tests to --areas.")
+    seeded, seed_dependencies, seed_note = (seed_test_configuration(project, seed_dir, declared, base_package)
+                                            if tests_chosen and not boot3 else ({}, [], ""))
+
     if gradle:
         template = ASSETS / "gradle" / "harness.gradle"
         script = gradle_script(template.read_text(encoding="utf-8"), base_package, modules, nullaway, has_pack,
@@ -986,10 +1201,15 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                 script = re.sub(GRADLE_PINS[name], rf"\g<1>{version}", script)
         changes.own(GRADLE_SCRIPT, script, template)
         build_text = build_file.read_text(encoding="utf-8")
-        if GRADLE_SCRIPT in GRADLE_COMMENT.sub("", build_text):
+        patched_build = (build_text if GRADLE_SCRIPT in GRADLE_COMMENT.sub("", build_text)
+                         else line_added(build_text, "\n" + gradle_apply_line(build_file)))
+        if seed_dependencies:
+            patched_build = (patched_build.rstrip("\n") + "\n\ndependencies {\n"
+                             + "".join(f'    testImplementation("{item}")\n' for item in seed_dependencies) + "}\n")
+        if patched_build == build_text:
             changes.keep(build_file.name, f"applies {GRADLE_SCRIPT}")
         else:
-            changes.write(build_file.name, line_added(build_text, "\n" + gradle_apply_line(build_file)), "patched")
+            changes.write(build_file.name, patched_build, "patched")
         format_name, format_apply = gradle_formatter(declared)
     else:
         patched, raised = raised_versions(patch_pom(pom, base_package, modules, nullaway, observability, pins),
@@ -998,6 +1218,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             patched = re.sub(r"(<spring-modulith\.version>)[^<]+(</spring-modulith\.version>)",
                              rf"\g<1>{BOOT3_MODULITH}\g<2>", patched)
             raised = [note for note in raised if not note.startswith("spring-modulith")]
+        if seed_dependencies:
+            patched = with_test_dependencies(patched, seed_dependencies)
         if patched == pom:
             changes.keep("pom.xml", "harness already present")
         else:
@@ -1063,7 +1285,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     }
     other_mode = nullaway_checked("all" if nullaway == "marked" else "marked", base_package)
     installed = {"observability": has_pack, "failure-filter": bool(has_pack and USES_TOMCAT.search(declared)),
-                 "leak-check": True}
+                 "leak-check": True, "shared-tests": tests_chosen, "parallel-tests": parallel}
 
     def render(text: str, with_modules: bool = modules) -> str:
         text = MODULE_BLOCK.sub(lambda match: match.group(1) if with_modules else "", text)
@@ -1094,6 +1316,12 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         if has_pack and "docs/observability.md" not in current:
             changes.lines.append(f"{'note':8} AGENTS.md doesn't mention the observability pack; add its lines "
                                  "from the template by hand")
+        if parallel and "springTestsHoldTheContextLock" not in current:
+            changes.lines.append(f"{'note':8} AGENTS.md doesn't mention running tests side by side; add the "
+                                 "parallel-tests lines from the template by hand")
+        elif not parallel and "springTestsHoldTheContextLock" in current:
+            changes.lines.append(f"{'note':8} AGENTS.md still says tests run side by side; remove its parallel-tests "
+                                 "lines by hand")
     else:
         section = agents_template[agents_template.index("## Done means"):agents_template.index("## Team conventions")]
         existing = agents.read_text(encoding="utf-8").rstrip("\n")
@@ -1192,6 +1420,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         if boot3:
             text = keep_rules(text, test.removesuffix(".java"), frozenset(AREAS), BOOT4_ONLY_RULES)
         changes.own((test_dir / test).as_posix(), text, ASSETS / "tests" / test)
+    for relative, text in seeded.items():
+        changes.write(relative, text, "added")
+    if seed_note:
+        changes.lines.append(seed_note)
     if rule_areas is not None and set(AREAS) - rule_areas - {"modules", "null-safety"}:
         changes.lines.append(f"{'note':8} rule tests leave out "
                              f"{', '.join(sorted(set(AREAS) - rule_areas - {'modules', 'null-safety'}))}; "
@@ -1246,7 +1478,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         text = render((ASSETS / "project-skills" / skill / "SKILL.md").read_text(encoding="utf-8"))
         for skills_dir in SKILL_DIRS:
             changes.own(f"{skills_dir}/{skill}/SKILL.md", text, ASSETS / "project-skills" / skill / "SKILL.md")
-    apply_leak_check(project, changes, render)
+    apply_leak_check(project, changes, render, True if parallel else (False if parallel_tests is False else None))
     if observability:
         apply_observability(project, changes, render, declared)
     changes.save_lock()
@@ -1269,6 +1501,10 @@ def main():
                         help="--observability adds the observability pack, which a first install leaves out; "
                              "--no-observability doesn't add it, and a rerun with it leaves an installed "
                              "pack in place. A rerun without either flag keeps the last install's choice")
+    parser.add_argument("--parallel-tests", action=argparse.BooleanOptionalAction,
+                        help="--parallel-tests runs test classes side by side in one JVM, with Spring tests taking "
+                             "turns (junit-platform.properties); off by default. --no-parallel-tests turns it off. A "
+                             "rerun without either flag keeps the last install's choice")
     parser.add_argument("--areas", help="Comma-separated parts to install, of " + ",".join(AREAS) + " (default all)")
     parser.add_argument("--boot3", action="store_true",
                         help="For assess.py on a Spring Boot 3 project: Spring Modulith 1.4, no observability pack, "
@@ -1287,7 +1523,7 @@ def main():
     if args.boot3:
         args.observability = False
     for line in apply(Path(args.project).resolve(), args.base_package, args.dry_run, args.modules,
-                      args.nullaway, args.observability, areas, args.boot3):
+                      args.nullaway, args.observability, areas, args.boot3, args.parallel_tests):
         print(line)
     project = Path(args.project).resolve()
     tool, build_file = build_of(project)

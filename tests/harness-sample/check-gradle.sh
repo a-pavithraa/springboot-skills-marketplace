@@ -137,6 +137,39 @@ printf 'package com.acme.shop.catalog;\n\nclass PriceFeed {\n    PriceFeed(org.s
 expect_failure "BuildSetupTests: a test-only HTTP client, read from the Gradle build" \
   "$BUILD: spring-boot-starter-restclient is on the test classpath only" test --tests '*.BuildSetupTests'
 
+if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { forkEvery = 1L }' >> "$BUILD"
+else echo 'tasks.named("test") { forkEvery = 1 }' >> "$BUILD"; fi
+expect_failure "BuildSetupTests: a JVM per test class, read from the Gradle build" \
+  "$BUILD: test.forkEvery=1 starts a new JVM for every test class" test --tests '*.BuildSetupTests'
+
+if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { systemProperty("junit.jupiter.execution.parallel.enabled", "true") }' >> "$BUILD"
+else echo "tasks.named('test') { systemProperty 'junit.jupiter.execution.parallel.enabled', 'true' }" >> "$BUILD"; fi
+expect_failure "BuildSetupTests: a parallel key in a Test task" \
+  "$BUILD: test systemProperty junit.jupiter.execution.parallel.enabled wins over" test --tests '*.BuildSetupTests'
+
+# --parallel-tests: a Spring test without the lock fails, and a secret logged on a thread of its own names that
+# thread and the test running then.
+python3 "$HARNESS/apply_harness.py" . --parallel-tests > .git/apply.log
+printf 'package com.acme.shop;\n\n@org.springframework.boot.test.context.SpringBootTest\nclass UnlockedTests {\n    @org.junit.jupiter.api.Test\n    void runs() {}\n}\n' \
+  > src/test/java/com/acme/shop/UnlockedTests.java
+expect_failure "CodeRulesTests: a Spring test without the lock, with tests side by side" \
+  'Class <com.acme.shop.UnlockedTests> is a Spring test that holds neither' test --tests '*.CodeRulesTests'
+python3 "$HARNESS/apply_harness.py" . --parallel-tests > .git/apply.log
+cat > src/test/java/com/acme/shop/StrayLogTests.java <<'JAVA'
+package com.acme.shop;
+
+class StrayLogTests {
+    @org.junit.jupiter.api.Test
+    void logsFromAThreadOfItsOwn() throws InterruptedException {
+        Thread stray = new Thread(() -> org.slf4j.LoggerFactory.getLogger(StrayLogTests.class).info("token=abc123"), "stray");
+        stray.start();
+        stray.join(5000);
+    }
+}
+JAVA
+expect_failure "LogLeakCheck: a secret logged on another thread names that thread and the test" 'logged a credential on thread stray while StrayLogTests.logsFromAThreadOfItsOwn' \
+  test --tests '*.StrayLogTests'
+
 cat > src/test/java/com/acme/shop/LeakyTests.java <<'JAVA'
 package com.acme.shop;
 

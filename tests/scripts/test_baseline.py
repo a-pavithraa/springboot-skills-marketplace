@@ -273,6 +273,57 @@ class MainTests(unittest.TestCase):
         self.assertIn("would mark @NullUnmarked in 1 files: 0 whole classes, 1 methods or constructors\n"
                       "  src/main/java/a/A.java: f\n", printed.replace("\r\n", "\n"))
 
+    def rules_failing_with(self, output: str) -> tuple[int, str]:
+        """baseline.py's exit code and output when its rule-test run fails with the given output."""
+        def maven(_, *args):
+            return (1, output) if any("CodeRulesTests" in arg for arg in args) else (0, "")
+
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.object(baseline, "build", maven), mock.patch.object(sys, "argv", ["baseline.py", "."]), \
+                mock.patch.object(baseline, "NEVER_RECORDED", frozenset({"springTestsHoldTheContextLock"})), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                baseline.main()
+                code = 0
+            except SystemExit as stopped:
+                code = 1 if stopped.code else 0
+        out.flush()
+        return code, out.buffer.getvalue().decode("utf-8")
+
+    def test_the_lock_rules_are_never_recorded(self):
+        self.assertEqual(baseline.NEVER_RECORDED,
+                         {"springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock"})
+
+    def test_a_failure_only_in_never_recorded_rules_records_the_rest(self):
+        for output in ("[ERROR]   CodeRulesTests.springTestsHoldTheContextLock:812 Architecture Violation [Priority: "
+                       "MEDIUM] - Rule 'classes that are Spring tests should hold the lock' was violated (1 times):",
+                       "CodeRulesTests > springTestsHoldTheContextLock() FAILED"):
+            code, printed = self.rules_failing_with(output)
+            self.assertEqual(0, code, printed)
+            self.assertIn("Not recorded (fix these): CodeRulesTests.springTestsHoldTheContextLock", printed)
+            self.assertIn("ArchUnit: recorded today's violations", printed)
+
+    def test_each_never_recorded_violation_is_printed_once_for_the_assessment(self):
+        violation = "Class <com.acme.shop.orders.UnlockedTests> holds no spring-context lock in (UnlockedTests.java:0)"
+        output = ("[ERROR] CodeRulesTests.springTestsHoldTheContextLock -- Time elapsed: 0.1 s <<< FAILURE!\n"
+                  "java.lang.AssertionError: Architecture Violation [Priority: MEDIUM] - Rule 'x' was violated "
+                  f"(1 times):\n{violation}\n\tat com.tngtech.archunit.lang.ArchRule$Assertions.assertNoViolation\n"
+                  "[ERROR] Failures: \n"
+                  "[ERROR]   CodeRulesTests.springTestsHoldTheContextLock:812 Architecture Violation [Priority: MEDIUM] - "
+                  f"Rule 'x' was violated (1 times):\n{violation}\n")
+        code, printed = self.rules_failing_with(output)
+        self.assertEqual(0, code)
+        shown = violation.removesuffix(" in (UnlockedTests.java:0)")
+        self.assertEqual(1, printed.replace("\r\n", "\n").count(f"  CodeRulesTests.springTestsHoldTheContextLock: {shown}\n"))
+
+    def test_a_failure_in_a_recorded_rule_still_stops(self):
+        code, _ = self.rules_failing_with(
+            "[ERROR]   CodeRulesTests.springTestsHoldTheContextLock:812 Architecture Violation\n"
+            "[ERROR]   CodeRulesTests.timeComesFromAClock:420 Architecture Violation")
+        self.assertEqual(1, code)
+        code, _ = self.rules_failing_with("[ERROR] COMPILATION ERROR")
+        self.assertEqual(1, code)
+
     def test_a_clean_run_formats_and_prints_the_next_step(self):
         calls, printed = self.run_main(0)
         self.assertEqual(calls[-1], ("spotless:apply",))

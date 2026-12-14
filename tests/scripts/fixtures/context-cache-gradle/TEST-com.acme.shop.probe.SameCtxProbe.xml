@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.acme.shop.probe.SameCtxProbe" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-13T14:25:02.084Z" hostname="a6889e43c9bf" time="0.122">
+  <properties/>
+  <testcase name="run()" classname="com.acme.shop.probe.SameCtxProbe" time="0.009"/>
+  <system-out><![CDATA[2026-12-13T14:25:02.192Z DEBUG 255 --- [shop] [Pool-1-worker-1] org.springframework.test.context.cache   : Spring test ApplicationContext cache statistics: [DefaultContextCache@75d7413d size = 3, maxSize = 32, contextUsageCount = 0, parentContextCount = 0, hitCount = 48, missCount = 3, failureCount = 0]
+2026-12-13T14:25:02.209Z DEBUG 255 --- [shop] [Pool-1-worker-1] org.springframework.test.context.cache   : Spring test ApplicationContext cache statistics: [DefaultContextCache@75d7413d size = 3, maxSize = 32, contextUsageCount = 1, parentContextCount = 0, hitCount = 61, missCount = 3, failureCount = 0]
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

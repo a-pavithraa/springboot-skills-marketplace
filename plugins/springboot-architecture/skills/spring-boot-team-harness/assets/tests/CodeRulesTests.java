@@ -85,6 +85,29 @@ class CodeRulesTests {
 
     private static final Set<String> RECORDED_RULES = recordedRules();
 
+    /** junit-platform.properties turns on parallel execution: --parallel-tests, or the team's own setting. */
+    private static final boolean PARALLEL = parallelExecution();
+
+    private static final String RESOURCE_LOCK = "org.junit.jupiter.api.parallel.ResourceLock";
+
+    private static final String ISOLATED = "org.junit.jupiter.api.parallel.Isolated";
+
+    /** Calls that change what every test in the JVM sees, and the JUnit resource (Resources.*) that guards each. */
+    private static final Map<String, String> GLOBAL_STATE = Map.of(
+            "java.lang.System.setProperty", "SYSTEM_PROPERTIES",
+            "java.lang.System.clearProperty", "SYSTEM_PROPERTIES",
+            "java.lang.System.setProperties", "SYSTEM_PROPERTIES",
+            "java.util.Locale.setDefault", "LOCALE",
+            "java.util.TimeZone.setDefault", "TIME_ZONE",
+            "java.lang.System.setOut", "",
+            "java.lang.System.setErr", "");
+
+    /** The value of each Resources constant, which is what ArchUnit reads from @ResourceLock. */
+    private static final Map<String, String> RESOURCES = Map.of(
+            "SYSTEM_PROPERTIES", "java.lang.System.properties",
+            "LOCALE", "java.util.Locale",
+            "TIME_ZONE", "java.util.TimeZone");
+
     /** Spring applies these through a proxy, so a call from the same class skips them. */
     private static final List<String> APPLIED_BY_PROXY = List.of(
             "org.springframework.transaction.annotation.Transactional",
@@ -161,6 +184,72 @@ class CodeRulesTests {
             call -> call.getName().equals("sleep")
                     && Set.of("java.lang.Thread", "java.util.concurrent.TimeUnit")
                             .contains(call.getTargetOwner().getName()));
+
+    private static final DescribedPredicate<JavaMethodCall> BYPASSES_SPRING_MVC = DescribedPredicate.describe(
+            "the target calls a controller without Spring MVC",
+            call -> (call.getTargetOwner().getName().equals("org.springframework.test.web.servlet.setup.MockMvcBuilders")
+                            && call.getName().equals("standaloneSetup"))
+                    || (call.getTargetOwner().getName().equals("org.springframework.test.web.servlet.assertj.MockMvcTester")
+                            && call.getName().equals("of"))
+                    || (Set.of("org.springframework.test.web.servlet.client.RestTestClient",
+                                    "org.springframework.test.web.reactive.server.WebTestClient")
+                            .contains(call.getTargetOwner().getName())
+                            && call.getName().equals("bindToController")));
+
+    /** The JDK's and Reactor's blocking calls without a deadline, Awaitility's forever() and a JVM-wide default limit. */
+    private static final DescribedPredicate<JavaMethodCall> WAITS_FOREVER = DescribedPredicate.describe(
+            "the target waits with no deadline",
+            call -> blocksWithoutALimit(call)
+                    || (call.getTargetOwner().getName().equals("org.awaitility.core.ConditionFactory")
+                            && call.getName().equals("forever"))
+                    || (call.getTargetOwner().getName().equals("org.awaitility.Awaitility")
+                            && call.getName().equals("setDefaultTimeout")));
+
+    private static final String MODULE_TEST = "org.springframework.modulith.test.ApplicationModuleTest";
+    private static final String SPRING_BOOT_TEST = "org.springframework.boot.test.context.SpringBootTest";
+    private static final String MOCKITO_BEAN = "org.springframework.test.context.bean.override.mockito.MockitoBean";
+    private static final String MOCKITO_SPY_BEAN =
+            "org.springframework.test.context.bean.override.mockito.MockitoSpyBean";
+    private static final String TEST_BEAN = "org.springframework.test.context.bean.override.convention.TestBean";
+    private static final Set<String> CONTEXT_SETTINGS = Set.of(
+            "org.springframework.test.context.TestPropertySource",
+            "org.springframework.test.context.ActiveProfiles",
+            "org.springframework.context.annotation.Import",
+            "org.springframework.test.context.ContextConfiguration",
+            "org.springframework.test.context.ContextHierarchy",
+            "org.wiremock.spring.EnableWireMock",
+            MOCKITO_BEAN,
+            "org.springframework.test.context.bean.override.mockito.MockitoBeans",
+            MOCKITO_SPY_BEAN,
+            "org.springframework.test.context.bean.override.mockito.MockitoSpyBeans");
+    private static final Set<String> WEB_CLIENTS = Set.of("org.springframework.test.web.servlet.MockMvc",
+            "org.springframework.test.web.servlet.assertj.MockMvcTester",
+            "org.springframework.test.web.servlet.client.RestTestClient",
+            "org.springframework.test.web.reactive.server.WebTestClient");
+    /** Annotations that give a test class a context of its own when it declares them itself. */
+
+    /** The types a MAIN controller takes in its constructor: mocking one cuts off everything below the controller. */
+    private static final Set<String> CONTROLLER_COLLABORATORS = MAIN.stream()
+            .filter(type -> type.isMetaAnnotatedWith("org.springframework.stereotype.Controller"))
+            .flatMap(type -> type.getConstructors().stream())
+            .flatMap(constructor -> constructor.getRawParameterTypes().stream())
+            .filter(type -> MAIN.contain(type.getName()))
+            .map(JavaClass::getName)
+            .collect(Collectors.toSet());
+
+    /** Names of the MAIN classes that declare a SecurityFilterChain bean. */
+    private static final Set<String> SECURITY_CONFIGURATIONS = MAIN.stream()
+            .filter(type -> type.getMethods().stream().anyMatch(method ->
+                    method.isAnnotatedWith("org.springframework.context.annotation.Bean")
+                            && method.getRawReturnType().getName()
+                                    .equals("org.springframework.security.web.SecurityFilterChain")))
+            .map(JavaClass::getName)
+            .collect(Collectors.toSet());
+
+    /** Test classes Spring runs: annotated themselves, through a superclass, or as a @Nested class of one. */
+    private static final DescribedPredicate<JavaClass> SPRING_TESTS = DescribedPredicate.describe(
+            "are Spring tests",
+            type -> !type.isAnnotation() && !type.isInterface() && springTest(type));
 
     private static final DescribedPredicate<JavaMethod> TEST_METHODS = DescribedPredicate.describe(
             "are test methods",
@@ -655,6 +744,161 @@ class CodeRulesTests {
     }
 
     @Test
+    void testsLeaveTheContextClean() {
+        frozenIfRecorded(classes()
+                .should(notDirtyTheContext())
+                .because("@DirtiesContext throws the Spring context away, so the next test class builds the whole "
+                        + "application again. Leave the context as you found it: roll back, delete what the test "
+                        + "wrote, or reset the bean it changed. Enabling JMX in a test is the one case Spring "
+                        + "documents for it")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void springTestsTakeContainersFromTheContext() {
+        frozenIfRecorded(classes()
+                .that(SPRING_TESTS)
+                .should(notStartTheirOwnContainers())
+                .because("a container the test class starts stops when the class ends, while Spring keeps the "
+                        + "context that points at it cached, and every such class builds its own context. Declare the "
+                        + "container once as a @Bean @ServiceConnection in TestcontainersConfiguration and import that "
+                        + "(writing-springboot-tests: testcontainers-configuration.java); a static @Container field, "
+                        + "with @ServiceConnection or not, still gives the class a container and a context of its own. "
+                        + "A bean container lives as long as its context, so "
+                        + "each cached context starts its own: keep the configurations few")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void controllerTestsGoThroughSpringMvc() {
+        frozenIfRecorded(noClasses()
+                .should()
+                .callMethodWhere(BYPASSES_SPRING_MVC)
+                .because("a standalone MockMvc calls the controller without the security filters, Boot's JSON "
+                        + "settings, validation setup and argument resolvers production uses, so a broken route, a 401 "
+                        + "or a date format passes. Use @WebMvcTest(TheController.class) and @MockitoBean the layer "
+                        + "below; import the security configuration when the app has one")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void webTestsLoadOnlyTheWebLayer() {
+        frozenIfRecorded(classes()
+                .that(SPRING_TESTS)
+                .should(notMockTheLayerBelowAController())
+                .because("this test starts the whole application and then replaces the services under the "
+                        + "controller with mocks, so it costs a full context and still tests only the web layer; each "
+                        + "different set of mocks is one more context. Use @WebMvcTest(TheController.class) with the "
+                        + "same @MockitoBean fields and the app's security configuration imported. A test that needs "
+                        + "the real services and database is an @IntegrationTest with nothing mocked but other systems")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void webSlicesUseTheAppsSecurity() {
+        frozenIfRecorded(classes()
+                .that(SPRING_TESTS)
+                .should(importTheAppsSecurity())
+                .because("a @WebMvcTest loads SecurityFilterChain types but not the @Configuration class that "
+                        + "declares the app's chain, so this test runs Boot's default security, not the app's: a route "
+                        + "open to everyone or closed to a role passes either way. @Import the class that declares the "
+                        + "SecurityFilterChain bean for this controller's routes; when the chain uses oauth2Login, also "
+                        + "give the test a ClientRegistrationRepository (@MockitoBean, or the personas-oidc template)")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void springBootTestsShareOneConfiguration() {
+        frozenIfRecorded(classes()
+                .that(SPRING_TESTS)
+                .should(notDeclareTheirOwnContextSettings())
+                .because("Spring keeps one application context per distinct configuration, and every extra "
+                        + "full-application context costs seconds, its own connection pool against the shared database "
+                        + "and its own background threads. Take settings from the project's shared test annotation "
+                        + "(@IntegrationTest) or base class, and mock only other systems there, once, with "
+                        + "@MockitoBean(types = ...): a mock on the shared annotation replaces the real bean in every "
+                        + "test that uses it. A full-application test that needs to mock one of this app's own beans is "
+                        + "usually a slice or a unit test. If a group of tests truly needs different wiring, declare a "
+                        + "second composed annotation for it, so the extra context is a named choice")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void integrationTestsCleanUpInsteadOfRollingBack() {
+        frozenIfRecorded(classes()
+                .that(SPRING_TESTS)
+                .should(notRollBackAServerTheyCallOverHttp())
+                .because("over a real port the server handles each request on its own thread and commits it, so "
+                        + "rolling back the test's transaction removes nothing and the next test sees this one's rows. "
+                        + "Drop @Transactional; @IntegrationTest resets the database before each test (sql/reset.sql). "
+                        + "Assert on the rows this test created, found by their id, not on table counts")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
+    void springTestsHoldTheContextLock() {
+        // Never recorded: a recorded race is still a race.
+        if (!PARALLEL) {
+            return;
+        }
+        classes()
+                .that(SPRING_TESTS)
+                .should(holdTheContextLock())
+                .because("tests run side by side in this project (junit-platform.properties), and Spring tests share "
+                        + "cached contexts, mocks and the database, so they must run one at a time: a @MockitoBean is "
+                        + "reset after every test method, so two classes on one context reset each other's mocks; "
+                        + "a Spring test "
+                        + "running beside another can also have its context paused under it, because Spring registers "
+                        + "a class's use of a context only after handing it out. Use the shared test annotation, which "
+                        + "holds @ResourceLock(\"spring-context\"), or add that lock")
+                .allowEmptyShould(true)
+                .check(TESTS);
+    }
+
+    @Test
+    void testsThatChangeGlobalStateHoldItsLock() {
+        // Never recorded: a recorded race is still a race.
+        if (!PARALLEL) {
+            return;
+        }
+        classes()
+                .that(DescribedPredicate.describe("hold tests",
+                        type -> type.getMethods().stream().anyMatch(TEST_METHODS)))
+                .should(holdTheLockOfTheGlobalStateTheyChange())
+                .because("it changes state every test in the JVM sees, and tests run side by side here, so another "
+                        + "test reads your value. Hold @ResourceLock(Resources.<X>) on the class or method (the "
+                        + "shared Spring test annotations hold READ locks on system properties, locale and time zone, "
+                        + "and a unit test that reads them holds one too), or inject "
+                        + "what you set (a Clock, a Locale, a property) instead. Output capture replaces System.out "
+                        + "for the whole JVM, and a SYSTEM_OUT lock protects only tests that take it too, so a test "
+                        + "that captures output needs @Isolated")
+                .allowEmptyShould(true)
+                .check(TESTS);
+    }
+
+    @Test
+    void testsWaitWithADeadline() {
+        frozenIfRecorded(noClasses()
+                .should()
+                .callMethodWhere(WAITS_FOREVER)
+                .because("a test that waits with no deadline hangs the build when the work never finishes, and CI "
+                        + "kills it with no message. Give every wait a limit: latch.await(5, SECONDS), "
+                        + "future.get(5, SECONDS), thread.join(5000), queue.poll(5, SECONDS), "
+                        + "assertThat(future).succeedsWithin(Duration.ofSeconds(5)), or Awaitility's "
+                        + "await().atMost(...).until(...) for a state the code reaches later. Awaitility's own default "
+                        + "limit is 10 seconds; don't raise it globally")
+                .allowEmptyShould(true))
+                .check(TESTS);
+    }
+
+    @Test
     void entryPointsAreNotTimedByHand() {
         frozenIfRecorded(classes()
                 .should(notTimeWhatThePlatformMeasures())
@@ -1023,6 +1267,348 @@ class CodeRulesTests {
                 method.getMethodCallsFromSelf().stream()
                         .filter(SLEEPS)
                         .forEach(call -> events.add(SimpleConditionEvent.violated(call, call.getDescription())));
+            }
+        };
+    }
+
+    private static boolean blocksWithoutALimit(JavaMethodCall call) {
+        JavaClass owner = call.getTargetOwner();
+        List<String> parameters = call.getTarget().getRawParameterTypes().stream().map(JavaClass::getName).toList();
+        boolean none = parameters.isEmpty();
+        return switch (call.getName()) {
+            case "await" -> none && (owner.isAssignableTo("java.util.concurrent.CountDownLatch")
+                    || owner.isAssignableTo("java.util.concurrent.CyclicBarrier")
+                    || owner.isAssignableTo("java.util.concurrent.locks.Condition"));
+            case "awaitUninterruptibly" -> none && owner.isAssignableTo("java.util.concurrent.locks.Condition");
+            case "acquire", "acquireUninterruptibly" -> (none || parameters.equals(List.of("int")))
+                    && owner.isAssignableTo("java.util.concurrent.Semaphore");
+            case "join" -> none && (owner.isAssignableTo(Thread.class)
+                    || owner.isAssignableTo("java.util.concurrent.CompletableFuture")
+                    || owner.isAssignableTo("java.util.concurrent.ForkJoinTask"));
+            case "take" -> none && owner.isAssignableTo("java.util.concurrent.BlockingQueue");
+            case "put" -> parameters.size() == 1 && owner.isAssignableTo("java.util.concurrent.BlockingQueue");
+            case "get" -> none && owner.isAssignableTo("java.util.concurrent.Future");
+            case "block", "blockFirst", "blockLast" -> none && (owner.isAssignableTo("reactor.core.publisher.Mono")
+                    || owner.isAssignableTo("reactor.core.publisher.Flux"));
+            case "wait" -> none;
+            default -> false;
+        };
+    }
+
+    private static boolean concreteSpringBootTest(JavaClass test) {
+        return !test.getModifiers().contains(JavaModifier.ABSTRACT)
+                && selfAndAncestors(test).noneMatch(each -> each.isMetaAnnotatedWith(MODULE_TEST))
+                && selfAndAncestors(test).anyMatch(each -> each.isMetaAnnotatedWith(SPRING_BOOT_TEST));
+    }
+
+    /** The annotations on the class and on its annotations, however deep. */
+    private static Stream<JavaAnnotation<?>> reachableAnnotations(HasAnnotations<?> annotated, Set<String> seen) {
+        // seen only stops the recursion: two annotations of one type, such as the class's own @Import and one inside
+        // @WebMvcTest, are both reported.
+        return annotated.getAnnotations().stream()
+                .flatMap(annotation -> Stream.concat(Stream.of(annotation),
+                        seen.add(annotation.getRawType().getName())
+                                ? reachableAnnotations(annotation.getRawType(), seen)
+                                : Stream.empty()));
+    }
+
+    private static Stream<JavaClass> classesIn(JavaAnnotation<?> annotation, String attribute) {
+        return annotation.get(attribute).stream()
+                .filter(JavaClass[].class::isInstance)
+                .flatMap(value -> Stream.of((JavaClass[]) value));
+    }
+
+    /**
+     * The types the test class mocks itself: its own fields and @MockitoBean(types = ...) on the class. Mocks from a
+     * shared annotation or base class are where the harness tells teams to mock other systems, so they don't count.
+     */
+    private static Stream<JavaClass> mockedTypes(JavaClass test) {
+        return Stream.concat(
+                test.getFields().stream()
+                        .filter(field -> field.isAnnotatedWith(MOCKITO_BEAN) || field.isAnnotatedWith(MOCKITO_SPY_BEAN))
+                        .map(JavaField::getRawType),
+                test.getAnnotations().stream()
+                        .flatMap(annotation -> annotation.getRawType().getName().equals(MOCKITO_BEAN + "s")
+                                ? annotation.get("value").filter(Object[].class::isInstance).stream()
+                                        .flatMap(mocks -> Stream.of((Object[]) mocks))
+                                        .filter(JavaAnnotation.class::isInstance)
+                                        .map(mock -> (JavaAnnotation<?>) mock)
+                                : Stream.of(annotation))
+                        .filter(annotation -> annotation.getRawType().getName().equals(MOCKITO_BEAN))
+                        .flatMap(annotation -> classesIn(annotation, "types")));
+    }
+
+    private static boolean mocksTheLayerBelowAController(JavaClass test) {
+        if (!concreteSpringBootTest(test)) {
+            return false;
+        }
+        boolean callsTheWebLayer = selfAndAncestors(test).anyMatch(type ->
+                type.isMetaAnnotatedWith("org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc")
+                        || type.getFields().stream().anyMatch(field -> WEB_CLIENTS.contains(field.getRawType().getName())));
+        return callsTheWebLayer && mockedTypes(test).anyMatch(type -> CONTROLLER_COLLABORATORS.contains(type.getName()));
+    }
+
+    private static ArchCondition<JavaClass> notMockTheLayerBelowAController() {
+        return new ArchCondition<>("not mock the layer below a controller") {
+            @Override
+            public void check(JavaClass test, ConditionEvents events) {
+                if (mocksTheLayerBelowAController(test)) {
+                    String mocked = mockedTypes(test)
+                            .filter(type -> CONTROLLER_COLLABORATORS.contains(type.getName()))
+                            .map(JavaClass::getSimpleName)
+                            .distinct()
+                            .sorted()
+                            .collect(Collectors.joining(", "));
+                    events.add(SimpleConditionEvent.violated(test, test.getDescription()
+                            + " starts the whole application and mocks " + mocked + ", which a controller takes"));
+                }
+            }
+        };
+    }
+
+    private static ArchCondition<JavaClass> importTheAppsSecurity() {
+        return new ArchCondition<>("import the app's security configuration") {
+            @Override
+            public void check(JavaClass test, ConditionEvents events) {
+                if (SECURITY_CONFIGURATIONS.isEmpty() || test.getModifiers().contains(JavaModifier.ABSTRACT)
+                        || selfAndAncestors(test).noneMatch(type -> type.isMetaAnnotatedWith(
+                                "org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest"))) {
+                    return;
+                }
+                boolean imports = selfAndAncestors(test)
+                        .flatMap(type -> reachableAnnotations(type, new HashSet<>()))
+                        .filter(annotation -> annotation.getRawType().getName()
+                                .equals("org.springframework.context.annotation.Import"))
+                        .flatMap(annotation -> classesIn(annotation, "value"))
+                        .anyMatch(type -> SECURITY_CONFIGURATIONS.contains(type.getName()));
+                if (!imports) {
+                    String configurations = SECURITY_CONFIGURATIONS.stream()
+                            .map(name -> name.substring(name.lastIndexOf('.') + 1))
+                            .sorted()
+                            .collect(Collectors.joining(" or "));
+                    events.add(SimpleConditionEvent.violated(test, test.getDescription()
+                            + " is a @WebMvcTest that doesn't import " + configurations));
+                }
+            }
+        };
+    }
+
+    /** Only what the class declares itself counts: its shared annotation and base class are the one configuration. */
+    private static ArchCondition<JavaClass> notDeclareTheirOwnContextSettings() {
+        return new ArchCondition<>("not declare their own context settings") {
+            @Override
+            public void check(JavaClass test, ConditionEvents events) {
+                if (!concreteSpringBootTest(test) || mocksTheLayerBelowAController(test)) {
+                    return;
+                }
+                for (JavaAnnotation<JavaClass> annotation : test.getAnnotations()) {
+                    String name = annotation.getRawType().getName();
+                    if (CONTEXT_SETTINGS.contains(name) || name.equals(TEST_BEAN)
+                            || (name.startsWith("org.springframework.boot.")
+                                    && annotation.getRawType().getSimpleName().startsWith("AutoConfigure"))) {
+                        events.add(SimpleConditionEvent.violated(test, test.getDescription() + " declares @"
+                                + annotation.getRawType().getSimpleName() + " itself"));
+                    } else if (name.equals(SPRING_BOOT_TEST) && Stream.of("value", "properties", "args", "classes", "webEnvironment", "useMainMethod")
+                                    .anyMatch(attribute -> annotation.hasExplicitlyDeclaredProperty(attribute))) {
+                        events.add(SimpleConditionEvent.violated(test, test.getDescription()
+                                + " declares @SpringBootTest with its own attributes"));
+                    }
+                }
+                test.getFields().stream()
+                        .filter(field -> Stream.of(MOCKITO_BEAN, MOCKITO_SPY_BEAN, TEST_BEAN).anyMatch(field::isAnnotatedWith))
+                        .forEach(field -> events.add(SimpleConditionEvent.violated(field, field.getDescription()
+                                + " is a @" + field.getAnnotations().stream()
+                                        .map(annotation -> annotation.getRawType().getSimpleName())
+                                        .filter(Set.of("MockitoBean", "MockitoSpyBean", "TestBean")::contains)
+                                        .findFirst().orElseThrow()
+                                + " of the test class itself")));
+                test.getMethods().stream()
+                        .filter(method -> method.isAnnotatedWith("org.springframework.test.context.DynamicPropertySource"))
+                        .forEach(method -> events.add(SimpleConditionEvent.violated(method,
+                                method.getDescription() + " is a @DynamicPropertySource of the test class itself")));
+            }
+        };
+    }
+
+    private static final Set<String> TEST_TRANSACTIONS = Set.of(
+            "org.springframework.transaction.annotation.Transactional", "jakarta.transaction.Transactional");
+
+    private static boolean onARealPort(JavaClass test) {
+        return selfAndAncestors(test)
+                .flatMap(type -> reachableAnnotations(type, new HashSet<>()))
+                .filter(annotation -> annotation.getRawType().getName().equals(SPRING_BOOT_TEST))
+                .flatMap(annotation -> annotation.get("webEnvironment").stream())
+                .anyMatch(value -> value instanceof JavaEnumConstant constant
+                        && Set.of("RANDOM_PORT", "DEFINED_PORT").contains(constant.name()));
+    }
+
+    private static ArchCondition<JavaClass> notRollBackAServerTheyCallOverHttp() {
+        return new ArchCondition<>("not roll back a server they call over HTTP") {
+            @Override
+            public void check(JavaClass test, ConditionEvents events) {
+                if (test.getModifiers().contains(JavaModifier.ABSTRACT) || !onARealPort(test)) {
+                    return;
+                }
+                String message = " rolls back a transaction the server never joined";
+                if (selfAndAncestors(test).anyMatch(type -> TEST_TRANSACTIONS.stream().anyMatch(type::isMetaAnnotatedWith))) {
+                    events.add(SimpleConditionEvent.violated(test, test.getDescription() + message));
+                    return;
+                }
+                test.getMethods().stream()
+                        .filter(method -> TEST_TRANSACTIONS.stream().anyMatch(method::isMetaAnnotatedWith))
+                        .forEach(method -> events.add(SimpleConditionEvent.violated(method,
+                                method.getDescription() + message)));
+            }
+        };
+    }
+
+    private static ArchCondition<JavaClass> holdTheContextLock() {
+        return new ArchCondition<>("hold @ResourceLock(\"spring-context\") or @Isolated") {
+            @Override
+            public void check(JavaClass test, ConditionEvents events) {
+                if (test.getModifiers().contains(JavaModifier.ABSTRACT)) {
+                    return;
+                }
+                if (!heldOn(test, "spring-context")) {
+                    events.add(SimpleConditionEvent.violated(test, test.getDescription()
+                            + " is a Spring test that holds neither @ResourceLock(\"spring-context\") nor @Isolated"));
+                }
+                Stream.concat(selfAndAncestors(test).flatMap(type -> reachableAnnotations(type, new HashSet<>())),
+                                test.getMethods().stream().flatMap(method -> reachableAnnotations(method, new HashSet<>())))
+                        .filter(annotation -> annotation.getRawType().getName()
+                                .equals("org.junit.jupiter.api.parallel.Execution"))
+                        .filter(annotation -> annotation.get("value")
+                                .filter(JavaEnumConstant.class::isInstance)
+                                .map(value -> ((JavaEnumConstant) value).name().equals("CONCURRENT"))
+                                .orElse(false))
+                        .findFirst()
+                        .ifPresent(concurrent -> events.add(SimpleConditionEvent.violated(test, test.getDescription()
+                                + " is a Spring test that runs with @Execution(CONCURRENT)")));
+            }
+        };
+    }
+
+    private static ArchCondition<JavaClass> holdTheLockOfTheGlobalStateTheyChange() {
+        return new ArchCondition<>("hold the lock of the global state they change") {
+            @Override
+            public void check(JavaClass test, ConditionEvents events) {
+                for (JavaMethodCall call : test.getMethodCallsFromSelf()) {
+                    String target = call.getTargetOwner().getName() + "." + call.getName();
+                    String resource = GLOBAL_STATE.get(target);
+                    if (resource == null) {
+                        continue;
+                    }
+                    boolean held = resource.isEmpty()
+                            ? isolated(test)
+                            : heldOn(test, RESOURCES.get(resource)) || locks(call.getOrigin(), RESOURCES.get(resource));
+                    if (!held) {
+                        events.add(SimpleConditionEvent.violated(call, call.getDescription() + " without "
+                                + (resource.isEmpty() ? "@Isolated" : "@ResourceLock(Resources." + resource + ")")));
+                    }
+                }
+                boolean captures = selfAndAncestors(test)
+                        .flatMap(type -> reachableAnnotations(type, new HashSet<>()))
+                        .filter(annotation -> annotation.getRawType().getName()
+                                .equals("org.junit.jupiter.api.extension.ExtendWith"))
+                        .flatMap(annotation -> classesIn(annotation, "value"))
+                        .anyMatch(extension -> extension.getName()
+                                .equals("org.springframework.boot.test.system.OutputCaptureExtension"))
+                        || test.getMethods().stream().anyMatch(method -> method.getRawParameterTypes().stream()
+                                .anyMatch(type -> type.getName().equals("org.springframework.boot.test.system.CapturedOutput")));
+                if (captures && !isolated(test)) {
+                    events.add(SimpleConditionEvent.violated(test, test.getDescription()
+                            + " captures System.out and System.err without @Isolated"));
+                }
+            }
+        };
+    }
+
+    /** The class, an ancestor or an annotation on one holds @Isolated or @ResourceLock(resource). */
+    private static boolean heldOn(JavaClass test, String resource) {
+        return isolated(test) || selfAndAncestors(test).anyMatch(type -> locks(type, resource));
+    }
+
+    private static boolean isolated(JavaClass test) {
+        return selfAndAncestors(test).anyMatch(type -> type.isMetaAnnotatedWith(ISOLATED));
+    }
+
+    private static boolean locks(HasAnnotations<?> annotated, String resource) {
+        return reachableAnnotations(annotated, new HashSet<>())
+                .flatMap(annotation -> annotation.getRawType().getName().equals(RESOURCE_LOCK + "s")
+                        ? annotation.get("value").filter(Object[].class::isInstance).stream()
+                                .flatMap(locks -> Stream.of((Object[]) locks))
+                                .filter(JavaAnnotation.class::isInstance)
+                                .map(lock -> (JavaAnnotation<?>) lock)
+                        : Stream.of(annotation))
+                .anyMatch(annotation -> annotation.getRawType().getName().equals(RESOURCE_LOCK)
+                        && annotation.get("value").map(resource::equals).orElse(false));
+    }
+
+    private static boolean parallelExecution() {
+        // A system property wins over junit-platform.properties in JUnit, and Surefire passes -D on to the test JVM.
+        String set = System.getProperty("junit.jupiter.execution.parallel.enabled");
+        if (set != null) {
+            return Boolean.parseBoolean(set.trim());
+        }
+        try (var stream = CodeRulesTests.class.getClassLoader().getResourceAsStream("junit-platform.properties")) {
+            if (stream == null) {
+                return false;
+            }
+            Properties junit = new Properties();
+            junit.load(stream);
+            return Boolean.parseBoolean(junit.getProperty("junit.jupiter.execution.parallel.enabled", "false").trim());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static boolean springTest(JavaClass type) {
+        return selfAndAncestors(type).anyMatch(each -> each.isMetaAnnotatedWith("org.springframework.test.context.BootstrapWith")
+                || reachableAnnotations(each, new HashSet<>())
+                        .filter(annotation -> annotation.getRawType().getName()
+                                .equals("org.junit.jupiter.api.extension.ExtendWith"))
+                        .flatMap(annotation -> classesIn(annotation, "value"))
+                        .anyMatch(extension -> extension.getName()
+                                .equals("org.springframework.test.context.junit.jupiter.SpringExtension")));
+    }
+
+    /** The class, its superclasses and, for an inner (@Nested) class, the same of the class around it. */
+    private static Stream<JavaClass> selfAndAncestors(JavaClass type) {
+        Stream<JavaClass> own = Stream.concat(Stream.of(type), type.getAllRawSuperclasses().stream());
+        return type.isInnerClass()
+                ? Stream.concat(own, type.getEnclosingClass().stream().flatMap(CodeRulesTests::selfAndAncestors))
+                : own;
+    }
+
+    private static ArchCondition<JavaClass> notDirtyTheContext() {
+        return new ArchCondition<>("not dirty the Spring context") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                String dirties = "org.springframework.test.annotation.DirtiesContext";
+                if (javaClass.isMetaAnnotatedWith(dirties)) {
+                    events.add(SimpleConditionEvent.violated(javaClass,
+                            javaClass.getDescription() + " is annotated with @DirtiesContext"));
+                }
+                javaClass.getMethods().stream()
+                        .filter(method -> method.isMetaAnnotatedWith(dirties))
+                        .forEach(method -> events.add(SimpleConditionEvent.violated(method,
+                                method.getDescription() + " is annotated with @DirtiesContext")));
+            }
+        };
+    }
+
+    private static ArchCondition<JavaClass> notStartTheirOwnContainers() {
+        return new ArchCondition<>("not start their own containers") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                if (javaClass.isMetaAnnotatedWith("org.testcontainers.junit.jupiter.Testcontainers")) {
+                    events.add(SimpleConditionEvent.violated(javaClass,
+                            javaClass.getDescription() + " is annotated with @Testcontainers"));
+                }
+                javaClass.getFields().stream()
+                        .filter(field -> field.isAnnotatedWith("org.testcontainers.junit.jupiter.Container"))
+                        .forEach(field -> events.add(SimpleConditionEvent.violated(field,
+                                field.getDescription() + " is a @Container")));
             }
         };
     }
