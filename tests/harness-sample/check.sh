@@ -1782,11 +1782,21 @@ python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 || { fail "upgrade: baselin
 if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   pass "upgrade: rerunning baseline.py records the new rules' violations"
 else fail "upgrade: CodeRulesTests failed after baseline.py ran again"; tail -40 out.log; fi
+# A harness update that rewords a rule's reason keeps its record; the new violation below then fails under the new
+# wording.
+perl -pi -e 's/\@DirtiesContext throws the Spring context away/Reworded: \@DirtiesContext throws the Spring context away/' "$rules"
+recorded=$(cat src/test/resources/archunit_store/* | cksum)
+if ! grep -qF 'Reworded: @DirtiesContext' "$rules"; then fail "upgrade: the rule's reason was not reworded"
+elif "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 \
+    && [ "$(cat src/test/resources/archunit_store/* | cksum)" = "$recorded" ]; then
+  pass "upgrade: a rule whose reason was reworded keeps its record"
+else fail "upgrade: rewording a rule's reason dropped its record"; tail -40 out.log; fi
 dirty NewDirtyTests
 if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   fail "upgrade: a new violation passed"
-elif grep -qF "NewDirtyTests" out.log && ! grep -E '^Class <' out.log | grep -qF "OldDirtyTests"; then
-  pass "upgrade: only the new violation fails"
+elif grep -qF "NewDirtyTests" out.log && ! grep -E '^Class <' out.log | grep -qF "OldDirtyTests" \
+    && grep -qF "Reworded: @DirtiesContext" out.log; then
+  pass "upgrade: only the new violation fails, under the reworded reason"
 else fail "upgrade: CodeRulesTests did not name only the new violation"; tail -40 out.log; fi
 rm -f baseline.log "$WORK.rules"
 reset

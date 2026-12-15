@@ -14,12 +14,15 @@ import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
+import com.tngtech.archunit.library.freeze.TextFileBasedViolationStore;
+import com.tngtech.archunit.library.freeze.ViolationStore;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -32,7 +35,8 @@ import org.junit.jupiter.api.Test;
  * look inside. Not part of the end-of-turn hook, because a service is often written and tested before anything
  * calls it; by verify, before the pull request, everything the change added has a caller or goes. On a codebase
  * that baseline.py recorded, today's cases in src/test/resources/archunit_store are tolerated. If the record predates
- * this rule, every case fails until baseline.py runs again.
+ * this rule, every case fails until baseline.py runs again. The freeze helpers at the end are copies of
+ * CodeRulesTests's; change both.
  */
 class UnusedCodeTests {
 
@@ -53,6 +57,8 @@ class UnusedCodeTests {
     private static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
 
     private static final boolean RECORDING = Boolean.getBoolean("archunit.freeze.store.default.allowStoreCreation");
+
+    private static final Set<String> RECORDED_RULES = recordedRules();
 
     /** Spring calls these itself, so they have no callers in the code. */
     private static final List<String> ENTRY_POINTS = List.of(
@@ -76,14 +82,63 @@ class UnusedCodeTests {
                         + "nothing is meant to call it yet, don't route existing code through it to pass this rule: "
                         + "stop and ask the user")
                 .allowEmptyShould(true);
-        (RECORDING || recorded(rule) ? freeze(rule) : rule).check(ALL);
+        frozenIfRecorded(rule).check(ALL);
+    }
+
+    private static ArchRule frozenIfRecorded(ArchRule rule) {
+        if (RECORDING || RECORDED_RULES.contains(rule.getDescription())) {
+            return freeze(rule);
+        }
+        return recordedBeforeRewording(rule.getDescription())
+                .<ArchRule>map(recorded -> freeze(rule).persistIn(new StoredAs(recorded)))
+                .orElse(rule);
+    }
+
+    /**
+     * The store keys a rule by its whole description, so rewording a rule's reason in a harness update would orphan
+     * its record and fail on every recorded violation. What the rule checks, the text before "because", still matches.
+     */
+    private static Optional<String> recordedBeforeRewording(String description) {
+        int reason = description.indexOf(", because ");
+        if (reason < 0) {
+            return Optional.empty();
+        }
+        String checks = description.substring(0, reason + ", because ".length());
+        return RECORDED_RULES.stream().filter(recorded -> recorded.startsWith(checks)).findFirst();
+    }
+
+    /** Reads and updates a rule's record under the description it was recorded with. */
+    private record StoredAs(String description, ViolationStore store) implements ViolationStore {
+        StoredAs(String description) {
+            this(description, new TextFileBasedViolationStore());
+        }
+
+        @Override
+        public void initialize(Properties properties) {
+            store.initialize(properties);
+        }
+
+        @Override
+        public boolean contains(ArchRule rule) {
+            return store.contains(rule.as(description));
+        }
+
+        @Override
+        public void save(ArchRule rule, List<String> violations) {
+            store.save(rule.as(description), violations);
+        }
+
+        @Override
+        public List<String> getViolations(ArchRule rule) {
+            return store.getViolations(rule.as(description));
+        }
     }
 
     /** The store files each rule under its description, in this properties file. */
-    private static boolean recorded(ArchRule rule) {
+    private static Set<String> recordedRules() {
         Path index = Path.of("src/test/resources/archunit_store/stored.rules");
         if (!Files.isRegularFile(index)) {
-            return false;
+            return Set.of();
         }
         Properties rules = new Properties();
         try (Reader reader = Files.newBufferedReader(index)) {
@@ -91,7 +146,7 @@ class UnusedCodeTests {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return rules.containsKey(rule.getDescription());
+        return rules.stringPropertyNames();
     }
 
     /**
