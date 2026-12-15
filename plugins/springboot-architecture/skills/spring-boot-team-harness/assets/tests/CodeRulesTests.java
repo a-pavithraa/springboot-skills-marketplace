@@ -823,7 +823,10 @@ class CodeRulesTests {
                         + "(@IntegrationTest) or base class, and mock only other systems there, once, with "
                         + "@MockitoBean(types = ...): a mock on the shared annotation replaces the real bean in every "
                         + "test that uses it. A full-application test that needs to mock one of this app's own beans is "
-                        + "usually a slice or a unit test. If a group of tests truly needs different wiring, declare a "
+                        + "usually a slice or a unit test. A test that uses only repositories goes on the persistence "
+                        + "annotation (@PersistenceTest): it loads the data layer alone and rolls each test back. Keep "
+                        + "it on @IntegrationTest when it needs a commit: an after-commit listener, REQUIRES_NEW, or "
+                        + "rows another thread reads. If a group of tests truly needs different wiring, declare a "
                         + "second composed annotation for it, so the extra context is a named choice")
                 .allowEmptyShould(true))
                 .check(TESTS);

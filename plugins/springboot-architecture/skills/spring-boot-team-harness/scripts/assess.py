@@ -145,13 +145,13 @@ FIXED_RULES = {
                                     "Assert on the record this test created, found by its id."),
     "whole-application-repository-test": ("A whole-application test of repositories alone", "It starts the whole "
                                           "application, web, security and every client, in a context no other kind "
-                                          "of test shares, to test repositories: it pays that start for what it never "
-                                          "uses, and an unrelated bean can break it. Put it on the project's "
-                                          "persistence annotation (@PersistenceTest): the data layer only, one context "
-                                          "for every repository test, each test rolled back. A test that commits or "
-                                          "uses other threads there needs @Transactional(propagation = NOT_SUPPORTED). "
-                                          "Leave it where it is if it waits for a scheduled job or a listener to write "
-                                          "its rows: a slice doesn't run them."),
+                                          "of test shares, to test repositories: it starts that context for what it "
+                                          "never uses, and an unrelated bean can break it. Put it on the project's "
+                                          "persistence annotation (@PersistenceTest), which every repository test "
+                                          "shares: the data layer only, each test rolled back. If it needs a commit "
+                                          "(an after-commit listener, REQUIRES_NEW, rows another thread reads), or "
+                                          "waits for a scheduled job or a listener to write its rows, which a slice "
+                                          "doesn't run, put it on @IntegrationTest instead."),
     "test-depends-on-order": ("A test that fails in another order", "It passed in the default order and failed in a "
                               "random one, so it needs what another test left behind, or leaves something another "
                               "needs. Make it set up and clean up its own state; rerun with the same seed to see it "
