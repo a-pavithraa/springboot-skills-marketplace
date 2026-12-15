@@ -33,12 +33,15 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
-          cache: maven
-          # The harness adds dependencies to the sample's pom; keyed on the pom alone, the cache never takes them in.
-          cache-dependency-path: |
-            tests/harness-sample/project/pom.xml
-            plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/apply_harness.py
-            plugins/springboot-architecture/skills/spring-boot-team-harness/assets/pom/*.xml
+      # The harness adds dependencies to the sample's pom, so the key covers what declares them. On a new key,
+      # restore-keys starts from the last cache and only the new dependencies come from Maven Central.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: harness-maven-${{ hashFiles('tests/harness-sample/project/pom.xml', 'plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/apply_harness.py', 'plugins/springboot-architecture/skills/spring-boot-team-harness/assets/pom/*.xml') }}
+          restore-keys: |
+            harness-maven-
+            setup-java-Linux-x64-maven-
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
