@@ -642,6 +642,8 @@ class StopHookFixture:
              cwd: Path | None = None, session: str = "s1") -> SimpleNamespace:
         """Runs the hook; it blocks with a block decision on stdout and exit 0, the form Claude Code and Codex share."""
         env = env or dict(os.environ, CLAUDE_PROJECT_DIR=str(self.root))
+        # The fake mvnw, whatever Maven the machine running the tests has.
+        env.setdefault("HARNESS_MAVEN", "./mvnw")
         folder = [self.folder] if self.folder else []
         payload = {"session_id": session, "stop_hook_active": active}
         result = subprocess.run([BASH, str(HOOKS / "verify-on-stop.sh"), *args, *folder], input=json.dumps(payload),
@@ -781,6 +783,33 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         self.assertEqual(result.blocked, True)
         self.assertIn("spring-boot-starter-flyway is on the test classpath only", result.reason)
         self.assertEqual(self.events()[-1]["gates"], "build-setup")
+
+    def fake_maven_on_path(self, name: str) -> dict:
+        tools = self.root / "tools"
+        tools.mkdir(exist_ok=True)
+        maven = tools / name
+        maven.write_text(FAKE_MVNW.replace('echo "$*" >> mvnw.log', f'echo "{name} $*" >> mvnw.log'), newline="\n")
+        maven.chmod(0o755)
+        return dict(os.environ, CLAUDE_PROJECT_DIR=str(self.root), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+
+    def test_runs_maven_through_the_daemon_when_mvnd_is_on_the_path(self):
+        env = self.fake_maven_on_path("mvnd")
+        env["HARNESS_MAVEN"] = ""
+        self.assertEqual(self.hook("--session-start", env=env).blocked, False)
+        self.edit("A")
+        self.assertEqual(self.hook(env=env).blocked, False)
+        calls = self.log().splitlines()
+        self.assertEqual([call.split()[0] for call in calls], ["mvnd", "mvnd"], calls)
+        self.assertIn(" test ", calls[-1])
+
+    def test_harness_maven_names_the_maven_to_run(self):
+        env = self.fake_maven_on_path("mvnd")
+        self.fake_maven_on_path("maven-of-choice")
+        env["HARNESS_MAVEN"] = str(self.root / "tools" / "maven-of-choice")
+        self.assertEqual(self.hook("--session-start", env=env).blocked, False)
+        self.edit("A")
+        self.assertEqual(self.hook(env=env).blocked, False)
+        self.assertEqual({call.split()[0] for call in self.log().splitlines()}, {"maven-of-choice"})
 
     def test_formats_only_the_files_the_session_changed(self):
         self.start_session()

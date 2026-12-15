@@ -34,6 +34,8 @@ if [ ! -f pom.xml ] && { [ -f build.gradle ] || [ -f build.gradle.kts ]; }; then
 else
   GRADLE=false
   VERIFY="./mvnw verify"
+  # The Maven daemon, when the developer has one, saves each check a JVM start; HARNESS_MAVEN names another Maven.
+  MAVEN=${HARNESS_MAVEN:-$(command -v mvnd > /dev/null && echo mvnd || echo ./mvnw)}
   BUILD_FILES="pom.xml"
   BUILD_FILE_LINE='pom\.xml: '
 fi
@@ -183,12 +185,12 @@ elif [ -n "$to_format" ] && grep -Eq '<artifactId>[[:space:]]*(spring-javaformat
     # shortcut: formatter:validate stops at the first unformatted file, which may not be the session's.
     check=formatter:validate fix=formatter:format
   fi
-  if ! output=$(./mvnw -q -B "$check" 2>&1); then
+  if ! output=$("$MAVEN" -q -B "$check" 2>&1); then
     mine=$(session_unformatted "$output")
     [ -z "$mine" ] || block "Code isn't formatted. Run ./mvnw $fix, then finish:" "$mine" format
   fi
 elif [ -n "$to_format" ]; then
-  output=$(./mvnw -q -B spotless:apply -DspotlessFiles="$to_format" 2>&1) \
+  output=$("$MAVEN" -q -B spotless:apply -DspotlessFiles="$to_format" 2>&1) \
     || block "Formatting with ./mvnw spotless:apply failed. Fix the cause, then finish:" "$(printf '%s\n' "$output" | errors)" \
       format
 fi
@@ -201,7 +203,7 @@ fi
 if $GRADLE; then
   run_gates() { ./gradlew -q harnessCheck; }
 else
-  run_gates() { ./mvnw -q -B test -Dtest="$FAST_TESTS" -Dsurefire.failIfNoSpecifiedTests=false; }
+  run_gates() { "$MAVEN" -q -B test -Dtest="$FAST_TESTS" -Dsurefire.failIfNoSpecifiedTests=false; }
 fi
 if output=$(run_gates 2>&1); then
   printf '%s\n' "$state" > "$PASSED"
