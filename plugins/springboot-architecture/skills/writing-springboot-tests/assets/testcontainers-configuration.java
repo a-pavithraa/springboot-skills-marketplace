@@ -9,8 +9,9 @@ import static org.testcontainers.utility.DockerImageName.parse;
 
 /**
  * The ONE place the test containers are declared. Every persistence and integration test imports it with
- * {@code @Import(TestcontainersConfiguration.class)}: the same import keeps one cached Spring context and one
- * running container for the whole test run.
+ * {@code @Import(TestcontainersConfiguration.class)}, through the project's shared annotations. Each context starts its
+ * own containers and closes them with it: the whole-application and persistence annotations make two contexts, so the
+ * suite runs two of each container, one per annotation, not one per test class.
  *
  * Use the database version production runs. @ServiceConnection wires spring.datasource.* for you, so don't
  * also set those properties.
