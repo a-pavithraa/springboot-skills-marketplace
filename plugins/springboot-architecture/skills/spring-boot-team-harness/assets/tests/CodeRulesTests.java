@@ -36,6 +36,8 @@ import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
+import com.tngtech.archunit.library.freeze.TextFileBasedViolationStore;
+import com.tngtech.archunit.library.freeze.ViolationStore;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
@@ -1687,7 +1689,52 @@ class CodeRulesTests {
     }
 
     private static ArchRule frozenIfRecorded(ArchRule rule) {
-        return RECORDING || RECORDED_RULES.contains(rule.getDescription()) ? freeze(rule) : rule;
+        if (RECORDING || RECORDED_RULES.contains(rule.getDescription())) {
+            return freeze(rule);
+        }
+        return recordedBeforeRewording(rule.getDescription())
+                .<ArchRule>map(recorded -> freeze(rule).persistIn(new StoredAs(recorded)))
+                .orElse(rule);
+    }
+
+    /**
+     * The store keys a rule by its whole description, so rewording a rule's reason in a harness update would orphan
+     * its record and fail on every recorded violation. What the rule checks, the text before "because", still matches.
+     */
+    private static Optional<String> recordedBeforeRewording(String description) {
+        int reason = description.indexOf(", because ");
+        if (reason < 0) {
+            return Optional.empty();
+        }
+        String checks = description.substring(0, reason + ", because ".length());
+        return RECORDED_RULES.stream().filter(recorded -> recorded.startsWith(checks)).findFirst();
+    }
+
+    /** Reads and updates a rule's record under the description it was recorded with. */
+    private record StoredAs(String description, ViolationStore store) implements ViolationStore {
+        StoredAs(String description) {
+            this(description, new TextFileBasedViolationStore());
+        }
+
+        @Override
+        public void initialize(Properties properties) {
+            store.initialize(properties);
+        }
+
+        @Override
+        public boolean contains(ArchRule rule) {
+            return store.contains(rule.as(description));
+        }
+
+        @Override
+        public void save(ArchRule rule, List<String> violations) {
+            store.save(rule.as(description), violations);
+        }
+
+        @Override
+        public List<String> getViolations(ArchRule rule) {
+            return store.getViolations(rule.as(description));
+        }
     }
 
     /** The store files each rule under its description, in this properties file. */
