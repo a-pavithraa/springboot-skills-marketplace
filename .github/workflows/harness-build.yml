@@ -42,6 +42,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      # check.sh runs about 70 builds; one warm Maven daemon saves each its JVM start, as check-in-docker.sh does.
+      - name: Install mvnd
+        run: |
+          mvnd=maven-mvnd-1.0.6-linux-amd64
+          url=https://archive.apache.org/dist/maven/mvnd/1.0.6/$mvnd.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/mvnd.tar.gz" "$url"
+          echo "$(curl -fsSL "$url.sha512" | cut -d' ' -f1)  $RUNNER_TEMP/mvnd.tar.gz" | sha512sum -c --quiet -
+          tar xzf "$RUNNER_TEMP/mvnd.tar.gz" -C "$RUNNER_TEMP"
+          echo "MVN=$RUNNER_TEMP/$mvnd/bin/mvnd" >> "$GITHUB_ENV"
       - run: tests/harness-sample/check.sh ${{ matrix.nullaway }}
 
   gradle:
