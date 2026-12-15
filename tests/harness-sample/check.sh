@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Applies the team harness to the sample project and proves its gates work on the JDK in use:
 # ./mvnw verify passes on clean code, and each gate fails on a mistake planted for it.
-#   check.sh [all|marked]     NullAway mode passed to apply_harness.py --nullaway (default all)
+#   check.sh [all|marked]     NullAway mode passed to apply_harness.py --nullaway (default all);
+#                             marked skips the rule checks, which don't depend on the mode (in Docker about 4 min, all about 11)
 # Maven comes from $MVN (default mvn); extra Maven options can go in MAVEN_ARGS.
 set -euo pipefail
 MODE=${1:-all}
@@ -60,6 +61,9 @@ else
   expect_failure "NullAway all: null return in a package without @NullMarked" '\[NullAway\]' compile
 fi
 
+# The rule checks below behave the same in both NullAway modes, so marked mode skips them: it differs only in
+# what NullAway checks, which the checks above and the rest of the cycle cover.
+if [ "$MODE" = all ]; then
 perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: System.out" 'CodeRulesTests' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
 
@@ -1147,6 +1151,800 @@ done
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
+# test-writing block begin
+# One build for the rules on Spring tests: a test class that throws the context away, Spring tests that start their
+# own containers, directly or through an abstract base class, controller tests around a standalone MockMvc, and tests
+# that wait with no deadline. A plain JUnit class with a container, a @WebMvcTest, testers built from the context and
+# waits with a limit pass.
+test_dependencies() {
+  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.testcontainers</groupId><artifactId>testcontainers-junit-jupiter</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc-test</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-security</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-security-test</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>|' pom.xml
+}
+test_dependencies
+t=src/test/java/com/acme/shop/orders
+cat > "$t/DirtyTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
+
+@SpringBootTest
+@DirtiesContext
+class DirtyTests {
+    @Test
+    @DirtiesContext
+    void dirties() {}
+}
+JAVA
+cat > "$t/OwnContainerTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.boot.test.context.SpringBootTest;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+@SpringBootTest
+@Testcontainers
+class OwnContainerTests {
+    @Container
+    static GenericContainer<?> box = new GenericContainer<>("alpine:3");
+}
+JAVA
+cat > "$t/AbstractSpringBase.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.boot.test.context.SpringBootTest;
+
+@SpringBootTest
+abstract class AbstractSpringBase {}
+JAVA
+cat > "$t/InheritedContainerTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+
+class InheritedContainerTests extends AbstractSpringBase {
+    @Container
+    static GenericContainer<?> box = new GenericContainer<>("alpine:3");
+}
+JAVA
+cat > "$t/PlainContainerTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+@Testcontainers
+class PlainContainerTests {
+    @Container
+    static GenericContainer<?> box = new GenericContainer<>("alpine:3");
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/OrderController.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class OrderController {
+    private final Orders orders;
+
+    OrderController(Orders orders) {
+        this.orders = orders;
+    }
+
+    @GetMapping("/orders/count")
+    String count() {
+        return orders.total("pen", 1).toPlainString();
+    }
+}
+JAVA
+cat > "$t/StandaloneTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.mockito.Mockito;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+class StandaloneTests {
+    MockMvc mvc;
+
+    @BeforeEach
+    void setUp() {
+        mvc = MockMvcBuilders.standaloneSetup(new OrderController(Mockito.mock(Orders.class))).build();
+    }
+}
+JAVA
+cat > "$t/StandaloneTesterTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.mockito.Mockito;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
+
+class StandaloneTesterTests {
+    MockMvcTester mvc = MockMvcTester.of(new OrderController(Mockito.mock(Orders.class)));
+}
+JAVA
+cat > "$t/OrderControllerTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import com.acme.shop.SecurityConfig;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
+
+@WebMvcTest(OrderController.class)
+@Import(SecurityConfig.class)
+class OrderControllerTests {
+    @Autowired
+    MockMvcTester mvc;
+
+    @MockitoBean
+    Orders orders;
+}
+JAVA
+cat > "$t/ContextTesterTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
+import org.springframework.web.context.WebApplicationContext;
+
+class ContextTesterTests {
+    MockMvcTester fromContext(WebApplicationContext context) {
+        return MockMvcTester.from(context);
+    }
+
+    MockMvcTester fromMockMvc(MockMvc mockMvc) {
+        return MockMvcTester.create(mockMvc);
+    }
+}
+JAVA
+cat > "$t/WaitTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertAll;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import org.junit.jupiter.api.Test;
+
+class WaitTests {
+    @Test
+    void waitsOnALatch() throws InterruptedException {
+        new CountDownLatch(1).await();
+    }
+
+    @Test
+    void waitsOnAFuture() throws Exception {
+        CompletableFuture.supplyAsync(() -> 1).get();
+    }
+
+    @Test
+    void joinsInALambda() {
+        assertAll(() -> CompletableFuture.completedFuture(1).join());
+    }
+
+    @Test
+    void waitsThroughAHelper() throws Exception {
+        result(CompletableFuture.completedFuture(1));
+    }
+
+    @Test
+    void waitsForever() {
+        await().forever().until(() -> true);
+    }
+
+    @Test
+    void waitsOnPermits() throws InterruptedException {
+        new java.util.concurrent.Semaphore(0).acquire(2);
+        new java.util.concurrent.Semaphore(0).acquireUninterruptibly();
+    }
+
+    @Test
+    void waitsOnACondition() throws InterruptedException {
+        new java.util.concurrent.locks.ReentrantLock().newCondition().await();
+    }
+
+    @Test
+    void waitsOnAFullQueue() throws InterruptedException {
+        new java.util.concurrent.ArrayBlockingQueue<Integer>(1).put(1);
+    }
+
+    @Test
+    void joinsAForkJoinTask() {
+        java.util.concurrent.ForkJoinPool.commonPool().submit(() -> 1).join();
+    }
+
+    private static Object result(Future<?> future) throws Exception {
+        return future.get();
+    }
+}
+JAVA
+cat > "$t/TimedWaitTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import org.junit.jupiter.api.Test;
+
+class TimedWaitTests {
+    @Test
+    void waitsWithADeadline() throws Exception {
+        new CountDownLatch(0).await(1, SECONDS);
+        CompletableFuture<Integer> future = CompletableFuture.completedFuture(1);
+        future.get(1, SECONDS);
+        Thread thread = new Thread(() -> {});
+        thread.start();
+        thread.join(1000);
+        assertThat(future).succeedsWithin(Duration.ofSeconds(1));
+        await().atMost(Duration.ofSeconds(1)).until(() -> true);
+        await().until(() -> true);
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Notifier.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.stereotype.Component;
+
+@Component
+class Notifier {
+    void orderPlaced(String sku) {}
+}
+JAVA
+cat > src/main/java/com/acme/shop/SecurityConfig.java <<'JAVA'
+package com.acme.shop;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.web.SecurityFilterChain;
+
+@Configuration
+public class SecurityConfig {
+    @Bean
+    SecurityFilterChain api(HttpSecurity http) throws Exception {
+        return http.authorizeHttpRequests(requests -> requests.anyRequest().authenticated()).build();
+    }
+}
+JAVA
+web_test() {  # class, mocked type, extra annotation lines
+  cat > "$t/$1.java" <<JAVA
+package com.acme.shop.orders;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+class $1 {
+    @MockitoBean
+    $2 mocked;
+
+    @Autowired
+    MockMvcTester mvc;
+}
+JAVA
+}
+web_test MockedWebTests Orders
+web_test GatewayMockTests java.time.Clock
+web_test RollbackTests Notifier
+cat > "$t/UnsecuredSliceTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+
+@WebMvcTest(OrderController.class)
+class UnsecuredSliceTests {}
+JAVA
+cat > "$t/SecuredSlice.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import com.acme.shop.SecurityConfig;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+
+@Retention(RetentionPolicy.RUNTIME)
+@WebMvcTest
+@Import(SecurityConfig.class)
+@interface SecuredSlice {}
+JAVA
+cat > "$t/ComposedSliceTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+@SecuredSlice
+class ComposedSliceTests {}
+JAVA
+cat > "$t/ShopTest.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.time.Clock;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+@Retention(RetentionPolicy.RUNTIME)
+@SpringBootTest
+@ActiveProfiles("x")
+@MockitoBean(types = Clock.class)
+@interface ShopTest {}
+JAVA
+cat > "$t/SharedBase.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+
+@SpringBootTest
+@ActiveProfiles("x")
+abstract class SharedBase {}
+JAVA
+cat > "$t/OwnSettingsTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+
+@SpringBootTest
+@ActiveProfiles("x")
+class OwnSettingsTests {}
+JAVA
+cat > "$t/OwnPropertiesTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.boot.test.context.SpringBootTest;
+
+@SpringBootTest(properties = "a=b")
+class OwnPropertiesTests {}
+JAVA
+cat > "$t/OwnMockTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.time.Clock;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+class OwnMockTests extends SharedBase {
+    @MockitoBean
+    Clock clock;
+}
+JAVA
+cat > "$t/Outer.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.junit.jupiter.api.Nested;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.TestPropertySource;
+
+@SpringBootTest
+class Outer {
+    @Nested
+    @TestPropertySource(properties = "c=d")
+    class Inner {}
+}
+JAVA
+printf 'package com.acme.shop.orders;\n\nimport org.springframework.boot.test.context.SpringBootTest;\n\n@SpringBootTest\nclass BareTests {}\n' > "$t/BareTests.java"
+printf 'package com.acme.shop.orders;\n\n@ShopTest\nclass SharedAnnotationTests {}\n' > "$t/SharedAnnotationTests.java"
+printf 'package com.acme.shop.orders;\n\nclass BaseTests extends SharedBase {}\n' > "$t/BaseTests.java"
+perl -0pi -e 's|(class OrdersModuleTests \{)|$1\n    \@org.springframework.test.context.bean.override.mockito.MockitoBean\n    com.acme.shop.catalog.Catalog catalog;\n|' "$t/OrdersModuleTests.java"
+cat > "$t/ShopApiTest.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import org.springframework.boot.test.context.SpringBootTest;
+
+@Retention(RetentionPolicy.RUNTIME)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@interface ShopApiTest {}
+JAVA
+cat > "$t/RollbackApiTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.transaction.annotation.Transactional;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Transactional
+class RollbackApiTests {}
+JAVA
+cat > "$t/RollbackMethodTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Transactional;
+
+@ShopApiTest
+class RollbackMethodTests {
+    @Test
+    @Transactional
+    void creates() {}
+}
+JAVA
+cat > "$t/MockMvcTransactionalTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.transaction.annotation.Transactional;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Transactional
+class MockMvcTransactionalTests {}
+JAVA
+# A test Spring runs through @SpringJUnitConfig has no @BootstrapWith; the rules on Spring tests still see it.
+cat > "$t/JUnitConfigTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+@SpringJUnitConfig
+@Testcontainers
+class JUnitConfigTests {}
+JAVA
+# A shared annotation that mocks a type a controller takes is the shared place the harness asks for, not a web test.
+cat > "$t/ShopWebTest.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+@Retention(RetentionPolicy.RUNTIME)
+@SpringBootTest
+@AutoConfigureMockMvc
+@MockitoBean(types = Orders.class)
+@interface ShopWebTest {}
+JAVA
+cat > "$t/SharedMockTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+@ShopWebTest
+class SharedMockTests {}
+JAVA
+cat > "$t/ModuleBaseTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.modulith.test.ApplicationModuleTest;
+
+@ApplicationModuleTest
+abstract class ModuleBaseTests {}
+JAVA
+cat > "$t/InheritedModuleTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+class InheritedModuleTests extends ModuleBaseTests {
+    @MockitoBean
+    java.time.Clock clock;
+}
+JAVA
+# test-writing block plants end
+"$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+for rule in CodeRulesTests.testsLeaveTheContextClean CodeRulesTests.springTestsTakeContainersFromTheContext \
+    CodeRulesTests.controllerTestsGoThroughSpringMvc CodeRulesTests.testsWaitWithADeadline \
+    CodeRulesTests.webTestsLoadOnlyTheWebLayer CodeRulesTests.webSlicesUseTheAppsSecurity \
+    CodeRulesTests.springBootTestsShareOneConfiguration CodeRulesTests.integrationTestsCleanUpInsteadOfRollingBack; do
+  if grep -q "$rule" out.log; then pass "$rule"; else fail "$rule did not fail"; fi
+done
+for case in "Class <com.acme.shop.orders.DirtyTests> is annotated with @DirtiesContext" \
+    "Method <com.acme.shop.orders.DirtyTests.dirties()> is annotated with @DirtiesContext" \
+    "Class <com.acme.shop.orders.OwnContainerTests> is annotated with @Testcontainers" \
+    "Field <com.acme.shop.orders.OwnContainerTests.box> is a @Container" \
+    "Field <com.acme.shop.orders.InheritedContainerTests.box> is a @Container" \
+    "Method <com.acme.shop.orders.StandaloneTests.setUp()> calls method <org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup" \
+    "StandaloneTesterTests.<init>()> calls method <org.springframework.test.web.servlet.assertj.MockMvcTester.of" \
+    "WaitTests.waitsOnALatch()> calls method <java.util.concurrent.CountDownLatch.await()>" \
+    "WaitTests.waitsOnAFuture()> calls method <java.util.concurrent.CompletableFuture.get()>" \
+    "WaitTests.joinsInALambda()> calls method <java.util.concurrent.CompletableFuture.join()>" \
+    "WaitTests.result(java.util.concurrent.Future)> calls method <java.util.concurrent.Future.get()>" \
+    "WaitTests.waitsForever()> calls method <org.awaitility.core.ConditionFactory.forever()>" \
+    "WaitTests.waitsOnPermits()> calls method <java.util.concurrent.Semaphore.acquire(int)>" \
+    "WaitTests.waitsOnPermits()> calls method <java.util.concurrent.Semaphore.acquireUninterruptibly()>" \
+    "WaitTests.waitsOnACondition()> calls method <java.util.concurrent.locks.Condition.await()>" \
+    "WaitTests.waitsOnAFullQueue()> calls method <java.util.concurrent.ArrayBlockingQueue.put(java.lang.Object)>" \
+    "WaitTests.joinsAForkJoinTask()> calls method <java.util.concurrent.ForkJoinTask.join()>" \
+    "Class <com.acme.shop.orders.MockedWebTests> starts the whole application and mocks Orders, which a controller takes" \
+    "Class <com.acme.shop.orders.UnsecuredSliceTests> is a @WebMvcTest that doesn't import SecurityConfig" \
+    "Class <com.acme.shop.orders.OwnSettingsTests> declares @ActiveProfiles itself" \
+    "Class <com.acme.shop.orders.OwnPropertiesTests> declares @SpringBootTest with its own attributes" \
+    "Field <com.acme.shop.orders.OwnMockTests.clock> is a @MockitoBean of the test class itself" \
+    "Class <com.acme.shop.orders.Outer\$Inner> declares @TestPropertySource itself" \
+    "Class <com.acme.shop.orders.RollbackApiTests> rolls back a transaction the server never joined" \
+    "Method <com.acme.shop.orders.RollbackMethodTests.creates()> rolls back a transaction the server never joined" \
+    "Class <com.acme.shop.orders.JUnitConfigTests> is annotated with @Testcontainers"; do
+  if grep -qF "$case" out.log; then pass "test-writing: $case"; else fail "test-writing: no violation for $case"; fi
+done
+for healthy in "PlainContainerTests" "OrderControllerTests" "ContextTesterTests" "TimedWaitTests" "ComposedSliceTests" "BareTests" "SharedAnnotationTests" "BaseTests" "SharedBase>" "OrdersModuleTests" "InheritedModuleTests"; do
+  if grep -E '^(Method|Field|Class|Constructor) <' out.log | grep -qF "$healthy"; then fail "test-writing: $healthy was reported"; else pass "test-writing: $healthy passes"; fi
+done
+if grep -qF "MockMvcTransactionalTests> rolls back" out.log; then fail "test-writing: a MockMvc test's rollback was reported"; else pass "test-writing: a MockMvc test may roll back"; fi
+# Mocking what no controller takes is fine for webTestsLoadOnlyTheWebLayer; springBootTestsShareOneConfiguration still asks for a shared place.
+for unmocked in GatewayMockTests RollbackTests SharedMockTests; do
+  if grep -qF "$unmocked> starts the whole application" out.log; then fail "test-writing: $unmocked was reported as a web test"; else pass "test-writing: $unmocked mocks nothing a controller takes"; fi
+done
+if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
+reset
+
+# A project recorded before the rules on Spring tests existed: each fails on the old code until baseline.py runs
+# again, and after that only new violations fail. The rule test without them stands in for the older harness.
+rules=src/test/java/com/acme/shop/CodeRulesTests.java
+cp "$rules" "$WORK.rules"
+for rule in testsLeaveTheContextClean springTestsTakeContainersFromTheContext controllerTestsGoThroughSpringMvc \
+    testsWaitWithADeadline webTestsLoadOnlyTheWebLayer webSlicesUseTheAppsSecurity springBootTestsShareOneConfiguration \
+    integrationTestsCleanUpInsteadOfRollingBack; do
+  perl -0pi -e "s/\R    \@Test\R    void $rule\(\) \{.*?\R    \}\R//s" "$rules"
+done
+dirty() {  # class name
+  printf 'package com.acme.shop.orders;\n\nimport org.springframework.boot.test.context.SpringBootTest;\nimport org.springframework.test.annotation.DirtiesContext;\n\n@SpringBootTest\n@DirtiesContext\nclass %s {}\n' "$1" \
+    > "src/test/java/com/acme/shop/orders/$1.java"
+}
+old_test() {  # class, imports and annotations, body
+  printf 'package com.acme.shop.orders;\n\n%s\nclass %s {\n%s\n}\n' "$2" "$1" "$3" > "src/test/java/com/acme/shop/orders/$1.java"
+}
+test_dependencies
+printf 'package com.acme.shop.orders;\n\n@org.springframework.web.bind.annotation.RestController\nclass OrderController {\n    OrderController(Orders orders) {}\n}\n' \
+  > src/main/java/com/acme/shop/orders/OrderController.java
+printf 'package com.acme.shop;\n\n@org.springframework.context.annotation.Configuration\npublic class SecurityConfig {\n    @org.springframework.context.annotation.Bean\n    org.springframework.security.web.SecurityFilterChain api(org.springframework.security.config.annotation.web.builders.HttpSecurity http) throws Exception {\n        return http.build();\n    }\n}\n' \
+  > src/main/java/com/acme/shop/SecurityConfig.java
+dirty OldDirtyTests
+old_test OldContainerTests $'@org.springframework.boot.test.context.SpringBootTest\n@org.testcontainers.junit.jupiter.Testcontainers' ''
+old_test OldStandaloneTests '' $'    @org.junit.jupiter.api.Test\n    void builds() {\n        org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(new OrderController(org.mockito.Mockito.mock(Orders.class))).build();\n    }'
+old_test OldWaitTests '' $'    @org.junit.jupiter.api.Test\n    void waits() throws InterruptedException {\n        new java.util.concurrent.CountDownLatch(0).await();\n    }'
+old_test OldWebTests $'@org.springframework.boot.test.context.SpringBootTest\n@org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc' \
+  $'    @org.springframework.test.context.bean.override.mockito.MockitoBean\n    Orders orders;'
+old_test OldSliceTests '@org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest(OrderController.class)' ''
+old_test OldSettingsTests $'@org.springframework.boot.test.context.SpringBootTest\n@org.springframework.test.context.ActiveProfiles("old")' ''
+old_test OldRollbackTests $'@org.springframework.boot.test.context.SpringBootTest(webEnvironment = org.springframework.boot.test.context.SpringBootTest.WebEnvironment.RANDOM_PORT)\n@org.springframework.transaction.annotation.Transactional' ''
+python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 || { fail "upgrade: baseline.py failed on the older rules"; tail -30 baseline.log; }
+cp "$WORK.rules" "$rules"
+"$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+for case in "Class <com.acme.shop.orders.OldDirtyTests> is annotated with @DirtiesContext" \
+    "Class <com.acme.shop.orders.OldContainerTests> is annotated with @Testcontainers" \
+    "Method <com.acme.shop.orders.OldStandaloneTests.builds()> calls method <org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup" \
+    "Method <com.acme.shop.orders.OldWaitTests.waits()> calls method <java.util.concurrent.CountDownLatch.await()>" \
+    "Class <com.acme.shop.orders.OldWebTests> starts the whole application and mocks Orders, which a controller takes" \
+    "Class <com.acme.shop.orders.OldSliceTests> is a @WebMvcTest that doesn't import SecurityConfig" \
+    "Class <com.acme.shop.orders.OldSettingsTests> declares @ActiveProfiles itself" \
+    "Class <com.acme.shop.orders.OldRollbackTests> rolls back a transaction the server never joined"; do
+  if grep -qF "$case" out.log; then pass "upgrade: a rule added after baseline.py fails on old code: $case"
+  else fail "upgrade: no failure on old code for $case"; fi
+done
+if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
+python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 || { fail "upgrade: baseline.py failed on the new rules"; tail -30 baseline.log; }
+if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+  pass "upgrade: rerunning baseline.py records the new rules' violations"
+else fail "upgrade: CodeRulesTests failed after baseline.py ran again"; tail -40 out.log; fi
+dirty NewDirtyTests
+if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+  fail "upgrade: a new violation passed"
+elif grep -qF "NewDirtyTests" out.log && ! grep -E '^Class <' out.log | grep -qF "OldDirtyTests"; then
+  pass "upgrade: only the new violation fails"
+else fail "upgrade: CodeRulesTests did not name only the new violation"; tail -40 out.log; fi
+rm -f baseline.log "$WORK.rules"
+reset
+# test-writing block end
+
+# parallel block begin
+# --parallel-tests: classes side by side, Spring tests taking turns. The two lock rules fail on a Spring test without
+# the lock and on a test that changes JVM-wide state without its own, pass with them, and stay quiet with parallel
+# execution off. A parallel key in the pom fails BuildSetupTests. LogLeakCheck still blames the right test. With the
+# sample's own Spring tests locked, the whole build passes three times side by side and once without.
+parallel_base=$(git rev-parse HEAD)
+python3 "$HARNESS/apply_harness.py" . --parallel-tests > out.log 2>&1 || { fail "parallel: apply_harness.py --parallel-tests failed"; tail -20 out.log; }
+if grep -q "^junit.jupiter.execution.parallel.mode.classes.default=concurrent$" src/test/resources/junit-platform.properties \
+  && ! grep -rq "spring.test.context.cache.pause" src/test/resources; then pass "parallel: --parallel-tests writes JUnit's settings, not the pause mode"
+else fail "parallel: junit-platform.properties"; cat src/test/resources/junit-platform.properties; fi
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "parallel tests"
+p=src/test/java/com/acme/shop/orders
+spring_test() {  # class, annotation lines
+  printf 'package com.acme.shop.orders;\n\nimport org.junit.jupiter.api.Test;\nimport org.junit.jupiter.api.parallel.*;\nimport org.springframework.boot.test.context.SpringBootTest;\n\n%s\nclass %s {\n    @Test\n    void runs() {}\n}\n' "$2" "$1" > "$p/$1.java"
+}
+spring_test UnlockedTests '@SpringBootTest'
+cat > "$p/LockedShopTest.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.springframework.boot.test.context.SpringBootTest;
+
+@Retention(RetentionPolicy.RUNTIME)
+@SpringBootTest
+@ResourceLock("spring-context")
+@interface LockedShopTest {}
+JAVA
+spring_test LockedTests '@LockedShopTest'
+spring_test ConcurrentTests $'@LockedShopTest\n@Execution(ExecutionMode.CONCURRENT)'
+global_test() {  # class, annotation lines, call
+  printf 'package com.acme.shop.orders;\n\nimport org.junit.jupiter.api.Test;\nimport org.junit.jupiter.api.parallel.*;\n\n%s\nclass %s {\n    @Test\n    void changes() {\n        %s;\n    }\n}\n' "$2" "$1" "$3" > "$p/$1.java"
+}
+global_test PropertyTests '' 'System.setProperty("shop.mode", "x")'
+global_test LockedPropertyTests '@ResourceLock(Resources.SYSTEM_PROPERTIES)' 'System.setProperty("shop.mode", "x")'
+global_test ZoneTests '' 'java.util.TimeZone.setDefault(null)'
+capture_test() {  # class, annotation line
+  printf 'package com.acme.shop.orders;\n\nimport org.junit.jupiter.api.Test;\nimport org.junit.jupiter.api.extension.ExtendWith;\nimport org.junit.jupiter.api.parallel.*;\nimport org.springframework.boot.test.system.OutputCaptureExtension;\n\n@ExtendWith(OutputCaptureExtension.class)\n%s\nclass %s {\n    @Test\n    void captures() {}\n}\n' "$2" "$1" > "$p/$1.java"
+}
+capture_test CaptureTests '@ResourceLock(Resources.SYSTEM_OUT)'
+capture_test IsolatedCaptureTests '@Isolated'
+"$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+for case in "Class <com.acme.shop.orders.UnlockedTests> is a Spring test that holds neither" \
+    "Class <com.acme.shop.orders.ConcurrentTests> is a Spring test that runs with @Execution(CONCURRENT)" \
+    "Class <com.acme.shop.OrdersTests> is a Spring test that holds neither" \
+    "Class <com.acme.shop.orders.OrdersModuleTests> is a Spring test that holds neither" \
+    "Class <com.acme.shop.catalog.CatalogModuleTests> is a Spring test that holds neither" \
+    "PropertyTests.changes()> calls method <java.lang.System.setProperty(java.lang.String, java.lang.String)>" \
+    "ZoneTests.changes()> calls method <java.util.TimeZone.setDefault(java.util.TimeZone)>" \
+    "without @ResourceLock(Resources.TIME_ZONE)" \
+    "Class <com.acme.shop.orders.CaptureTests> captures System.out and System.err without @Isolated"; do
+  if grep -qF "$case" out.log; then pass "parallel: $case"; else fail "parallel: no violation for $case"; fi
+done
+for healthy in "LockedTests>" "LockedPropertyTests" "IsolatedCaptureTests"; do
+  if grep -E '^(Method|Field|Class|Constructor) <' out.log | grep -qF "$healthy"; then fail "parallel: $healthy was reported"; else pass "parallel: $healthy passes"; fi
+done
+perl -pi -e 's/parallel.enabled=true/parallel.enabled=false/' src/test/resources/junit-platform.properties
+"$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if grep -qE "springTestsHoldTheContextLock|testsThatChangeGlobalStateHoldItsLock" out.log; then fail "parallel: a lock rule failed with parallel execution off"
+elif grep -q "Tests run:" out.log; then pass "parallel: the lock rules are quiet with parallel execution off"
+else fail "parallel: CodeRulesTests did not run"; tail -40 out.log; fi
+"$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false -Djunit.jupiter.execution.parallel.enabled=true > out.log 2>&1 || true
+if grep -qF "Class <com.acme.shop.orders.UnlockedTests> is a Spring test that holds neither" out.log; then pass "parallel: a -D on the command line turns the lock rules on"
+else fail "parallel: the lock rules ignored -Djunit.jupiter.execution.parallel.enabled=true"; fi
+git checkout -q -- . && git clean -qf -- src/test/java
+perl -0pi -e "s|(<plugins>)|\$1\n      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><properties><configurationParameters>junit.jupiter.execution.parallel.enabled=true</configurationParameters></properties></configuration></plugin>|" pom.xml
+if "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then fail "BuildSetupTests: a parallel key in the pom passed"
+elif grep -qF "maven-surefire-plugin junit.jupiter.execution.parallel.enabled wins over" out.log; then pass "BuildSetupTests: a parallel key in the pom"
+else fail "BuildSetupTests: a parallel key in the pom failed for another reason"; tail -40 out.log; fi
+git checkout -q -- pom.xml
+perl -0pi -e "s|(<plugins>)|\$1\n      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><properties><configurationParameters>junit.jupiter.execution.parallel.enabled=false</configurationParameters></properties></configuration></plugin>|" pom.xml
+if "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then pass "BuildSetupTests: parallel execution switched off in the pom"
+else fail "BuildSetupTests: parallel.enabled=false in the pom failed"; grep -F "wins over" out.log | head -3; fi
+git checkout -q -- pom.xml
+# LogLeakCheck: an executor of a Spring test logs a secret while a unit test may run beside it; the failure names the
+# executor's thread and the tests running then, the Spring test among them, and the unit test itself passes.
+leak_tests() {  # what the executor logs
+  cat > "$p/LeakUnitTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.junit.jupiter.api.Test;
+
+class LeakUnitTests {
+    @Test
+    void runsBeside() {
+        long until = System.nanoTime() + 2_000_000_000L;
+        while (System.nanoTime() < until) {
+            Thread.onSpinWait();
+        }
+    }
+}
+JAVA
+  cat > "$p/LeakSpringTests.java" <<JAVA
+package com.acme.shop.orders;
+
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.test.context.SpringBootTest;
+
+@SpringBootTest
+@ResourceLock("spring-context")
+class LeakSpringTests {
+    @Test
+    void logsInTheBackground() throws Exception {
+        var executor = Executors.newSingleThreadExecutor();
+        executor.submit(() -> LoggerFactory.getLogger(Orders.class).info("$1")).get(5, TimeUnit.SECONDS);
+        executor.shutdown();
+    }
+}
+JAVA
+}
+leak_tests "signed in with password=hunter2"
+"$MVN" -B test -Dtest='Leak*Tests' -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if grep -Eq "logged a credential on thread pool-[0-9]+-thread-[0-9]+ while [^.]*LeakSpringTests\.logsInTheBackground" out.log \
+  && grep -Eq "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, .* in com\.acme\.shop\.orders\.LeakUnitTests" out.log; then pass "parallel: LogLeakCheck names the executor's thread and the tests running then"
+else fail "parallel: LogLeakCheck attribution"; grep -E "Tests run|FAIL|ERROR|logged" out.log | head -20; fi
+perl -pi -e 's/parallel.enabled=true/parallel.enabled=false/' src/test/resources/junit-platform.properties
+"$MVN" -B test -Dtest='Leak*Tests' -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if grep -q "LeakSpringTests.logsInTheBackground" out.log && grep -qF "logged a credential" out.log; then pass "parallel: with parallel off LogLeakCheck still fails the Spring test"
+else fail "parallel: LogLeakCheck with parallel off"; grep -E "Tests run|FAIL|ERROR|logged" out.log | head -20; fi
+git checkout -q -- src/test/resources/junit-platform.properties
+leak_tests "order 42 placed"
+if "$MVN" -B test -Dtest='Leak*Tests' -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then pass "parallel: a harmless background log passes"
+else fail "parallel: a harmless background log failed"; grep -E "Tests run|FAIL|ERROR|logged" out.log | head -20; fi
+git clean -qf -- src/test/java
+cat > "$p/StrayLogTests.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+
+class StrayLogTests {
+    @Test
+    void logsFromAThreadOfItsOwn() throws InterruptedException {
+        Thread stray = new Thread(() -> LoggerFactory.getLogger(Orders.class).info("token=abc123"), "stray");
+        stray.start();
+        stray.join(5000);
+    }
+}
+JAVA
+if "$MVN" -B test -Dtest=StrayLogTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then fail "parallel: a secret logged on a thread of its own passed the run"
+elif grep -qF "logged a credential on thread stray while StrayLogTests.logsFromAThreadOfItsOwn ran" out.log; then pass "parallel: a secret logged on a thread of its own names that thread and the test running then"
+else fail "parallel: StrayLogTests failed for another reason"; tail -40 out.log; fi
+git clean -qf -- src/test/java
+# The sample's own Spring tests take the lock, and the whole build runs side by side three times, then once without.
+for test in src/test/java/com/acme/shop/OrdersTests.java src/test/java/com/acme/shop/orders/OrdersModuleTests.java \
+    src/test/java/com/acme/shop/catalog/CatalogModuleTests.java; do
+  perl -0pi -e 's/\n(\@SpringBootTest|\@ApplicationModuleTest)/\n\@org.junit.jupiter.api.parallel.ResourceLock("spring-context")\n$1/' "$test"
+done
+"$MVN" -B -q spotless:apply
+for run in 1 2 3; do
+  if "$MVN" -B verify > out.log 2>&1; then pass "parallel: verify passes side by side (run $run)"
+  else fail "parallel: verify failed side by side (run $run)"; grep -E "Tests run:|FAIL|ERROR" out.log | head -30; fi
+done
+perl -pi -e 's/parallel.enabled=true/parallel.enabled=false/' src/test/resources/junit-platform.properties
+if "$MVN" -B verify > out.log 2>&1; then pass "parallel: verify passes with parallel execution off"
+else fail "parallel: verify failed with parallel execution off"; grep -E "Tests run:|FAIL|ERROR" out.log | head -30; fi
+git checkout -q -- src/test/resources/junit-platform.properties
+# assess.py on the parallel copy: an unlocked Spring test is a finding and a work item, and --check passes its item
+# only once the test holds the lock.
+spring_test UnlockedTests '@SpringBootTest'
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "locked sample tests, one unlocked"
+assessed=$(mktemp -d)
+if python3 "$HARNESS/assess.py" . --out "$assessed" > "$assessed/assess.log" 2>&1 \
+  && python3 - "$assessed/report.json" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+rule = "CodeRulesTests.springTestsHoldTheContextLock"
+assert any(f["rule"] == rule and "UnlockedTests" in f["detail"] for f in report["findings"]), report["findings"]
+assert any(item["rule"] == rule for item in report["work_items"]), report["work_items"]
+assert not report["build_note"], report["build_note"]
+assert report["test_contexts"]["without_context_lock"] == ["src/test/java/com/acme/shop/orders/UnlockedTests.java"]
+PY
+then pass "assess.py: reports a Spring test without the lock as a work item"
+else fail "assess.py: no lock finding on the parallel copy"; tail -30 "$assessed/assess.log"; fi
+item=$(python3 -c 'import json, sys; print(next((i["id"] for i in json.load(open(sys.argv[1]))["work_items"]
+  if i["rule"] == "CodeRulesTests.springTestsHoldTheContextLock"), ""))' "$assessed/report.json")
+if python3 "$HARNESS/assess.py" . --check "$item" --against "$assessed/report.json" --out "$assessed/open" > "$assessed/check.log" 2>&1
+then fail "assess.py --check: passed the lock item while the test holds no lock"
+elif grep -q "^FAIL" "$assessed/check.log"; then pass "assess.py --check: fails the lock item while the test holds no lock"
+else fail "assess.py --check: failed for another reason"; tail -20 "$assessed/check.log"; fi
+spring_test UnlockedTests $'@SpringBootTest\n@ResourceLock("spring-context")'
+git -c user.name=ci -c user.email=ci@example.com commit -qam "lock it"
+if python3 "$HARNESS/assess.py" . --check "$item" --against "$assessed/report.json" --out "$assessed/fixed" > "$assessed/check.log" 2>&1
+then pass "assess.py --check: passes the lock item once the test holds the lock"
+else fail "assess.py --check: rejected the locked test"; tail -20 "$assessed/check.log"; fi
+rm -rf "$assessed"
+git reset -q --hard "$parallel_base" && git clean -qfd
+# parallel block end
+
 echo "spring.aplication.name=typo" >> src/main/resources/application.properties
 expect_failure "ConfigurationKeysTests: unknown key" 'spring\.aplication\.name' test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false
 
@@ -1251,6 +2049,56 @@ if build_setup; then pass "BuildSetupTests: the project's own TaskScheduler bean
 else fail "BuildSetupTests: the project's own TaskScheduler bean was ignored"; tail -40 out.log; fi
 reset
 
+# seed block begin
+# A project on PostgreSQL with no shared test configuration gets @IntegrationTest, @PersistenceTest and
+# TestcontainersConfiguration, with the test modules they need, and they compile; a rerun adds nothing.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>\n    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>|' pom.xml
+python3 "$HARNESS/apply_harness.py" . > .git/apply.log 2>&1
+seeded=src/test/java/com/acme/shop
+if [ -f "$seeded/IntegrationTest.java" ] && [ -f "$seeded/PersistenceTest.java" ] && [ -f "$seeded/TestcontainersConfiguration.java" ]; then
+  pass "seeding: a PostgreSQL project gets the shared test configuration"
+else fail "seeding: no shared test configuration"; cat .git/apply.log; fi
+"$MVN" -B -q spotless:apply > /dev/null 2>&1
+if "$MVN" -B test-compile -Dspotless.check.skip=true > out.log 2>&1; then pass "seeding: the seeded configuration compiles with the modules it added"
+else fail "seeding: the seeded configuration doesn't compile"; tail -40 out.log; fi
+git add -A > /dev/null && git -c user.name=ci -c user.email=ci@example.com commit -qm seeded
+python3 "$HARNESS/apply_harness.py" . > .git/apply.log 2>&1
+if [ -z "$(git status --porcelain)" ]; then pass "seeding: a rerun changes nothing"
+else fail "seeding: a rerun changed files"; git status --porcelain; fi
+rm -f out.log
+git reset -q --hard HEAD~1
+reset
+# seed block end
+
+# build-setup test block begin
+# The tests' JVMs and database: a JVM per test class, H2 on the test classpath beside a server driver, and migrations
+# switched off in test config fail. Two forks that are reused and an application that runs on H2 itself pass.
+surefire() {  # configuration
+  perl -0pi -e "s|(<plugins>)|\$1\n      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration>$1</configuration></plugin>|" pom.xml
+}
+surefire '<reuseForks>false</reuseForks>'
+expect_failure "BuildSetupTests: a JVM per test class" 'maven-surefire-plugin reuseForks=false starts a new JVM for every test class' \
+  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>|' pom.xml
+expect_failure "BuildSetupTests: H2 in the tests, PostgreSQL in production" 'the tests run on h2 while production runs postgresql' \
+  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
+mkdir -p src/main/resources/db/migration src/test/resources
+printf 'create table orders (id bigint primary key);\n' > src/main/resources/db/migration/V1__init.sql
+printf 'spring.flyway.enabled=false\n' > src/test/resources/application-test.properties
+expect_failure "BuildSetupTests: migrations off in the tests" 'spring.flyway.enabled=false runs the tests with no migrations' \
+  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
+surefire '<forkCount>2</forkCount><reuseForks>true</reuseForks>'
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>|' pom.xml
+if build_setup; then pass "BuildSetupTests: reused forks and an application that runs on H2"
+else fail "BuildSetupTests: reused forks or an H2 application were rejected"; tail -40 out.log; fi
+reset
+# The seeded @IntegrationTest needs Boot's RestTestClient module, which exists only for tests.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>|' pom.xml
+if build_setup; then pass "BuildSetupTests: Boot's test-only RestTestClient module in test scope"
+else fail "BuildSetupTests: Boot's test-only RestTestClient module was rejected"; grep -E "is on the test classpath only" out.log | head -3; fi
+reset
+# build-setup test block end
+
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>|' pom.xml
 if "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then pass "BuildSetupTests: a test-only HTTP client the application doesn't use is allowed"
 else fail "BuildSetupTests: a test-only HTTP client the application doesn't use was rejected"; tail -40 out.log; fi
@@ -1310,6 +2158,8 @@ expect_failure "CodeRulesTests: hand-built OpenTelemetry bean" 'openTelemetry' t
 
 perl -pi -e 's|    private final Catalog catalog;|  private final Catalog catalog;|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "Spotless: unformatted code" 'spotless' verify -DskipTests
+
+fi  # rule checks
 
 # The rest of the cycle, as a team meets it: rerunning the harness changes nothing, the Stop hook catches a mistake
 # on a real build and lets the fixed code through, and an existing codebase adopts the harness with baseline.py.
@@ -1371,7 +2221,7 @@ perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discoun
 expect_failure "baseline: a new boundary violation still fails" '1 module-boundary violations are new' \
   test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
 
-record=$(git ls-files src/test/resources/archunit_store | grep -v stored.rules | head -1)
+record=$(git ls-files src/test/resources/archunit_store | grep -v stored.rules | sed -n 1p)
 echo "Method <com.acme.shop.orders.Orders.total(java.lang.String, int)> calls System.out" >> "$record"
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "sneak a violation into the record"
 if bash .github/harness/check-protected.sh "$base" > out.log; then fail "integrity check: accepted an addition to the record"; cat out.log

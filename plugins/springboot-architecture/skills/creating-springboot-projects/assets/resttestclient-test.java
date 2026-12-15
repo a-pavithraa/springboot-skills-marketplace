@@ -1,23 +1,17 @@
 package {{PACKAGE}}.{{MODULE}}.rest;
 
+import {{PACKAGE}}.IntegrationTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.web.client.ApiVersionInserter;
 import org.springframework.web.context.WebApplicationContext;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.boot.test.context.SpringBootTest.WebEnvironment.RANDOM_PORT;
 
 /**
  * Integration test using RestTestClient (Spring Boot 4 modern testing API).
@@ -28,21 +22,17 @@ import static org.springframework.boot.test.context.SpringBootTest.WebEnvironmen
  * - Integrated with WebTestClient patterns
  * - More intuitive assertions
  *
- * Combined with Testcontainers for realistic integration testing.
+ * Combined with Testcontainers for realistic integration testing: @IntegrationTest is the project's one shared
+ * configuration (writing-springboot-tests: integration-test-annotation.java), importing the TestcontainersConfiguration
+ * Initializr generates, so every integration test reuses one context and one database container.
  */
-@SpringBootTest(webEnvironment = RANDOM_PORT)
-@Testcontainers
+@IntegrationTest
 class {{NAME}}ControllerIntegrationTest {
 
     @Autowired
     private WebApplicationContext context;
 
     private RestTestClient client;
-
-    @Container
-    @ServiceConnection
-    static PostgreSQLContainer postgres =
-            new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"));
 
     @BeforeEach
     void setup() {
@@ -256,8 +246,7 @@ class {{NAME}}ControllerIntegrationTest {
 //
 // import org.junit.jupiter.api.Test;
 // import org.springframework.beans.factory.annotation.Autowired;
-// import org.springframework.boot.test.context.SpringBootTest;
-// import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+// import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 // import org.springframework.test.context.bean.override.mockito.MockitoBean;
 // import org.springframework.test.web.servlet.assertj.MockMvcTester;
 // import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -271,10 +260,10 @@ class {{NAME}}ControllerIntegrationTest {
 //  * Unit test using MockMvcTester (Spring Boot 4).
 //  *
 //  * Use when you want to test controller logic without full integration.
-//  * Faster than RestTestClient but doesn't test full HTTP stack.
+//  * Faster than RestTestClient but doesn't test full HTTP stack. Add @Import(SecurityConfig.class) when the app
+//  * declares a SecurityFilterChain: the slice doesn't load it on its own.
 //  */
-// @SpringBootTest
-// @AutoConfigureMockMvc
+// @WebMvcTest({{NAME}}Controller.class)
 // class {{NAME}}ControllerUnitTest {
 //
 //     @Autowired

@@ -145,7 +145,7 @@ Boot 4 and modularity templates:
 - `assets/modularity-test.java`
 - `assets/resilience-service.java`
 - `assets/pom-additions.xml`
-- `assets/testcontainers-test.java`
+- `assets/testcontainers-test.java`: its tests carry `@IntegrationTest` and `@PersistenceTest`; copy them from `writing-springboot-tests` (`integration-test-annotation.java`, `persistence-test-annotation.java`)
 
 ### Step 5: Fill in architecture-specific pieces
 

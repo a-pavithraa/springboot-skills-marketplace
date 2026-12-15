@@ -134,6 +134,61 @@ class GateFindingTests(unittest.TestCase):
         self.assertEqual(assess.first_class("Method <com.acme.shop.orders.Order$Line.total()>", BASE),
                          "com.acme.shop.orders.Order")
 
+    MAVEN_BUILD_SETUP = (
+        "[ERROR] Failures: \n"
+        "[ERROR]   BuildSetupTests.flywayMigrationsRun:144 [pom.xml: src/main/resources/db/migration has migrations, "
+        "but Boot 4 runs them only with spring-boot-starter-flyway; flyway-core alone never migrates. Add the starter] \n"
+        "Expecting value to be true but was false\n"
+        "[ERROR]   BuildSetupTests.testsRunOnTheProductionDatabase:540 \n"
+        "Expecting empty but was: [\"pom.xml: the tests run on h2 while production runs postgresql with its "
+        "migrations, so SQL differs\",\n"
+        "    \"src/test/resources/application-test.properties: spring.flyway.enabled=false runs the tests with no "
+        "migrations\"]\n"
+        "[ERROR] Tests run: 10, Failures: 2, Errors: 0, Skipped: 0\n")
+
+    def test_build_setup_failures_are_findings_one_per_problem(self):
+        findings = assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE)
+        self.assertEqual([("BuildSetupTests.flywayMigrationsRun", "fix"),
+                          ("BuildSetupTests.testsRunOnTheProductionDatabase", "fix"),
+                          ("BuildSetupTests.testsRunOnTheProductionDatabase", "fix")],
+                         [(finding["rule"], finding.get("action", "fix")) for finding in findings])
+        self.assertEqual({"gate"}, {finding["kind"] for finding in findings})
+        self.assertEqual("src/test/resources/application-test.properties: spring.flyway.enabled=false runs the "
+                         "tests with no migrations", findings[2]["detail"])
+        self.assertEqual("tests", findings[1]["area"])
+        self.assertEqual([finding["id"] for finding in findings],
+                         [finding["id"] for finding in assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE)])
+
+    def test_gradle_build_setup_failures_are_findings(self):
+        log = ("BuildSetupTests > testJvmsAreReused() FAILED\n"
+               "    java.lang.AssertionError: \n"
+               "    Expecting empty but was: [\"build.gradle: test.forkEvery=1 starts a new JVM for every test class\"]\n"
+               "        at com.acme.shop.BuildSetupTests.testJvmsAreReused(BuildSetupTests.java:501)\n")
+        findings = assess.build_setup_findings(log, self.root, BASE)
+        self.assertEqual(["build.gradle: test.forkEvery=1 starts a new JVM for every test class"],
+                         [finding["detail"] for finding in findings])
+
+    def test_a_passing_build_setup_run_has_no_findings(self):
+        self.assertEqual([], assess.build_setup_findings("[INFO] Tests run: 10, Failures: 0\n", self.root, BASE))
+
+    def test_a_never_recorded_rule_failure_is_a_finding_with_a_stable_id(self):
+        output = ("ArchUnit: recorded today's violations in src/test/resources/archunit_store\n"
+                  "Not recorded (fix these): CodeRulesTests.springTestsHoldTheContextLock\n"
+                  "  CodeRulesTests.springTestsHoldTheContextLock: Class <com.acme.shop.orders.UnlockedTests> holds "
+                  "no spring-context lock\n")
+        findings = [finding for finding in assess.gate_findings(self.root, BASE, output)
+                    if finding["rule"] == "CodeRulesTests.springTestsHoldTheContextLock"]
+        self.assertEqual(["orders"], [finding["module"] for finding in findings])
+        self.assertEqual("Class <com.acme.shop.orders.UnlockedTests> holds no spring-context lock", findings[0]["detail"])
+        again = [finding for finding in assess.gate_findings(self.root, BASE, output)
+                 if finding["rule"] == "CodeRulesTests.springTestsHoldTheContextLock"]
+        self.assertEqual(findings[0]["id"], again[0]["id"])
+
+    def test_a_build_setup_run_that_did_not_finish_is_incomplete_not_zero(self):
+        self.assertIn("BuildSetupTests didn't run", assess.build_setup_note("[ERROR] COMPILATION ERROR\n", 1))
+        self.assertEqual("", assess.build_setup_note(self.MAVEN_BUILD_SETUP, 1))
+        self.assertEqual("", assess.build_setup_note("[INFO] Tests run: 10, Failures: 0\n", 0))
+
     def test_ids_are_stable_and_distinct(self):
         again = assess.gate_findings(self.root, BASE, self.output)
         self.assertEqual([finding["id"] for finding in again], [finding["id"] for finding in self.findings])
@@ -218,6 +273,86 @@ class SignalTests(unittest.TestCase):
                           ("stale-comment", "13"), ("workaround-comment", "15")])
         self.assertIn("(OldLedger is not in the code)", findings[3]["detail"])
         self.assertEqual(density["orders"]["decisions"], 1)
+
+    LISTENER = {"src/main/java/com/acme/shop/orders/StockListener.java": """            package com.acme.shop.orders;
+
+            class StockListener {
+                @TransactionalEventListener
+                void on(OrderPlaced event) {}
+
+                void helper() {}
+            }
+            """}
+
+    def background_findings(self) -> list[str]:
+        return [finding["detail"].rsplit(": ", 1)[1] for finding in assess.async_signals(self.root, BASE)]
+
+    def test_background_work_no_test_refers_to_is_a_signal(self):
+        write(self.root, self.LISTENER)
+        self.assertEqual(self.background_findings(), ["StockListener.on() runs @TransactionalEventListener"])
+        write(self.root, {"src/test/java/com/acme/shop/orders/NamesItTests.java": """            package com.acme.shop.orders;
+
+            import com.acme.shop.orders.StockListener;
+
+            class NamesItTests {
+                // StockListener is covered elsewhere
+                String text = "StockListener";
+            }
+            """})
+        self.assertEqual(len(self.background_findings()), 1, "a comment, a string or an import is not a reference")
+        write(self.root, {"src/test/java/com/acme/shop/orders/UsesItTests.java": """            package com.acme.shop.orders;
+
+            class UsesItTests {
+                @Autowired
+                StockListener listener;
+            }
+            """})
+        self.assertEqual(self.background_findings(), [])
+
+    def test_cover_is_the_action_for_background_work_without_a_test_reference(self):
+        write(self.root, self.LISTENER)
+        found = assess.async_signals(self.root, BASE)
+        self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("tests", "cover"))
+        self.assertEqual([item["action"] for item in assess.work_items(found)], ["cover"])
+
+    def test_a_whole_table_count_in_a_spring_test_is_a_signal(self):
+        write(self.root, {
+            "src/test/java/com/acme/shop/IntegrationTest.java":
+                "package com.acme.shop;\n\n@SpringBootTest\npublic @interface IntegrationTest {}\n",
+            "src/test/java/com/acme/shop/orders/OrderApiTests.java": """            package com.acme.shop.orders;
+
+            @IntegrationTest
+            class OrderApiTests {
+                @Test
+                void countsEveryOrder() {
+                    assertThat(orders.count()).isEqualTo(1);
+                }
+
+                @Test
+                void countsWithSql() {
+                    assertThat(jdbc.sql("select count(*) from orders").query(Integer.class).single()).isEqualTo(1);
+                }
+
+                @Test
+                void findsItsOwnOrder() {
+                    assertThat(orders.findById(id)).isPresent();
+                    assertThat(jdbc.sql("select count(*) from orders where id = ?").param(id).query(Integer.class).single()).isEqualTo(1);
+                }
+            }
+            """,
+            "src/test/java/com/acme/shop/orders/CartTests.java": """            package com.acme.shop.orders;
+
+            class CartTests {
+                @Test
+                void countsItems() {
+                    assertThat(cart.count()).isEqualTo(1);
+                }
+            }
+            """})
+        found = [finding["detail"] for finding in assess.test_signals(self.root, BASE)
+                 if finding["rule"] == "test-counts-the-whole-table"]
+        self.assertEqual([detail.rsplit(": ", 1)[1] for detail in found],
+                         ["OrderApiTests.countsEveryOrder()", "OrderApiTests.countsWithSql()"])
 
     def test_tests_that_assert_little_are_signals(self):
         write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": """            package com.acme.shop.orders;
@@ -306,14 +441,52 @@ class SignalTests(unittest.TestCase):
                 "@SpringBootTest\n@DirtiesContext\nclass CTests {\n    @MockitoBean\n    private Orders orders;\n}\n",
             "src/test/java/com/acme/shop/DTests.java": "@WebMvcTest(X.class)\nclass DTests {}\n",
             "src/test/java/com/acme/shop/Plain.java": "class Plain {}\n"})
-        self.assertEqual(assess.test_contexts(self.root),
-                         {"spring_test_classes": 4, "distinct_contexts": 3, "dirties_context": 1})
+        contexts = assess.test_contexts(self.root)
+        self.assertEqual({key: contexts[key] for key in ("spring_test_classes", "distinct_contexts", "dirties_context",
+                                                         "full_contexts")},
+                         {"spring_test_classes": 4, "distinct_contexts": 3, "dirties_context": 1, "full_contexts": 2})
+        self.assertEqual(contexts["shapes"][0], {"classes": ["src/test/java/com/acme/shop/ATests.java",
+                                                             "src/test/java/com/acme/shop/BTests.java"],
+                                                 "settings": ["@SpringBootTest"]})
         # Profiles over several lines are told apart; the same profile spaced differently is one configuration.
         write(self.root, {
             "src/test/java/com/acme/shop/ETests.java": '@SpringBootTest\n@ActiveProfiles({\n    "a"\n})\nclass ETests {}\n',
             "src/test/java/com/acme/shop/FTests.java": '@SpringBootTest\n@ActiveProfiles({\n    "b"\n})\nclass FTests {}\n',
             "src/test/java/com/acme/shop/GTests.java": '@SpringBootTest\n@ActiveProfiles({ "a" })\nclass GTests {}\n'})
         self.assertEqual(assess.test_contexts(self.root)["distinct_contexts"], 5)
+
+    def test_inherited_and_composed_settings_that_are_equal_are_one_shape(self):
+        write(self.root, {
+            "src/test/java/com/acme/shop/ShopTest.java":
+                '@Retention(RUNTIME)\n@SpringBootTest\n@ActiveProfiles("x")\npublic @interface ShopTest {}\n',
+            "src/test/java/com/acme/shop/SharedBase.java":
+                '@SpringBootTest\n@ActiveProfiles("x")\nabstract class SharedBase {}\n',
+            "src/test/java/com/acme/shop/ATests.java": "@ShopTest\nclass ATests {}\n",
+            "src/test/java/com/acme/shop/BTests.java": "class BTests extends SharedBase {}\n",
+            "src/test/java/com/acme/shop/CTests.java": '@SpringBootTest\n@ActiveProfiles("x")\nclass CTests {}\n'})
+        contexts = assess.test_contexts(self.root)
+        self.assertEqual((contexts["spring_test_classes"], contexts["full_contexts"]), (3, 1))
+        self.assertEqual(contexts["shapes"], [{"classes": ["src/test/java/com/acme/shop/ATests.java",
+                                                           "src/test/java/com/acme/shop/BTests.java",
+                                                           "src/test/java/com/acme/shop/CTests.java"],
+                                               "settings": ['@ActiveProfiles("x")', "@SpringBootTest"]}])
+
+    def test_assess_counts_spring_tests_without_the_lock(self):
+        write(self.root, {
+            "src/test/java/com/acme/shop/IntegrationTest.java":
+                '@Retention(RUNTIME)\n@SpringBootTest\n@ResourceLock("spring-context")\npublic @interface IntegrationTest {}\n',
+            "src/test/java/com/acme/shop/LockedTests.java": "@IntegrationTest\nclass LockedTests {}\n",
+            "src/test/java/com/acme/shop/IsolatedTests.java": "@SpringBootTest\n@Isolated\nclass IsolatedTests {}\n",
+            "src/test/java/com/acme/shop/UnlockedTests.java": "@SpringBootTest\nclass UnlockedTests {}\n",
+            "src/test/java/com/acme/shop/OtherLockTests.java":
+                '@SpringBootTest\n@ResourceLock("other")\nclass OtherLockTests {}\n',
+            "src/test/java/com/acme/shop/QualifiedTests.java":
+                '@org.junit.jupiter.api.parallel.ResourceLock("spring-context")\n@SpringBootTest\nclass QualifiedTests {}\n',
+            "src/test/java/com/acme/shop/PlainTests.java": "class PlainTests {}\n"})
+        contexts = assess.test_contexts(self.root)
+        self.assertEqual(contexts["without_context_lock"], ["src/test/java/com/acme/shop/OtherLockTests.java",
+                                                            "src/test/java/com/acme/shop/UnlockedTests.java"])
+        self.assertEqual(contexts["distinct_contexts"], 1, "a lock doesn't change the context")
 
     def test_churn_counts_commits_per_module(self):
         def commit(files: dict[str, str]):
@@ -423,6 +596,263 @@ class CauseTests(unittest.TestCase):
         self.assertEqual(len(assess.show(self.report, "ModuleBoundariesTests").splitlines()), 3)
         with self.assertRaises(SystemExit):
             assess.show(self.report, "C-nothing")
+
+
+def with_contexts(report: dict, *shapes: tuple[list[str], list[str]]) -> dict:
+    full = [{"classes": classes, "settings": settings} for classes, settings in shapes]
+    return {**report, "test_contexts": {"shapes": full, "full_contexts": sum(
+        any(setting.startswith("@SpringBootTest") for setting in shape["settings"]) for shape in full)}}
+
+
+class BuildSetupRunTests(unittest.TestCase):
+
+    def test_build_setup_compiles_with_only_nullaway_like_baseline(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        pom = "<project><arg>-Xplugin:ErrorProne -Xep:NullAway:ERROR</arg></project>\n"
+        (root / "pom.xml").write_text(pom, encoding="utf-8")
+        seen = []
+
+        def run(command, cwd, env=None):
+            seen.append((root / "pom.xml").read_text(encoding="utf-8"))
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(assess, "run", run):
+            assess.run_build_setup(root)
+        self.assertIn("-XepDisableAllChecks", seen[0], "Error Prone's other checks stop the compile otherwise")
+        self.assertEqual(pom, (root / "pom.xml").read_text(encoding="utf-8"), "the pom is put back")
+
+
+class ContextWarningTests(unittest.TestCase):
+    SHARED = (["ATests.java", "BTests.java"], ["@SpringBootTest", "@ActiveProfiles(\"test\")"])
+
+    def setUp(self):
+        self.item = assess.work_items([finding("CodeRulesTests.x", "orders", 1)])[0]["id"]
+        self.previous = with_contexts(report_of([finding("CodeRulesTests.x", "orders", 1)], {"orders": 5}),
+                                      self.SHARED)
+
+    def test_check_warns_and_names_the_shape_a_fix_adds(self):
+        now = with_contexts(report_of([], {"orders": 5}), self.SHARED,
+                            (["CTests.java"], ["@SpringBootTest", "@ActiveProfiles(\"test\")", "@MockitoBean Clock"]))
+        passed, lines = assess.check(now, self.previous, [self.item])
+        self.assertTrue(passed)
+        self.assertIn("WARN full-application test configurations rose from 1 to 2", lines)
+        self.assertIn("  CTests.java: adds @MockitoBean Clock", lines)
+
+    def test_a_first_integration_test_warns_but_passes(self):
+        previous = with_contexts(report_of([finding("CodeRulesTests.x", "orders", 1)], {"orders": 5}))
+        now = with_contexts(report_of([], {"orders": 5}), (["ATests.java"], ["@SpringBootTest"]))
+        passed, lines = assess.check(now, previous, [self.item])
+        self.assertTrue(passed)
+        self.assertIn("WARN full-application test configurations rose from 0 to 1", lines)
+        self.assertIn("  ATests.java: @SpringBootTest", lines)
+
+    def test_check_says_nothing_about_a_web_slice(self):
+        now = with_contexts(report_of([], {"orders": 5}), self.SHARED, (["OrderControllerTests.java"],
+                                                                        ["@WebMvcTest(OrderController.class)"]))
+        passed, lines = assess.check(now, self.previous, [self.item])
+        self.assertTrue(passed)
+        self.assertFalse([line for line in lines if line.startswith("WARN")])
+
+    def test_check_says_nothing_when_the_previous_report_lacks_the_count(self):
+        previous = report_of([finding("CodeRulesTests.x", "orders", 1)], {"orders": 5})
+        now = with_contexts(report_of([], {"orders": 5}), self.SHARED)
+        self.assertFalse([line for line in assess.check(now, previous, [self.item])[1] if line.startswith("WARN")])
+
+
+def cache_line(identity: str, hits: int, misses: int) -> str:
+    return (f"DEBUG org.springframework.test.context.cache : Spring test ApplicationContext cache statistics: "
+            f"[DefaultContextCache@{identity} size = {misses}, maxSize = 32, contextUsageCount = 1, "
+            f"parentContextCount = 0, hitCount = {hits}, missCount = {misses}, failureCount = 0]")
+
+
+class ContextStatisticsTests(unittest.TestCase):
+    FIXTURES = Path(__file__).parent / "fixtures"
+
+    def test_context_statistics_reads_the_real_maven_log(self):
+        log = (self.FIXTURES / "context-cache.txt").read_text(encoding="utf-8")
+        measured = assess.context_statistics([("console", log)])
+        self.assertEqual({key: measured[key] for key in ("status", "cache_misses", "hits", "caches")},
+                         {"status": "complete", "cache_misses": 3, "hits": 86, "caches": 1})
+        self.assertIn("identity", measured["note"])
+
+    def test_context_statistics_reads_the_real_gradle_results(self):
+        sources = assess.gradle_test_output(self.FIXTURES / "context-cache-gradle", "test")
+        self.assertEqual(len(sources), 2)
+        measured = assess.context_statistics(sources)
+        self.assertEqual((measured["cache_misses"], measured["hits"], measured["caches"]), (3, 61, 1))
+
+    def test_context_statistics_takes_the_highest_counts_per_cache_and_sums_the_caches(self):
+        log = "\n".join([cache_line("aa", 0, 1), cache_line("bb", 0, 1), cache_line("aa", 5, 2),
+                         cache_line("bb", 7, 1), cache_line("aa", 4, 2)])
+        measured = assess.context_statistics([("console", log)])
+        self.assertEqual((measured["cache_misses"], measured["hits"], measured["caches"]), (3, 12, 2))
+
+    def test_equal_misses_keep_the_latest_hits(self):
+        log = "\n".join([cache_line("aa", 3, 2), cache_line("aa", 9, 2)])
+        self.assertEqual(assess.context_statistics([("console", log)])["hits"], 9)
+
+    def test_container_starts_are_timed_without_the_reaper(self):
+        container = ("2026-12-14T11:08:09.771+05:30  INFO 32828 --- [shop] [main] [ ] tc.{0}  : "
+                     "Container {0} started in {1}")
+        log = "\n".join([container.format("testcontainers/ryuk:0.14.0", "PT1.614167S"),
+                         container.format("postgres:18-alpine", "PT2.0617627S"),
+                         container.format("postgres:18-alpine", "PT1M3.5S"), cache_line("aa", 0, 2)])
+        measured = assess.context_statistics([("console", log)])
+        self.assertEqual((measured["containers_started"], measured["container_seconds"]), (2, 65.562))
+        self.assertIn("65.6 s starting 2 containers", assess.measured_text(measured))
+
+    def test_the_cache_peak_is_its_largest_size(self):
+        log = "\n".join([cache_line("aa", 0, 1), cache_line("aa", 4, 3), cache_line("aa", 9, 2)])
+        measured = assess.context_statistics([("console", log)])
+        self.assertEqual((measured["peak_size"], measured["max_size"]), (3, 32))
+        self.assertIn("the cache held at most 3 of its 32", assess.measured_text(measured))
+
+    def test_the_slowest_test_classes_come_from_the_junit_reports(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        reports = root / "target" / "surefire-reports"
+        reports.mkdir(parents=True)
+        (reports / "TEST-com.acme.shop.orders.OrderTests.xml").write_text(
+            '<testsuite><testcase classname="com.acme.shop.orders.OrderTests" name="a" time="2.5"/>'
+            '<testcase classname="com.acme.shop.orders.OrderTests" name="b" time="1,000.5"/></testsuite>',
+            encoding="utf-8")
+        (reports / "TEST-com.acme.shop.catalog.CatalogTests.xml").write_text(
+            '<testsuite><testcase classname="com.acme.shop.catalog.CatalogTests" name="c" time="0.25"/></testsuite>',
+            encoding="utf-8")
+        timed = assess.test_times(root)
+        self.assertEqual(timed["test_seconds"], 1003.25)
+        self.assertEqual(timed["slowest_classes"], [{"class": "OrderTests", "seconds": 1003.0},
+                                                    {"class": "CatalogTests", "seconds": 0.25}])
+        self.assertIn("the test methods took 1003.2 s (slowest classes: OrderTests 1003.0 s, CatalogTests 0.2 s)",
+                      assess.measured_text({"status": "complete", "cache_misses": 1, "hits": 0, "note": "", **timed}))
+
+    def test_maven_output_redirected_to_files_is_read_too(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        reports = root / "target" / "surefire-reports"
+        reports.mkdir(parents=True)
+        (reports / "com.acme.OrderTests-output.txt").write_text(cache_line("aa", 4, 2), encoding="utf-8")
+        sources = assess.maven_test_output(root, "BUILD SUCCESS")
+        self.assertEqual(assess.context_statistics(sources)["cache_misses"], 2)
+
+    def test_a_hash_seen_in_two_tasks_is_two_caches(self):
+        measured = assess.context_statistics([("test", cache_line("aa", 1, 2)),
+                                              ("integrationTest", cache_line("aa", 1, 3))])
+        self.assertEqual((measured["cache_misses"], measured["caches"]), (5, 2))
+
+    def test_a_failed_run_is_partial(self):
+        self.assertEqual(assess.context_statistics([("console", cache_line("aa", 0, 1))], finished=False)["status"],
+                         "partial")
+
+    def test_each_context_has_its_load_seconds_slowest_first(self):
+        started = ("2026-12-14T10:13:26.895+05:30  INFO 15672 --- [shop] [main] [ ] c.a.s.orders.OrderTests  : "
+                   "Started {} in {} seconds (process running for 32.832)")
+        log = "\n".join([started.format("OrderTests", "13.518"), cache_line("aa", 0, 1),
+                         started.format("PaymentWebTests", "2.949"), cache_line("aa", 3, 2)])
+        measured = assess.context_statistics([("console", log)])
+        self.assertEqual(measured["contexts"], [{"test": "OrderTests", "load_seconds": 13.518},
+                                                {"test": "PaymentWebTests", "load_seconds": 2.949}])
+        self.assertEqual(measured["load_seconds"], 16.467)
+        self.assertIn("16.5 s starting them (slowest: OrderTests 13.5 s, PaymentWebTests 2.9 s)",
+                      assess.measured_text(measured))
+
+    def test_no_statistics_line_is_not_measured(self):
+        self.assertIsNone(assess.context_statistics([("console", "BUILD SUCCESS")]))
+
+
+class RandomOrderTests(unittest.TestCase):
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def report(self, folder: str, cases: str):
+        write(self.root, {f"{folder}/TEST-com.acme.shop.orders.OrderTests.xml":
+                          f'<?xml version="1.0"?>\n<testsuite name="com.acme.shop.orders.OrderTests">{cases}</testsuite>\n'})
+
+    def test_failed_tests_come_from_the_junit_reports(self):
+        self.report("target/surefire-reports",
+                    '<testcase classname="com.acme.shop.orders.OrderTests" name="creates"/>'
+                    '<testcase classname="com.acme.shop.orders.OrderTests" name="reads"><failure message="x"/></testcase>'
+                    '<testcase classname="com.acme.shop.orders.OrderTests" name="lists()"><error message="y"/></testcase>')
+        self.assertEqual(assess.failed_tests(self.root),
+                         {"com.acme.shop.orders.OrderTests.reads", "com.acme.shop.orders.OrderTests.lists"})
+
+    def test_random_order_settings_go_into_the_junit_properties(self):
+        write(self.root, {"src/test/resources/junit-platform.properties": "junit.jupiter.extensions.autodetection.enabled=true\n"})
+        assess.order_randomly(self.root, 42)
+        text = (self.root / "src/test/resources/junit-platform.properties").read_text(encoding="utf-8")
+        self.assertIn("junit.jupiter.extensions.autodetection.enabled=true", text)
+        self.assertIn("junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$Random", text)
+        self.assertIn("junit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer$Random", text)
+        self.assertIn("junit.jupiter.execution.order.random.seed=42", text)
+
+    def test_a_test_that_fails_only_in_random_order_is_a_finding(self):
+        write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": "class OrderTests {}\n"})
+        findings = assess.order_findings(self.root, BASE, 42, {"com.acme.shop.orders.OrderTests.broken"},
+                                         {"com.acme.shop.orders.OrderTests.broken",
+                                          "com.acme.shop.orders.OrderTests.readsWhatCreatesLeft",
+                                          "com.acme.shop.gone.GoneTests.x"})
+        self.assertEqual([(finding["rule"], finding["module"], finding["area"]) for finding in findings],
+                         [("test-depends-on-order", "orders", "tests")])
+        self.assertEqual(findings[0]["detail"], "src/test/java/com/acme/shop/orders/OrderTests.java:1: "
+                         "OrderTests.readsWhatCreatesLeft() fails in random order (seed 42), passes in the default one")
+        self.assertEqual(assess.action_of(findings[0]), "fix")
+        self.assertEqual(assess.work_items(findings)[0]["action"], "fix")
+
+
+    def test_the_page_says_what_the_random_order_run_found(self):
+        self.assertEqual(assess.order_text({"seed": 42, "failed_in_both": 1, "only_in_random_order": 2}),
+                         " Run in random order with --random-order (seed 42): 2 tests failed only in that order, and 1 "
+                         "failed in both orders.")
+        self.assertEqual(assess.order_text({"seed": 7, "failed_in_both": 0, "only_in_random_order": 0}),
+                         " Run in random order with --random-order (seed 7): no test failed only in that order.")
+        self.assertEqual(assess.order_text({"not_run": "Docker isn't running"}),
+                         " The random-order run didn't happen: Docker isn't running.")
+        self.assertEqual(assess.order_text(None), "")
+
+
+class CoverCheckTests(unittest.TestCase):
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        write(self.root, SignalTests.LISTENER)
+        self.signals = assess.async_signals(self.root, BASE)
+        self.previous = report_of(self.signals, {"orders": 2})
+        self.item = self.previous["work_items"][0]["id"]
+
+    def test_check_passes_a_cover_item_once_a_test_method_refers_to_the_class(self):
+        write(self.root, {"src/test/java/com/acme/shop/orders/StockListenerTests.java":
+                          "class StockListenerTests {\n    @Autowired\n    StockListener listener;\n}\n"})
+        passed, lines = assess.check(report_of(assess.async_signals(self.root, BASE), {"orders": 3}), self.previous,
+                                     [self.item])
+        self.assertTrue(passed, lines)
+
+    def test_check_fails_a_cover_item_resolved_by_a_comment(self):
+        write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java":
+                          "class OrderTests {\n    // StockListener\n}\n"})
+        passed, _ = assess.check(report_of(assess.async_signals(self.root, BASE), {"orders": 2}), self.previous,
+                                 [self.item])
+        self.assertFalse(passed)
+
+    def test_check_passes_a_guarded_cover_item_that_cites_an_indirect_test(self):
+        conclusions = {"checked": [{"id": self.item, "verdict": "guarded",
+                                    "why": "PlaceOrderApiTest.placesAnOrder waits for the reserved stock",
+                                    "where": "src/test/java/com/acme/shop/orders/PlaceOrderApiTest.java"}]}
+        passed, lines = assess.check(report_of(self.signals, {"orders": 2}), self.previous, [self.item], conclusions)
+        self.assertTrue(passed, lines)
+        self.assertTrue(any("guarded" in line for line in lines))
+        no_test = {"checked": [{**conclusions["checked"][0], "where": "src/main/java/com/acme/shop/orders/X.java"}]}
+        self.assertFalse(assess.check(report_of(self.signals, {"orders": 2}), self.previous, [self.item], no_test)[0])
+
+    def test_check_fails_a_cover_item_when_tests_were_deleted(self):
+        write(self.root, {"src/test/java/com/acme/shop/orders/StockListenerTests.java":
+                          "class StockListenerTests {\n    StockListener listener;\n}\n"})
+        passed, _ = assess.check(report_of(assess.async_signals(self.root, BASE), {"orders": 1}), self.previous,
+                                 [self.item])
+        self.assertFalse(passed)
 
 
 class CheckTests(unittest.TestCase):

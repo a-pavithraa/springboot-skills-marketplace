@@ -3,11 +3,14 @@ package {{PACKAGE}};
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -30,9 +33,7 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  * Verified on Spring Boot 4.1.1 against planted gaps: a route nobody listed, an admin rule narrowed so a sibling
  * route lost it, a role mapping that loses the roles, and a dropped @PreAuthorize.
  */
-@SpringBootTest
-@AutoConfigureMockMvc
-@Import(Personas.class)
+@RouteAccessTest
 class RouteAccessTests {
 
     /** Allowed: every signed-in persona. */
@@ -96,3 +97,16 @@ class RouteAccessTests {
         }
     }
 }
+
+/**
+ * A second shared configuration, for tests that sign in through MockMvc: a group that needs other settings than
+ * @IntegrationTest gets its own composed annotation, so its classes still share one context. In a project, give it
+ * a file of its own next to IntegrationTest, and add TestcontainersConfiguration to the @Import when routes read
+ * the database.
+ */
+@Retention(RetentionPolicy.RUNTIME)
+@SpringBootTest
+@AutoConfigureMockMvc
+@Import(Personas.class)
+@ResourceLock("spring-context")
+@interface RouteAccessTest {}

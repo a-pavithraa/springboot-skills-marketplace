@@ -31,6 +31,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
  * contract, report it rather than changing the test.
  */
 @WebMvcTest(OrderController.class)
+// @Import(SecurityConfig.class)   with Spring Security: the class that declares the app's SecurityFilterChain bean.
+//                                 The slice doesn't load it, so without this the test runs Boot's default security.
 class OrderControllerTest {
 
     @Autowired
@@ -99,3 +101,8 @@ class OrderControllerTest {
 //   the same request without .with(user(...))                             → 401
 // (static imports from org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors)
 // user(...).roles(...) skips the app's own role mapping; personas-*.java sign in through it.
+// @WithMockUser and these post-processors come from spring-boot-starter-security-test.
+// When the imported chain calls oauth2Login(), the slice also needs
+//   @MockitoBean ClientRegistrationRepository registrations;
+// or the context fails to start: the slice reads no spring.security.oauth2.client.registration.* properties.
+// With several chains, import the one whose securityMatcher covers this controller's routes.

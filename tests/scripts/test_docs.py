@@ -42,6 +42,14 @@ class DocsNameWhatShipsTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
 
+    def test_every_skill_reference_is_linked_from_its_skill(self):
+        for skill in sorted((ROOT / "plugins").glob("*/skills/*/SKILL.md")):
+            content = skill.read_text(encoding="utf-8")
+            unlinked = [reference.name for reference in sorted((skill.parent / "references").glob("*.md"))
+                        if reference.name not in content]
+            with self.subTest(skill=skill.parent.name):
+                self.assertEqual(unlinked, [], f"{skill.relative_to(ROOT)} links none of these")
+
     def test_every_gate_is_named_in_the_skill_and_the_agents_template(self):
         gates = sorted(p.stem for p in (HARNESS / "assets/tests").glob("*.java"))
         self.assert_named(gates, HARNESS / "SKILL.md")

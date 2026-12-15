@@ -78,7 +78,7 @@ Every failure message says how to fix it.
 | Runtime traps | ArchUnit `CodeRulesTests` | a self-call to `@Transactional`, an HTTP client with no timeouts, `@ManyToOne` left eager |
 | Design rules | ArchUnit `DesignRulesTests` | a bean built with `new`, mail sent inside a transaction, more than 7 parameters |
 | Lessons from a real codebase | ArchUnit | `@RequestBody` without `@Valid`, a mutable static, a record whose `toString` prints a credential |
-| Build shortcuts | `BuildSetupTests` | a starter in `test` scope, a schema from `ddl-auto`, Flyway migrations Boot 4 never runs |
+| Build shortcuts | `BuildSetupTests` | a starter in `test` scope, a schema from `ddl-auto`, Flyway migrations Boot 4 never runs, tests on H2 while production runs PostgreSQL, a JVM per test class, JUnit's parallel keys in the build file |
 | Formatting | Spotless (or Spring Java Format) | unformatted code |
 | Log leaks | `LogLeakCheck` | an email or credential logged during a test |
 | Exposure | `ConfigurationKeysTests` | Actuator `env` on the public port, `${VAR:mock}` outside a local profile |
@@ -93,6 +93,7 @@ Every failure message says how to fix it.
 - **Design rules from the classic books**, each failure naming its source: a bean built with `new` (Feathers), a message or mail sent inside a transaction and an `@Async @EventListener` (Kleppmann: dual writes), checked exceptions and `Optional` fields or parameters (Bloch), hand-started threads, more than 7 parameters or collaborators (McConnell, Fowler), a domain type that depends on web, service, repository or infrastructure code (Martin: the Dependency Rule), a controller on `JdbcClient` or `EntityManager`, and a vendor SDK used from two modules (Ports and Adapters).
 - **Mistakes a real codebase's fix history showed slip past unit tests:** a `@RequestBody` or `@ConfigurationProperties` whose constraints never run (no `@Valid`, no `@Validated`, or no validator on the classpath), a counter or flag kept in a bean while a second instance has its own, a mutable static, a record whose generated `toString` prints a credential, `@Transactional` that doesn't name its manager when there are several databases, and a `@Scheduled` job without the distributed lock the rest of the project uses.
 - **Build shortcuts that pass tests while production lacks the feature:** a starter in `test` scope, `spring-boot-autoconfigure-classic`, Flyway migrations that Boot 4 never runs, a schema from `ddl-auto` instead of the migrations, several `@Scheduled` jobs on Boot's one scheduler thread, and a scheduler or `@Async` executor that a deploy interrupts mid-job.
+- **Tests (ArchUnit):** JUnit 4 or `@Disabled` tests, `Thread.sleep` and waits with no deadline, `@DirtiesContext`, a Spring test starting its own containers, a standalone `MockMvc`, a full-application test that mocks the services under a controller, a `@WebMvcTest` without the app's security, a `@SpringBootTest` with its own context settings, a rollback on a real port; with `--parallel-tests`, a Spring test without `@ResourceLock("spring-context")` and a test that changes JVM-wide state without its lock (never recorded).
 - **Formatting:** Spotless, or the project's own Spring Java Format.
 - **Logging:** an email address or credential the app logs during a test (`LogLeakCheck`); `printStackTrace`, a catch-all handler that reads the exception message, or a hand-built OpenTelemetry bean.
 - **Exposure:** Actuator endpoints such as `env` on the public port, and a `${VAR:default}` that falls back to a stand-in such as `mock` outside a local profile.
@@ -123,7 +124,7 @@ The assessment never changes the project. The page it draws has these tabs:
 
 | Script | What it does |
 | --- | --- |
-| `apply_harness.py` | Adds the harness. `--areas` picks the parts, `--observability` adds the [observability pack](#observability) |
+| `apply_harness.py` | Adds the harness. `--areas` picks the parts, `--observability` adds the [observability pack](#observability), `--parallel-tests` (experimental) runs unit tests side by side and Spring tests one at a time |
 | `assess.py` | Records what the harness would find, by rule and module, with comment, test-context and churn signals. `--render` draws the page from the agent's `conclusions.json`; `--check` proves a cause fixed |
 | `serve.py` | Serves the page locally with an Agent panel: ask about a finding, a module or any selected text |
 | `baseline.py` | Makes `verify` pass on day one: marks methods NullAway rejects `@NullUnmarked`, freezes ArchUnit violations with `FreezingArchRule`, records Modulith violations in `modulith_store` by module and type, so the record survives edits. Fixed violations drop out |

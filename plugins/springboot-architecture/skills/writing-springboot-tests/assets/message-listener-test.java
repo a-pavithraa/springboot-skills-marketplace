@@ -1,6 +1,6 @@
 package {{PACKAGE}}.catalog.messaging;
 
-import {{PACKAGE}}.TestcontainersConfiguration;
+import {{PACKAGE}}.IntegrationTest;
 import {{PACKAGE}}.catalog.domain.Product;
 import {{PACKAGE}}.catalog.domain.ProductRepository;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -11,8 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.kafka.autoconfigure.KafkaConnectionDetails;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -48,9 +46,8 @@ import static org.awaitility.Awaitility.await;
  *   spring.kafka.consumer.properties.spring.deserializer.value.delegate.class=<your JSON deserializer>
  * and a DefaultErrorHandler bean with a DeadLetterPublishingRecoverer.
  */
-@SpringBootTest
-@Import(TestcontainersConfiguration.class)
-@Sql({"/sql/reset.sql", "/sql/products.sql"})   // products.sql: P-1 "Arc lamp", stock 10
+@IntegrationTest   // integration-test-annotation.java; TestcontainersConfiguration declares the broker too
+@Sql("/sql/products.sql")   // after @IntegrationTest's reset; products.sql: P-1 "Arc lamp", stock 10
 class StockDeliveredListenerTest {
 
     static final String TOPIC = "warehouse.stock-delivered";

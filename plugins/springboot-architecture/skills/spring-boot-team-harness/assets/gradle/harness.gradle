@@ -99,6 +99,29 @@ def declaredDependencies = tasks.register("harnessDeclaredDependencies") {
     }
 }
 
+// Each Test task's fork settings and JUnit parallel system properties, which BuildSetupTests checks: a JVM per
+// test class can't reuse Spring contexts, and a parallel key here wins over junit-platform.properties.
+def testForks = providers.provider {
+    tasks.withType(Test).collect { task ->
+        def every = task.forkEvery
+        def forks = task.maxParallelForks
+        def parallel = task.systemProperties.findAll { key, value -> key.startsWith("junit.jupiter.execution.parallel.") }
+                .collect { key, value -> " ${key}=${value}" }.join("")
+        "${task.name} forkEvery=${every instanceof Provider ? every.getOrElse(0L) : every} " +
+                "maxParallelForks=${forks instanceof Provider ? forks.getOrElse(1) : forks}${parallel}"
+    }.join("\n")
+}
+def testForksReport = layout.buildDirectory.file("harness/test-forks.txt")
+def testForksTask = tasks.register("harnessTestForks") {
+    inputs.property("forks", testForks)
+    outputs.file(testForksReport)
+    doLast {
+        def report = testForksReport.get().asFile
+        report.parentFile.mkdirs()
+        report.text = testForks.get() + "\n"
+    }
+}
+
 // The gates the Stop hook runs: the ones that need no Docker. A test class the project lacks is skipped.
 tasks.register("harnessCheck", Test) {
     description = "Runs the harness's fast gates."
@@ -117,9 +140,10 @@ tasks.register("harnessCheck", Test) {
 def recordViolations = providers.gradleProperty("harness.record").map { it == "true" }.orElse(false)
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
-    dependsOn(declaredDependencies)
+    dependsOn(declaredDependencies, testForksTask)
     systemProperty "harness.buildFile", "{{BUILD_FILE}}"
     systemProperty "harness.declaredDependencies", declaredReport.get().asFile.absolutePath
+    systemProperty "harness.testForks", testForksReport.get().asFile.absolutePath
     if (recordViolations.get()) {
         systemProperty "archunit.freeze.store.default.allowStoreCreation", "true"
         systemProperty "modulith.store.record", "true"

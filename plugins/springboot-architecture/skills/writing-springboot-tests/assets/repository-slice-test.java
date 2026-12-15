@@ -1,12 +1,9 @@
 package {{PACKAGE}}.catalog.domain;
 
-import {{PACKAGE}}.TestcontainersConfiguration;
+import {{PACKAGE}}.PersistenceTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
-import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 
 import java.math.BigDecimal;
@@ -18,11 +15,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Persistence slice against the real database in a container: tests YOUR queries, mappings and constraints,
  * not Spring Data's findById. Each test runs in a transaction that rolls back.
  *
- * replace = NONE keeps Boot from swapping in an embedded database: the container is the database.
+ * @PersistenceTest (persistence-test-annotation.java) is @DataJpaTest with the container imported. Boot keeps a
+ * @ServiceConnection database, so no @AutoConfigureTestDatabase(replace = NONE) is needed.
  */
-@DataJpaTest
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import(TestcontainersConfiguration.class)
+@PersistenceTest
 class ProductRepositoryTest {
 
     @Autowired
