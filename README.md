@@ -252,7 +252,8 @@ Each trial ran the same task in fresh sessions with and without a skill, scored 
 Full records: [`tests/baseline-results/`](tests/baseline-results/). Fixtures and run scripts: `tests/fixtures/`. How to add a trial: [`tests/README.md`](tests/README.md). The bundled scripts' own tests need no network or Docker:
 
 ```bash
-python3 -m unittest discover -s tests/scripts -v
+python3 tests/run_script_tests.py              # in four processes
+python3 -m unittest discover -s tests/scripts -v  # one by one
 ```
 
 ## Prerequisites

@@ -49,7 +49,8 @@ node tests/assess-page/check-page.cjs <folder>/report.html
 - `test_docs.py`: the docs name every gate, hook and project skill the harness ships, in the skill's `SKILL.md` or a reference it links (a reference it doesn't link doesn't count), and this file lists every script test.
 
 ```bash
-python3 -m unittest discover -s tests/scripts -v
+python3 tests/run_script_tests.py              # in four processes (--jobs N to choose)
+python3 -m unittest discover -s tests/scripts -v  # one by one, to debug
 ```
 
 Run them after any change to the scripts. Add a failing test first for each new bug.
