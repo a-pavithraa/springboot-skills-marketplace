@@ -143,6 +143,15 @@ FIXED_RULES = {
     "test-counts-the-whole-table": ("A Spring test that counts a whole table", "Its expected count includes every "
                                     "row another test left or the reset kept, so it fails or passes by test order. "
                                     "Assert on the record this test created, found by its id."),
+    "whole-application-repository-test": ("A whole-application test of repositories alone", "It starts the whole "
+                                          "application, web, security and every client, in a context no other kind "
+                                          "of test shares, to test repositories: it pays that start for what it never "
+                                          "uses, and an unrelated bean can break it. Put it on the project's "
+                                          "persistence annotation (@PersistenceTest): the data layer only, one context "
+                                          "for every repository test, each test rolled back. A test that commits or "
+                                          "uses other threads there needs @Transactional(propagation = NOT_SUPPORTED). "
+                                          "Leave it where it is if it waits for a scheduled job or a listener to write "
+                                          "its rows: a slice doesn't run them."),
     "test-depends-on-order": ("A test that fails in another order", "It passed in the default order and failed in a "
                               "random one, so it needs what another test left behind, or leaves something another "
                               "needs. Make it set up and clean up its own state; rerun with the same seed to see it "
@@ -260,6 +269,8 @@ CONTEXT_SHAPERS = re.compile(r"^\s*@(SpringBootTest|WebMvcTest|WebFluxTest|DataJ
                              r"RestClientTest|GraphQlTest|ApplicationModuleTest|ActiveProfiles|TestPropertySource|Import|"
                              r"ContextConfiguration|AutoConfigureMockMvc|Testcontainers)\b|"
                              r"^\s*@(MockitoBean|MockitoSpyBean)\b[^\n]*\n\s*(?:private\s+|final\s+)*([\w.<>]+)", re.M)
+# Spring keys a context on the methods and fields that declare these, so no other class shares it but a subclass.
+OWN_CONTEXT = re.compile(r"^\s*@(DynamicPropertySource|ServiceConnection)\b", re.M)
 CONSTRAINT = re.compile(r"do not (remove|change|delete|touch)|don't (remove|change|delete|touch)|keep in sync|"
                         r"must (run|be called|happen) (before|after)", re.I)
 # Not NOTE: or IMPORTANT: in a real codebase seven of nine were caveats about an SDK, not rules.
@@ -713,6 +724,9 @@ def test_contexts(project: Path) -> dict:
             return set()
         text, seen = texts[name], seen | {name}
         found = set(read(text))
+        declared_here = OWN_CONTEXT.search(text) if read is own else None
+        if declared_here:
+            found.add(f"@{declared_here.group(1)} in {name}")
         for other in composed - {name}:
             if re.search(rf"^\s*@{other}\b", text, re.M):
                 found |= settings(other, seen, read)
@@ -1172,19 +1186,77 @@ def echoes_mock(body: str) -> bool:
 WHOLE_TABLE_COUNT = re.compile(r"\.count\(\)\s*\)\s*\.(?:isEqualTo|isOne|isZero|hasValue)\b|"
                                r"assertEquals\(\s*\d+L?\s*,\s*\w+\.count\(\)\s*\)|"
                                r"count\(\*\)\s+from\s+[\w.]+\s*\"", re.I)
+AUTOWIRED_FIELD = re.compile(r"^[ \t]*@Autowired\s+(?:@[\w.]+(?:\([^)]*\))?\s+)*"
+                             r"(?:(?:private|protected|public|final)\s+)*([\w.]+)(?:<[^>]*>)?\s+\w+\s*;", re.M)
+WEB_CLIENT = re.compile(r"\b(?:MockMvc|MockMvcTester|WebTestClient|RestTestClient|TestRestTemplate|LocalServerPort|"
+                        r"AutoConfigureMockMvc|AutoConfigureWebTestClient|AutoConfigureRestTestClient)\b")
+DATA_ACCESS = {"JdbcClient", "JdbcTemplate", "NamedParameterJdbcTemplate", "JdbcAggregateTemplate", "EntityManager",
+               "TestEntityManager", "DataSource"}
+REPOSITORY_TYPE = re.compile(r"^@Repository\b[^{]*?\b(?:class|interface)\s+(\w+)|"
+                             r"\binterface\s+(\w+)\s+extends\s+[^{]*\bRepository\s*<", re.M)
+
+
+def repository_types(project: Path) -> set[str]:
+    """The production classes annotated @Repository and the interfaces extending a Spring Data repository."""
+    root = project / "src" / "main" / "java"
+    found = set()
+    for source in root.rglob("*.java") if root.is_dir() else ():
+        text = source.read_text(encoding="utf-8", errors="replace")
+        found |= {match.group(1) or match.group(2) for match in REPOSITORY_TYPE.finditer(text)}
+    return found
+
+
+def tests_repositories_alone(name: str, texts: dict[str, str], repositories: set[str]) -> str:
+    """The @Autowired fields of a test class and its superclasses when they are all repositories or plain data access,
+    at least one a repository, and nothing calls the application over HTTP; otherwise nothing. Constructor injection
+    isn't read: such a class is never reported."""
+    chain, seen = [], set()
+    while name in texts and name not in seen:
+        seen.add(name)
+        chain.append(texts[name])
+        parent = re.search(rf"\bclass\s+{name}\b[^{{]*?\bextends\s+(\w+)", texts[name])
+        name = parent.group(1) if parent else ""
+    code = "\n".join(chain)
+    fields = list(AUTOWIRED_FIELD.finditer(code))
+    types = {field.group(1).rsplit(".", 1)[-1] for field in fields}
+    is_repository = {kind for kind in types if kind in repositories or kind.endswith("Repository")}
+    if WEB_CLIENT.search(code) or not is_repository or types - is_repository - DATA_ACCESS:
+        return ""
+    return "\n".join(" ".join(field.group(0).split()) for field in fields)
 
 
 def test_signals(project: Path, base: str) -> list[dict]:
     """A finding for each test method that asserts nothing, or only what its mock returns, swallows an exception,
-    accepts any exception, or skips itself on an assumption. Signals for a reader to weigh, not gates: the evidence that
-    such tests miss bugs is correlational, and a helper the scan can't see may do the asserting."""
+    accepts any exception, or skips itself on an assumption, and for each whole-application test class that exercises
+    repositories alone. Signals for a reader to weigh, not gates: the evidence that such tests miss bugs is
+    correlational, and a helper the scan can't see may do the asserting."""
     findings = []
-    spring_tests = {path for shape in test_contexts(project)["shapes"] for path in shape["classes"]}
-    for source in sorted((project / "src" / "test" / "java").rglob("*.java")):
+    shapes = test_contexts(project)["shapes"]
+    spring_tests = {path for shape in shapes for path in shape["classes"]}
+    repositories = repository_types(project)
+    sources = sorted((project / "src" / "test" / "java").rglob("*.java"))
+    texts = {source: source.read_text(encoding="utf-8", errors="replace") for source in sources}
+    by_name = {source.stem: text for source, text in texts.items()}
+    # Only a context no other kind of whole-application test shares: joining a shared one with a database costs nothing,
+    # and moving such a test to a slice adds a context.
+    repositories_alone = {}
+    for shape in shapes:
+        if any(setting.startswith("@SpringBootTest") for setting in shape["settings"]):
+            fields = {path: tests_repositories_alone(Path(path).stem, by_name, repositories) for path in shape["classes"]}
+            if all(fields.values()):
+                repositories_alone.update(fields)
+    for source in sources:
         module = module_of_path(source, project, base)
-        text = source.read_text(encoding="utf-8", errors="replace")
+        text = texts[source]
         if module is None or not TEST_METHOD.search(text):
             continue
+        relative = source.relative_to(project).as_posix()
+        autowired = repositories_alone.get(relative, "")
+        declared = re.search(rf"\bclass\s+{source.stem}\b", text)
+        if autowired and declared:
+            line = text.count("\n", 0, declared.start()) + 1
+            findings.append({**signal("whole-application-repository-test", module, relative, line, source.stem),
+                             "area": "tests", "excerpt": autowired})
         # Comments go, strings stay: a "http://" in a string isn't a comment that hides the rest of its line.
         code = JAVA_COMMENT.sub(lambda part: part.group(0) if part.group(0)[0] in "\"'"
                                 else "\n" * part.group(0).count("\n"), text)
@@ -1196,7 +1268,6 @@ def test_signals(project: Path, base: str) -> list[dict]:
             if not more:
                 break
             asserting |= more
-        relative = source.relative_to(project).as_posix()
         for match in TEST_METHOD.finditer(code):
             named = METHOD.search(code, match.start())
             if not named or named.group(1) not in methods:
@@ -1282,7 +1353,8 @@ def test_counts(project: Path, base: str) -> dict[str, int]:
 
 
 def action_of(finding: dict) -> str:
-    return ("fix" if finding["kind"] == "gate" or finding["rule"] == "test-depends-on-order" else "encode" if finding["rule"] == "constraint-comment"
+    return ("fix" if finding["kind"] == "gate" or finding["rule"] in ("test-depends-on-order",
+                                                                    "whole-application-repository-test") else "encode" if finding["rule"] == "constraint-comment"
             else "cover" if finding["rule"] == "async-code-without-test-reference"
             else "strengthen" if finding["area"] == "tests" else "prune")
 
@@ -2477,11 +2549,13 @@ TEST_GROUPS = {
               "contract through a stub or a rule check. Strengthen the ones that check nothing; deleting one loses "
               "the bug it could catch."),
     "slow": ("Slow or flaky tests", "in tests that slow CI or fail at random",
-             "A test that sleeps is slow when the wait is long and flaky when it is short: wait for the condition."),
+             "A test that sleeps is slow when the wait is long and flaky when it is short: wait for the condition. "
+             "A test of repositories alone that starts a whole-application context of its own pays for what it "
+             "doesn't use: put it on the persistence annotation."),
     "control": ("Code a test can't control", "in production code a test can't control",
                 "Production code that reads the wall clock or starts its own threads, so a test can't fix the time or "
                 "wait for the work. Inject a Clock or an executor.")}
-SLOW_TEST_RULES = {"testsWaitForWhatTheyNeed", "testsWaitWithADeadline"}
+SLOW_TEST_RULES = {"testsWaitForWhatTheyNeed", "testsWaitWithADeadline", "whole-application-repository-test"}
 
 
 def test_group(key: str) -> str:

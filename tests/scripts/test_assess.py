@@ -455,6 +455,80 @@ class SignalTests(unittest.TestCase):
             "src/test/java/com/acme/shop/GTests.java": '@SpringBootTest\n@ActiveProfiles({ "a" })\nclass GTests {}\n'})
         self.assertEqual(assess.test_contexts(self.root)["distinct_contexts"], 5)
 
+    def test_a_class_with_its_own_dynamic_properties_is_a_context_of_its_own(self):
+        # Spring keys a context on the @DynamicPropertySource methods and @ServiceConnection fields a class declares,
+        # so equal annotations don't make two such classes share one; subclasses of one base do.
+        dynamic = "    @DynamicPropertySource\n    static void db(DynamicPropertyRegistry registry) {}\n"
+        write(self.root, {
+            "src/test/java/com/acme/shop/ContainerBase.java":
+                f"@SpringBootTest\nabstract class ContainerBase {{\n{dynamic}}}\n",
+            "src/test/java/com/acme/shop/ATests.java": f"@SpringBootTest\nclass ATests {{\n{dynamic}}}\n",
+            "src/test/java/com/acme/shop/BTests.java": f"@SpringBootTest\nclass BTests {{\n{dynamic}}}\n",
+            "src/test/java/com/acme/shop/CTests.java": "class CTests extends ContainerBase {}\n",
+            "src/test/java/com/acme/shop/DTests.java": "class DTests extends ContainerBase {}\n",
+            "src/test/java/com/acme/shop/ETests.java":
+                "@SpringBootTest\nclass ETests {\n    @Container\n    @ServiceConnection\n"
+                "    static PostgreSQLContainer<?> db = new PostgreSQLContainer<>(\"postgres\");\n}\n",
+            "src/test/java/com/acme/shop/FTests.java": "@SpringBootTest\nclass FTests {}\n"})
+        contexts = assess.test_contexts(self.root)
+        self.assertEqual((contexts["spring_test_classes"], contexts["distinct_contexts"]), (6, 5))
+        self.assertIn({"classes": ["src/test/java/com/acme/shop/CTests.java", "src/test/java/com/acme/shop/DTests.java"],
+                       "settings": ["@DynamicPropertySource in ContainerBase", "@SpringBootTest"]},
+                      contexts["shapes"])
+
+    def test_a_whole_application_test_of_repositories_alone_is_a_signal(self):
+        repository = "    @Autowired\n    OrderRepository orders;\n"
+        test = "    @Test\n    void finds() {\n        assertThat(orders.findAll()).isEmpty();\n    }\n"
+        write(self.root, {
+            "src/main/java/com/acme/shop/orders/OrderRepository.java":
+                "package com.acme.shop.orders;\n\n@Repository\nclass OrderRepository {}\n",
+            "src/main/java/com/acme/shop/orders/SweepCursor.java":
+                "package com.acme.shop.orders;\n\n@Repository\npublic class SweepCursor {}\n",
+            "src/main/java/com/acme/shop/orders/Orders.java":
+                "package com.acme.shop.orders;\n\n@Service\nclass Orders {}\n",
+            "src/test/java/com/acme/shop/orders/OrderRepositoryTests.java":
+                "package com.acme.shop.orders;\n\n@SpringBootTest\n@ActiveProfiles(\"test\")\n"
+                f"class OrderRepositoryTests {{\n{repository}    @Autowired\n"
+                "    @org.springframework.beans.factory.annotation.Qualifier(\"orders\")\n"
+                f"    private JdbcClient jdbc;\n\n{test}}}\n",
+            "src/test/java/com/acme/shop/orders/SweepCursorTests.java":
+                "package com.acme.shop.orders;\n\n@SpringBootTest\nclass SweepCursorTests {\n"
+                f"    @Autowired\n    SweepCursor cursor;\n\n    @DynamicPropertySource\n"
+                f"    static void db(DynamicPropertyRegistry registry) {{}}\n\n{test}}}\n",
+            "src/test/java/com/acme/shop/orders/OrdersTests.java":
+                f"package com.acme.shop.orders;\n\n@SpringBootTest\nclass OrdersTests {{\n{repository}"
+                f"    @Autowired\n    Orders service;\n\n{test}}}\n",
+            "src/test/java/com/acme/shop/orders/OrderApiTests.java":
+                "package com.acme.shop.orders;\n\n@SpringBootTest\n@AutoConfigureMockMvc\nclass OrderApiTests {\n"
+                f"{repository}    @Autowired\n    MockMvcTester mvc;\n\n{test}}}\n",
+            "src/test/java/com/acme/shop/WebBase.java":
+                "package com.acme.shop;\n\n@SpringBootTest\nabstract class WebBase {\n"
+                "    @Autowired\n    protected MockMvcTester mvc;\n}\n",
+            "src/test/java/com/acme/shop/orders/InheritedWebTests.java":
+                f"package com.acme.shop.orders;\n\nclass InheritedWebTests extends WebBase {{\n{repository}\n{test}}}\n",
+            "src/test/java/com/acme/shop/orders/OrderSliceTests.java":
+                f"package com.acme.shop.orders;\n\n@DataJdbcTest\nclass OrderSliceTests {{\n{repository}\n{test}}}\n",
+            "src/test/java/com/acme/shop/orders/SchemaTests.java":
+                "package com.acme.shop.orders;\n\n@SpringBootTest\nclass SchemaTests {\n"
+                f"    @Autowired\n    JdbcClient jdbc;\n\n{test}}}\n",
+            # Sharing the API tests' context costs it nothing, and a slice would add one.
+            "src/test/java/com/acme/shop/IntegrationTest.java":
+                "package com.acme.shop;\n\n@Retention(RUNTIME)\n@SpringBootTest\npublic @interface IntegrationTest {}\n",
+            "src/test/java/com/acme/shop/orders/SharedRepositoryTests.java":
+                f"package com.acme.shop.orders;\n\n@IntegrationTest\nclass SharedRepositoryTests {{\n{repository}\n{test}}}\n",
+            "src/test/java/com/acme/shop/orders/SharedApiTests.java":
+                "package com.acme.shop.orders;\n\n@IntegrationTest\nclass SharedApiTests {\n"
+                f"    @Autowired\n    RestTestClient client;\n\n{test}}}\n"})
+        found = [finding for finding in assess.test_signals(self.root, BASE)
+                 if finding["rule"] == "whole-application-repository-test"]
+        self.assertEqual([finding["detail"] for finding in found],
+                         ["src/test/java/com/acme/shop/orders/OrderRepositoryTests.java:5: OrderRepositoryTests",
+                          "src/test/java/com/acme/shop/orders/SweepCursorTests.java:4: SweepCursorTests"])
+        self.assertEqual({finding["area"] for finding in found}, {"tests"})
+        self.assertIn("JdbcClient jdbc", found[0]["excerpt"])
+        # Moving the class changes its setup, not its assertions, and what it costs is startup time.
+        self.assertEqual((assess.action_of(found[0]), assess.test_group(found[0]["rule"])), ("fix", "slow"))
+
     def test_inherited_and_composed_settings_that_are_equal_are_one_shape(self):
         write(self.root, {
             "src/test/java/com/acme/shop/ShopTest.java":
