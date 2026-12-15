@@ -39,9 +39,7 @@ jobs:
         with:
           path: ~/.m2/repository
           key: harness-maven-${{ hashFiles('tests/harness-sample/project/pom.xml', 'plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/apply_harness.py', 'plugins/springboot-architecture/skills/spring-boot-team-harness/assets/pom/*.xml') }}
-          restore-keys: |
-            harness-maven-
-            setup-java-Linux-x64-maven-
+          restore-keys: harness-maven-
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
