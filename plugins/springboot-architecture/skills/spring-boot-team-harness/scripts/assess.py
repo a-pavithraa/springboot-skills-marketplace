@@ -2062,10 +2062,14 @@ td.num{text-align:right} td.rule{white-space:normal;min-width:240px} td.rule cod
 .areas td.where{max-width:190px;color:var(--muted)} .areas td.effect{max-width:380px;font-size:13px}
 .areas input,.scroll input{width:16px;height:16px}
 .impact{font-weight:550;max-width:none}
-.grid td{text-align:center;min-width:46px} .grid td.num{text-align:right} .grid td.zero{color:#66707C}
-.grid td.heat,.grid tr:hover td.heat{background:color-mix(in oklch,var(--hot) calc(var(--h)*100%),var(--cool));
-font-weight:600;border:2px solid var(--paper)}
-.grid td.hot{color:#fff}
+.grid td{text-align:center;min-width:46px} .grid td.num{text-align:right}
+.grid td.harms,.grid td.start-with{text-align:left} .grid td.start-with{white-space:normal;min-width:220px}
+.grid td.muted{color:var(--muted)}
+.harms .track{display:flex;width:180px;height:10px;border-radius:3px;background:var(--surface);overflow:hidden}
+.harms .track span{flex:none;width:var(--w);background:var(--c)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12.5px;color:var(--muted)}
+.legend>span{display:inline-flex;align-items:center;gap:6px} .insight{font-weight:600}
+details.quiet,details.project{margin:8px 0} details.quiet>summary,details.project>summary{cursor:pointer;color:var(--muted)}
 .gate,.signal,.act,.area-tag,.module-tag{display:inline-block;font-size:11.5px;font-weight:600;line-height:1;
 padding:4px 8px;border-radius:5px;white-space:nowrap}
 .gate{background:var(--ink);color:#fff}
@@ -2216,7 +2220,7 @@ text-align:left;min-width:0;max-width:none;white-space:normal;background:none}
 table.stack td[data-label]::before{content:attr(data-label) ": ";color:var(--muted)}
 table.stack td{overflow-wrap:anywhere}
 table.grid.stack tr{display:flex;flex-wrap:wrap;gap:2px 14px}table.grid.stack th{flex-basis:100%}
-table.grid.stack td.zero,table.grid.stack td:empty{display:none}table.grid.stack td.hot{color:inherit}
+table.grid.stack td:empty{display:none}table.grid.stack td.harms{flex-basis:100%}
 .conclusion dl{grid-template-columns:1fr;gap:2px} .conclusion dd{margin-bottom:8px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 """
@@ -2465,6 +2469,7 @@ HARM = {"bug": ("Confirmed bugs", "Causes the agent read the code behind and fou
                                                   "and @SuppressWarnings that hide a compiler or checker warning.")}
 HARM_OF = {"correctness": "t1", "modules": "t2", "null-safety": "t3", "tests": "t4", "determinism": "t4",
            "design": "t5", "observability": "t5", "comments": "t6"}
+PROJECT_ROWS = ("(root)", "(build)")
 TEST_GROUPS = {
     "wrong": ("Tests that may not catch a bug", "in tests that may not catch a bug",
               "What the scan saw: no recognized assertion, a value that also appears in a stub, an exception "
@@ -2760,8 +2765,6 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     to apply, and what the assessment read."""
     conclusions = conclusions or {}
     rows = report["modules"]
-    # Shaded per column: one module with 2,000 findings in one part would otherwise wash out every other cell.
-    peaks = {area: max([row["areas"][area] for row in rows] + [1]) for area in AREAS}
     gates = [finding for finding in report["findings"] if finding["kind"] == "gate"]
     catalog = rule_catalog()
     rule_counts = Counter(entry["area"] for key, entry in catalog.items() if key not in FIXED_RULES)
@@ -2834,12 +2837,14 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             return notes + '<p class="checked">No test run shows this guard holds yet.</p>'
         return notes
 
-    def cell(count: int, area: str) -> str:
-        if not count:
-            return f'<td class="zero" data-label="{area}">0</td>'
-        heat = 0.12 + 0.88 * count / peaks[area]
-        return (f'<td class="heat{" hot" if heat > 0.5 else ""}" style="--h:{heat:.2f}" data-label="{area}">'
-                f'{count}</td>')
+    def start_with(module: str) -> dict | None:
+        """The cause to fix first in a module: a confirmed bug, else an improvement, else its largest unchecked cause;
+        never one the agent dismissed."""
+        tier = {"bug": 0, "real": 1}
+        candidates = [entry for entry in grouped if entry["modules"].get(module)
+                      and checks.get(entry["id"], {}).get("verdict") not in ("false-positive", "guarded")]
+        return min(candidates, default=None,
+                   key=lambda entry: (tier.get(checks.get(entry["id"], {}).get("verdict"), 2), -entry["modules"][module]))
 
     def evidence_link(name: str) -> str:
         if name in cause_by_id:
@@ -3052,18 +3057,70 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                       "baseline": f'python3 "{scripts / "baseline.py"}" "{project_path}"'}
 
     churned = {row["module"]: row["churn"] for row in rows}
-    grid = "".join(
-        f'<tr {about("module:" + row["module"], "module " + row["module"], row["module"])}>'
-        f'<th scope="row"><button type="button" class="link" data-module="{html.escape(row["module"])}" '
-        f'title="Show the causes in {html.escape(row["module"])}">{html.escape(row["module"])}</button></th>'
-        f'<td class="num" data-label="recent changes">{row["churn"]}</td>'
-        f'<td class="num" data-label="test methods">{row["tests"]}</td>'
-        + "".join(cell(row["areas"][area], area) for area in AREAS)
-        + f'<td class="num" data-label="comment lines">'
-        f'{"–" if row["comment_density"] is None else format(row["comment_density"], ".0%")}</td>'
-        f'<td class="num" data-label="why comments">{row.get("decision_comments", 0)}</td>'
-        f'<td>{agent_acts(("explain", "question"))}</td></tr>'
-        for row in rows)
+    ranked_rows = [row for row in rows if row["module"] not in PROJECT_ROWS and any(row["areas"].values())]
+    quiet = [row for row in rows if row["module"] not in PROJECT_ROWS and not any(row["areas"].values())]
+    project = [row for row in rows if row["module"] in PROJECT_ROWS]
+    # One scale for every bar, so a module's length says how much it holds next to the others.
+    largest_total = max([sum(row["areas"].values()) for row in rows] + [1])
+
+    def by_harm(row: dict) -> Counter:
+        harms = Counter()
+        for area, count in row["areas"].items():
+            harms[HARM_OF[area]] += count
+        return harms
+
+    def module_row(row: dict, rank: int | None = None) -> str:
+        module, total = row["module"], sum(row["areas"].values())
+        gate_count = row.get("gate_findings", 0)
+        density = "–" if row.get("comment_density") is None else format(row["comment_density"], ".0%")
+        harms = by_harm(row)
+        segments = "".join(f'<span style="--w:{100 * harms[key] / largest_total:.3g}%;--c:var(--{key})" '
+                           f'title="{html.escape(HARM[key][0])}: {harms[key]}"></span>' for key in HARM if harms[key])
+        rank_cell = (f'<td class="num" title="Ranked by (changes + 1) × (build-rule findings + 1), then by name" '
+                     f'data-label="rank">{rank}</td>' if rank else '<td class="num" data-label="rank"></td>')
+        pick = start_with(module)
+        start = (f'<td class="start-with" data-label="start with"><a href="#causes?module={html.escape(module)}" '
+                 f'title="{html.escape(pick["rule"])}">{html.escape(cause_title(pick))} ({pick["modules"][module]})</a></td>'
+                 if pick else '<td class="start-with muted" data-label="start with">–</td>')
+        return (f'<tr {about("module:" + module, "module " + module, module)}>'
+                f'<th scope="row"><button type="button" class="link" data-module="{html.escape(module)}" '
+                f'title="Show the causes in {html.escape(module)} · comment lines {density} · '
+                f'{row.get("decision_comments", 0)} why comments">{html.escape(module)}</button></th>{rank_cell}'
+                f'<td class="num" data-label="recent changes">{row["churn"]}</td>'
+                f'<td class="num" data-label="test methods">{row["tests"]}</td>'
+                f'<td class="num" data-label="findings"><b>{gate_count}</b> · {total - gate_count}</td>'
+                f'<td class="harms" data-label="areas"><span class="track">{segments}</span></td>{start}'
+                f'<td>{agent_acts(("explain", "question"))}</td></tr>')
+
+    def module_table(body: str) -> str:
+        return ('<div class="scroll"><table class="grid stack"><thead><tr><th scope="col">Module</th>'
+                '<th scope="col">#</th><th scope="col">Recent changes</th><th scope="col">Test methods</th>'
+                '<th scope="col" title="Build-rule findings (gates) · findings read from the code (signals)">Findings'
+                '</th><th scope="col">By harm</th><th scope="col">Start with</th><th scope="col"></th></tr></thead>'
+                f'{body}</table></div>')
+
+    present = {key for row in rows for key, count in by_harm(row).items() if count}
+    legend = ('<p class="legend">' + "".join(f'<span><span class="sw" style="background:var(--{key})"></span>'
+                                             f'{html.escape(HARM[key][0])}</span>' for key in HARM if key in present)
+              + "</p>" if present else "")
+    grid = (module_table("".join(module_row(row, rank) for rank, row in enumerate(ranked_rows, 1))) if ranked_rows
+            else '<p class="meta">No module has findings.</p>')
+    if quiet:
+        grid += (f'<details class="quiet"><summary>{len(quiet)} {"module" if len(quiet) == 1 else "modules"} without '
+                 f'findings</summary>{module_table("".join(module_row(row) for row in quiet))}</details>')
+    if project:
+        held = sum(sum(row["areas"].values()) for row in project)
+        grid += (f'<details class="project"><summary>Project root and build · {held} '
+                 f'{"finding" if held == 1 else "findings"}</summary>'
+                 f'{module_table("".join(module_row(row) for row in project))}</details>')
+    totals = sorted((sum(row["areas"].values()) for row in ranked_rows), reverse=True)
+    insight = ""
+    if len(totals) >= 5:
+        whole, held, top = sum(totals), 0, 0
+        while held * 100 < 60 * whole:
+            held, top = held + totals[top], top + 1
+        if top <= max(1, len(totals) // 3):
+            insight = f'<p class="insight">{top} of {len(totals)} modules hold {held * 100 // whole}% of the findings.</p>'
 
     def card(order: int, entry: dict) -> str:
         """One cause: what one change fixes. Its rule's reason and its findings are drawn from RULES and FINDINGS when
@@ -3178,7 +3235,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 '<a href="#blind">See what and why</a></p></div>') + note
     elif other:
         note = banner(" ".join(other)) + note
-    busiest = rows[0]["module"] if rows else ""
+    busiest = ranked_rows[0]["module"] if ranked_rows else ""
     start_here = (f"Start with module {busiest}: it changes most and breaks most rules" if busiest
                   else "Nothing to start with")
 
@@ -3224,14 +3281,14 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     found_line = (f'{len(report["findings"])} findings in {len(grouped)} {"cause" if len(grouped) == 1 else "causes"}: '
                   f'{len(gates)} from the build\'s rules, {signals} read from the code.')
     if checked_count:
-        status = (f'<p class="status">Checked {checked_count} of {len(grouped)} causes: '
+        status = (f'<p class="status">Agent review: {checked_count} of {len(grouped)} causes checked: '
                   + " · ".join(f'<a href="#checked-{key}">{status_part(key, label)}</a>'
                                for key, label in verdict_groups if checked_by[key])
                   + (f'. <a href="#causes?review=open">{still_open} not checked yet</a>.' if still_open else ".")
                   + f' <span class="small">{html.escape(found_line)}</span></p>')
     else:
-        status = (f'<p class="status">{html.escape(found_line)} None checked against the code yet: '
-                  '<a href="#causes?review=open">see them all</a>.</p>')
+        status = ('<p class="status">Agent review: not started. <a href="#causes?review=open">See the causes</a>. '
+                  f'<span class="small">{html.escape(found_line)}</span></p>')
 
     test_rules = {group: defaultdict(list) for group in TEST_GROUPS}
     for entry in (entry for entry in grouped if HARM_OF[entry["area"]] == "t4"):
@@ -3296,16 +3353,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                    '<button type="button" id="pick-clear">Clear</button></div>'
                    f'{nullaway_preview_html(report.get("nullaway_preview"))}{filters}<div id="cause-list">{cards}</div>'
                    '<p class="meta" id="no-cause" hidden>No cause matches these filters.</p>')
-    modules_body = (f'<p class="lead">Recent changes counts commits in the last {report["days"]} days: a module that '
-                    f'changes often and breaks many rules is where a fix pays most.{ask_why(start_here)} Click a module '
-                    'to see its causes. Each column is shaded against its own largest count.</p>'
-                    '<div class="scroll"><table class="grid stack"><thead><tr><th scope="col">Module</th>'
-                    '<th scope="col">Recent changes</th><th scope="col">Test methods</th>'
-                    + "".join(f'<th scope="col">{"Flagged comments" if area == "comments" else area.capitalize()}</th>'
-                              for area in AREAS)
-                    + '<th scope="col">Comment lines</th><th scope="col" title="Comments that give a reason the code '
-                    'can\'t show">Why comments</th><th scope="col"></th></tr></thead>'
-                    f'{grid}</table></div>')
+    modules_body = (f'<p class="lead">The rank weighs recent changes (commits in the last {report["days"]} days) by '
+                    f'build-rule findings: a fix pays most where a module changes often and breaks many rules.'
+                    f'{ask_why(start_here)}</p>{insight}{legend}{grid}')
     apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
                   'Applying never breaks today\'s build: what fails today is recorded, and only new violations fail.</p>'
                   '<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part'
@@ -3326,12 +3376,13 @@ def render(report: dict, conclusions: dict | None = None) -> str:
               + panel("causes", "Findings", f"{total} findings in {len(grouped)} causes, worst harm first. Filter, search, "
                       "or hand several to an agent.", causes_body)
               + panel("tests", "Tests", "Tests that may not catch a bug, and what makes the suite slow.", tests_panel)
-              + panel("modules", "Modules", "Where the findings are, the busiest module first.", modules_body)
+              + panel("modules", "Modules", "Which module to start with, and the cause to fix there first. Click a "
+                      "module to see its causes.", modules_body)
               + panel("apply", "Set up the harness", "Choose which checks the build enforces from now on.", apply_body)
               + panel("blind", "Limits", "What this assessment read, and what it could not. Nothing here is a pass.",
                       blind_body))
     tabs = [("start", "Fix first", len(chosen)), ("causes", "Findings", len(grouped)), ("tests", "Tests", sum(found.values())),
-            ("modules", "Modules", len(rows)), ("apply", "Set up", ""), ("blind", "Limits", len(blind) + len(skipped) + len(todo))]
+            ("modules", "Modules", len(ranked_rows) + len(quiet)), ("apply", "Set up", ""), ("blind", "Limits", len(blind) + len(skipped) + len(todo))]
     nav = "".join(f'<button type="button" role="tab" id="tab-{key}" data-panel="{key}" aria-controls="{key}">{label}'
                   f'{f"<span class=c>{count}</span>" if count != "" else ""}</button>' for key, label, count in tabs)
     data = json.dumps({"AREA_DATA": area_data, "APPLY": apply_commands, "FINDINGS": listed, "RULES": reasons,

@@ -520,6 +520,17 @@ def report_of(findings: list[dict], tests: dict[str, int], note: str = "") -> di
             "modules": [{"module": module, "tests": count} for module, count in tests.items()]}
 
 
+def modules_report(findings: list[dict], churned: dict[str, int], density: dict | None = None) -> dict:
+    return {"project": "shop", "commit": "abc", "base_package": BASE, "generated": "now", "days": 90,
+            "build_note": "", "test_contexts": {}, "findings": findings, "work_items": assess.work_items(findings),
+            "modules": assess.summarise(findings, churned, density or {}, {})}
+
+
+def module_row(page: str, module: str) -> str:
+    """The grid row of one module on the Modules tab."""
+    return page.split(f'<tr data-about="module:{module}"')[1].split("</tr>")[0]
+
+
 class WorkItemTests(unittest.TestCase):
 
     def test_findings_group_by_rule_and_module_with_an_action_each(self):
@@ -1086,7 +1097,8 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn("localStorage.getItem('assess-agent-open')", page)
             self.assertIn('<table class="areas stack">', page)
             self.assertIn('<td class="num" data-label="Findings today">', page)
-            self.assertIn('<p class="status">Checked 1 of 1 causes: <a href="#checked-bug">1 bug</a>. ', page)
+            self.assertIn('<p class="status">Agent review: 1 of 1 causes checked: <a href="#checked-bug">1 bug</a>. ',
+                          page)
             self.assertIn('<h3 class="group" id="checked-bug">Bugs <span class="c">1</span></h3>', page)
             self.assertIn(f'<details class="checked-item" id="chk-{cause}"', page)
             self.assertIn('<details class="conclusion"><summary>Orders can&#x27;t be tested at a set time</summary>', page)
@@ -1382,11 +1394,95 @@ class ReportTests(unittest.TestCase):
         page = assess.render(report)
         self.assertIn(r'["a1", "orders", "Method <a> calls <\/script><b>"]', page)
         self.assertEqual(page.count("</script>"), 2)
-        self.assertIn('<td class="num" data-label="comment lines">–</td>', page)
+        self.assertIn("Show the causes in orders · comment lines 20% · 0 why comments", page)
+        self.assertIn("Show the causes in catalog · comment lines – · 0 why comments", page)
         self.assertIn('"REPORT_PATH": "/tmp/r/report.json"', page)
         self.assertIn('<p class="headline"><b>1 rule violation today, in orders</b>', page)
         self.assertNotIn("http", page.split("<body>")[1])
         json.dumps(report)
+
+    def test_modules_are_ranked_and_count_gates_before_signals(self):
+        findings = [finding("CodeRulesTests.x", "orders", 1), finding("CodeRulesTests.x", "orders", 2),
+                    finding("todo", "orders", 1, "signal"), finding("CodeRulesTests.x", "catalog", 1),
+                    finding("CodeRulesTests.x", "(root)", 1)]
+        page = assess.render(modules_report(findings, {"orders": 5, "catalog": 1}))
+        orders, catalog = module_row(page, "orders"), module_row(page, "catalog")
+        self.assertIn('data-label="rank">1<', orders)
+        self.assertIn('data-label="findings"><b>2</b> · 1<', orders)
+        self.assertIn('data-label="rank">2<', catalog)
+        self.assertIn("(changes + 1) × (build-rule findings + 1)", orders)
+        self.assertIn('aria-controls="modules">Modules<span class=c>2</span>', page)
+
+    def test_each_module_has_one_bar_scaled_to_the_largest_module(self):
+        findings = ([{**finding("ModuleBoundariesTests.x", "orders", number), "area": "modules"} for number in range(3)]
+                    + [finding("CodeRulesTests.x", "orders", 9), finding("CodeRulesTests.x", "catalog", 1),
+                       finding("CodeRulesTests.x", "catalog", 2)])
+        page = assess.render(modules_report(findings, {"orders": 1}, {"orders": {"lines": 50, "comments": 6,
+                                                                                  "decisions": 3}}))
+        orders, catalog = module_row(page, "orders"), module_row(page, "catalog")
+        self.assertIn('<span style="--w:75%;--c:var(--t2)" title="Blocks safe change: 3"></span>'
+                      '<span style="--w:25%;--c:var(--t4)" title="Tests can&#x27;t be trusted: 1"></span>', orders)
+        self.assertIn('<span style="--w:50%;--c:var(--t4)" title="Tests can&#x27;t be trusted: 2"></span>', catalog)
+        self.assertIn("comment lines 12% · 3 why comments", orders)
+        legend = page.split('<p class="legend">')[1].split("</p>")[0]
+        self.assertLess(legend.index("Blocks safe change"), legend.index("Tests can"))
+        self.assertNotIn("Can misbehave", legend)
+        self.assertNotIn('class="heat', page)
+
+    def test_start_with_prefers_a_confirmed_bug_then_an_improvement_then_the_largest_unchecked(self):
+        findings = ([finding("CodeRulesTests.a", "orders", 1)]
+                    + [finding("CodeRulesTests.b", "orders", number) for number in range(5)]
+                    + [finding("CodeRulesTests.c", "orders", number) for number in range(9)])
+        report = modules_report(findings, {"orders": 1})
+        ids = {entry["rule"]: entry["id"] for entry in assess.causes(findings)}
+        bug = {"id": ids["CodeRulesTests.a"], "verdict": "bug", "why": "The total goes negative."}
+        real = {"id": ids["CodeRulesTests.b"], "verdict": "real", "why": "Worth fixing."}
+        link = '<td class="start-with" data-label="start with"><a href="#causes?module=orders" title="{0}">{2} ({1})</a>'
+        # A confirmed bug is named by the agent's words, as its card is.
+        self.assertIn(link.format("CodeRulesTests.a", 1, "The total goes negative"),
+                      module_row(assess.render(report, {"checked": [bug, real]}), "orders"))
+        self.assertIn(link.format("CodeRulesTests.b", 5, "CodeRulesTests.b"),
+                      module_row(assess.render(report, {"checked": [real]}), "orders"))
+        self.assertIn(link.format("CodeRulesTests.c", 9, "CodeRulesTests.c"), module_row(assess.render(report), "orders"))
+
+    def test_start_with_skips_causes_the_agent_dismissed(self):
+        findings = [finding("CodeRulesTests.a", "catalog", 1), finding("CodeRulesTests.b", "catalog", 1)]
+        ids = {entry["rule"]: entry["id"] for entry in assess.causes(findings)}
+        checked = [{"id": ids["CodeRulesTests.a"], "verdict": "false-positive", "why": "Not here."},
+                   {"id": ids["CodeRulesTests.b"], "verdict": "guarded", "why": "Guarded."}]
+        page = assess.render(modules_report(findings, {}), {"checked": checked})
+        self.assertIn('<td class="start-with muted" data-label="start with">–</td>', module_row(page, "catalog"))
+
+    def test_a_few_modules_holding_most_findings_are_named_above_the_table(self):
+        sizes = {"m1": 40, "m2": 40, "m3": 5, "m4": 5, "m5": 5, "m6": 5}
+        findings = [finding("CodeRulesTests.x", module, number) for module, size in sizes.items()
+                    for number in range(size)]
+        self.assertIn('<p class="insight">2 of 6 modules hold 80% of the findings.</p>',
+                      assess.render(modules_report(findings, {})))
+
+    def test_no_concentration_line_when_findings_are_spread_or_modules_few(self):
+        spread = [finding("CodeRulesTests.x", f"m{module}", 1) for module in range(6)]
+        few = [finding("CodeRulesTests.x", f"m{module}", number) for module in range(3) for number in range(module * 9 + 1)]
+        root = [finding("CodeRulesTests.x", "(root)", 1)]
+        for findings in (spread, few, root):
+            self.assertNotIn('class="insight"', assess.render(modules_report(findings, {})))
+
+    def test_quiet_modules_and_project_rows_fold_under_the_table(self):
+        findings = [finding("CodeRulesTests.x", "orders", 1), finding("CodeRulesTests.x", "(root)", 1),
+                    finding("CodeRulesTests.x", "(build)", 1)]
+        page = assess.render(modules_report(findings, {"orders": 1, "catalog": 4}))
+        main, rest = page.split('<section class="panel" id="modules"')[1].split("</table>", 1)
+        self.assertIn('data-module="orders"', main)
+        for folded in ("catalog", "(root)", "(build)"):
+            self.assertNotIn(f'data-module="{folded}"', main)
+        quiet = rest.split('<details class="quiet"><summary>1 module without findings</summary>')[1].split("</details>")[0]
+        self.assertIn('data-module="catalog"', quiet)
+        project = rest.split('<details class="project"><summary>Project root and build · 2 findings</summary>')[1]
+        project = project.split("</details>")[0]
+        self.assertIn('data-module="(root)"', project)
+        self.assertIn('data-module="(build)"', project)
+        self.assertNotIn('data-label="rank">1<', project)
+        self.assertNotIn('<details class="quiet"', assess.render(modules_report(findings, {"orders": 1})))
 
     def test_the_null_fix_preview_opens_on_a_click_and_shows_the_diff_and_a_caller(self):
         findings = [{"id": "n1", "kind": "gate", "area": "null-safety", "module": "orders", "rule": "NullAway",
@@ -1482,8 +1578,9 @@ class ReportTests(unittest.TestCase):
                       '<td><a href="#f-t1">Open its cause</a></td></tr>', page)
         self.assertNotIn('data-search="test-without-assertion">Show causes', page)
         # The units once: gates and signals add up to the findings, grouped into causes, none reviewed yet.
-        self.assertIn('<p class="status">4 findings in 2 causes: 3 from the build&#x27;s rules, 1 read from the code. '
-                      'None checked against the code yet: <a href="#causes?review=open">see them all</a>.</p>', page)
+        self.assertIn('<p class="status">Agent review: not started. <a href="#causes?review=open">See the causes</a>. '
+                      '<span class="small">4 findings in 2 causes: 3 from the build&#x27;s rules, 1 read from the code.'
+                      '</span></p>', page)
         self.assertNotIn('review=bug', page.split('<main')[0])
         self.assertIn("<p>No cause has been checked against the code yet.", page)
         self.assertIn('Part not assessed: observability', assess.render({**report, "boot_version": "3.5.0"}))
