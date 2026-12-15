@@ -35,10 +35,11 @@ jobs:
           java-version: ${{ matrix.java }}
       # The harness adds dependencies to the sample's pom, so the key covers what declares them. On a new key,
       # restore-keys starts from the last cache and only the new dependencies come from Maven Central.
-      - uses: actions/cache@v6
+      - id: maven-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: harness-maven-${{ hashFiles('tests/harness-sample/project/pom.xml', 'plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/apply_harness.py', 'plugins/springboot-architecture/skills/spring-boot-team-harness/assets/pom/*.xml') }}
+          key: harness-maven-all-${{ hashFiles('tests/harness-sample/project/pom.xml', 'plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/apply_harness.py', 'plugins/springboot-architecture/skills/spring-boot-team-harness/assets/pom/*.xml') }}
           restore-keys: harness-maven-
       - uses: actions/setup-python@v6
         with:
@@ -53,6 +54,13 @@ jobs:
           tar xzf "$RUNNER_TEMP/mvnd.tar.gz" -C "$RUNNER_TEMP"
           echo "MVN=$RUNNER_TEMP/$mvnd/bin/mvnd" >> "$GITHUB_ENV"
       - run: tests/harness-sample/check.sh ${{ matrix.nullaway }}
+      # Only the "all" run plants every case, so only it downloads every dependency; a cache saved by whichever job
+      # finished first missed some, and the "all" jobs fetched them from Maven Central on each run.
+      - if: matrix.nullaway == 'all' && matrix.java == '25' && steps.maven-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}
 
   gradle:
     strategy:
