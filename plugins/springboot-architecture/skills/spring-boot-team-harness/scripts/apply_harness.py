@@ -76,7 +76,7 @@ AREA_OF_RULE = {"timeComesFromAClock": "determinism", "threadsComeFromTheExecuto
                 "entryPointsAreNotTimedByHand": "observability", "openTelemetryComesFromBoot": "observability",
                 "codeLogsInsteadOfPrinting": "observability", "exceptionsGoToTheLogger": "observability"}
 AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", "UnusedCodeTests": "design",
-                 "BuildSetupTests": "correctness"}
+                 "BuildSetupTests": "correctness", "ConfigurationKeysTests": "correctness"}
 # These check the build, not the code: every install keeps their rules outside the tests area, whatever --areas says.
 ALWAYS_INSTALLED = {"BuildSetupTests"}
 # --boot3, for assess.py on a project not yet on Boot 4: rules that only hold on Boot 4, and the last Spring Modulith

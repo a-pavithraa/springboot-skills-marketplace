@@ -168,6 +168,20 @@ class GateFindingTests(unittest.TestCase):
         self.assertEqual(["build.gradle: test.forkEvery=1 starts a new JVM for every test class"],
                          [finding["detail"] for finding in findings])
 
+    def test_configuration_key_failures_are_findings_too(self):
+        log = ("[ERROR]   ConfigurationKeysTests.shippedConfigHasNoStandInDefaults:122 [A shipped config file defaults "
+               "to a stand-in] \n"
+               "Expecting empty but was: [\"application.yml: spring.datasource.password falls back to changeme when "
+               "DB_PASSWORD is unset\"]\n"
+               "ConfigurationKeysTests > everyBootKeyIsDefinedAndCurrent() FAILED\n"
+               "    Expecting empty but was: [\"application.yml: server.prot is defined by no dependency\"]\n")
+        findings = assess.build_setup_findings(log, self.root, BASE)
+        self.assertEqual(["ConfigurationKeysTests.shippedConfigHasNoStandInDefaults",
+                          "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent"],
+                         [finding["rule"] for finding in findings])
+        self.assertEqual("application.yml: server.prot is defined by no dependency", findings[1]["detail"])
+        self.assertTrue(assess.rule_catalog()["ConfigurationKeysTests.shippedConfigKeepsActuatorPrivate"]["why"])
+
     def test_a_passing_build_setup_run_has_no_findings(self):
         self.assertEqual([], assess.build_setup_findings("[INFO] Tests run: 10, Failures: 0\n", self.root, BASE))
 
@@ -185,7 +199,7 @@ class GateFindingTests(unittest.TestCase):
         self.assertEqual(findings[0]["id"], again[0]["id"])
 
     def test_a_build_setup_run_that_did_not_finish_is_incomplete_not_zero(self):
-        self.assertIn("BuildSetupTests didn't run", assess.build_setup_note("[ERROR] COMPILATION ERROR\n", 1))
+        self.assertIn("ConfigurationKeysTests didn't run", assess.build_setup_note("[ERROR] COMPILATION ERROR\n", 1))
         self.assertEqual("", assess.build_setup_note(self.MAVEN_BUILD_SETUP, 1))
         self.assertEqual("", assess.build_setup_note("[INFO] Tests run: 10, Failures: 0\n", 0))
 
@@ -682,6 +696,31 @@ class CauseTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             assess.show(self.report, "C-nothing")
 
+    def test_the_counts_start_from_causes_since_one_cause_is_one_fix(self):
+        self.assertEqual("5 causes behind 7 gate findings, 0 signals, 2 modules.", assess.count_line(self.report))
+        self.assertIn(": 5 causes behind 7 gate findings", assess.brief(self.report))
+
+    def test_undeclared_modules_turn_boundary_findings_into_a_decision_not_a_count(self):
+        undeclared = {**self.report, "module_api_declared": False}
+        note = assess.module_api_note(undeclared)
+        self.assertIn("No module declares its API", note)
+        self.assertIn("the 3 module-boundary findings are mostly types used across modules", note)
+        self.assertIn("the most used: Audit (2), Page (1).", note)
+        self.assertIn("NOTE: No module declares its API", assess.brief(undeclared))
+        self.assertEqual("", assess.module_api_note(self.report), "a report from before the field reads as declared")
+        self.assertEqual("", assess.module_api_note({**self.report, "module_api_declared": True}))
+
+    def test_a_module_declares_its_api_with_an_annotation_in_package_info(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        info = root / "src/main/java/com/acme/shop/orders/package-info.java"
+        info.parent.mkdir(parents=True)
+        info.write_text("package com.acme.shop.orders;\n", encoding="utf-8")
+        self.assertFalse(assess.module_api_declared(root))
+        info.write_text("@org.springframework.modulith.ApplicationModule(allowedDependencies = \"catalog\")\n"
+                        "package com.acme.shop.orders;\n", encoding="utf-8")
+        self.assertTrue(assess.module_api_declared(root))
+
 
 def with_contexts(report: dict, *shapes: tuple[list[str], list[str]]) -> dict:
     full = [{"classes": classes, "settings": settings} for classes, settings in shapes]
@@ -696,15 +735,17 @@ class BuildSetupRunTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root, True)
         pom = "<project><arg>-Xplugin:ErrorProne -Xep:NullAway:ERROR</arg></project>\n"
         (root / "pom.xml").write_text(pom, encoding="utf-8")
-        seen = []
+        seen, commands = [], []
 
         def run(command, cwd, env=None):
             seen.append((root / "pom.xml").read_text(encoding="utf-8"))
+            commands.append(command)
             return subprocess.CompletedProcess(command, 0, "", "")
 
         with mock.patch.object(assess, "run", run):
             assess.run_build_setup(root)
         self.assertIn("-XepDisableAllChecks", seen[0], "Error Prone's other checks stop the compile otherwise")
+        self.assertIn("-Dtest=BuildSetupTests,ConfigurationKeysTests", commands[0])
         self.assertEqual(pom, (root / "pom.xml").read_text(encoding="utf-8"), "the pom is put back")
 
 
