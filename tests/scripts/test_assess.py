@@ -670,7 +670,7 @@ class ContextStatisticsTests(unittest.TestCase):
     FIXTURES = Path(__file__).parent / "fixtures"
 
     def test_context_statistics_reads_the_real_maven_log(self):
-        log = (self.FIXTURES / "context-cache.log").read_text(encoding="utf-8")
+        log = (self.FIXTURES / "context-cache.txt").read_text(encoding="utf-8")
         measured = assess.context_statistics([("console", log)])
         self.assertEqual({key: measured[key] for key in ("status", "cache_misses", "hits", "caches")},
                          {"status": "complete", "cache_misses": 3, "hits": 86, "caches": 1})
