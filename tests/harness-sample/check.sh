@@ -40,6 +40,47 @@ expect_failure() {
   reset
 }
 
+# Mistakes for different rules share one build: it must fail with a line matching each check's pattern.
+expect_failures() {  # Maven arguments, --, then name and pattern pairs
+  local args=()
+  while [ "$1" != -- ]; do args+=("$1"); shift; done
+  shift
+  if "$MVN" -B "${args[@]}" > out.log 2>&1; then
+    while [ $# -gt 0 ]; do fail "$1: build passed"; shift 2; done
+  else
+    local missed=0
+    while [ $# -gt 0 ]; do
+      if grep -Eq "$2" out.log; then pass "$1"; else fail "$1: no line matched"; missed=1; fi
+      shift 2
+    done
+    [ "$missed" -eq 0 ] || tail -40 out.log
+  fi
+  reset
+}
+
+# Allowed variants for different rules share one build: it must pass. A check fails when its pattern, what its rule
+# prints on a wrong rejection, appears; a failure none of them explains fails them all.
+expect_passes() {  # Maven arguments, --, then name and pattern pairs
+  local args=()
+  while [ "$1" != -- ]; do args+=("$1"); shift; done
+  shift
+  if "$MVN" -B "${args[@]}" > out.log 2>&1; then
+    while [ $# -gt 0 ]; do pass "$1"; shift 2; done
+  else
+    local explained=0 pairs=("$@")
+    while [ $# -gt 0 ]; do
+      if grep -Eq "$2" out.log; then fail "$1: rejected"; explained=1; fi
+      shift 2
+    done
+    if [ "$explained" -eq 0 ]; then
+      set -- "${pairs[@]}"
+      while [ $# -gt 0 ]; do fail "$1: build failed for another reason"; shift 2; done
+    fi
+    tail -40 out.log
+  fi
+  reset
+}
+
 if "$MVN" -B verify > out.log 2>&1; then pass "clean project: verify passes"; else fail "clean project: verify failed"; tail -60 out.log; fi
 reset
 
@@ -1946,15 +1987,13 @@ git reset -q --hard "$parallel_base" && git clean -qfd
 # parallel block end
 
 echo "spring.aplication.name=typo" >> src/main/resources/application.properties
-expect_failure "ConfigurationKeysTests: unknown key" 'spring\.aplication\.name' test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false
-
 printf 'payments.mode=${PAYMENTS_MODE:fake}\n' > src/main/resources/application-local.properties
-if "$MVN" -B test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
-  pass "ConfigurationKeysTests: a stand-in default in a local profile is allowed"
-else fail "ConfigurationKeysTests: a stand-in default in a local profile was rejected"; tail -40 out.log; fi
 printf 'payments.mode=${PAYMENTS_MODE:fake}\n' >> src/main/resources/application.properties
-expect_failure "ConfigurationKeysTests: a stand-in default in shipped config" 'payments.mode falls back to fake' \
-  test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false
+printf 'management.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties
+expect_failures test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "ConfigurationKeysTests: unknown key" 'spring\.aplication\.name' \
+  "ConfigurationKeysTests: a stand-in default in shipped config" 'payments.mode falls back to fake' \
+  "ConfigurationKeysTests: env exposed on the public port" 'exposes env'
 
 mkdir -p src/main/java/com/acme/shop/catalog/internal
 printf 'package com.acme.shop.catalog.internal;\n\npublic class Discounts {\n    public static int percent() {\n        return 5;\n    }\n}\n' \
@@ -2001,14 +2040,6 @@ event_registry() {
   perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-starter-jdbc</artifactId></dependency>|' pom.xml
 }
 event_registry
-expect_failure "BuildSetupTests: the event publication registry keeps completed publications" \
-  'event_publication table grows' test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
-event_registry
-printf 'spring.modulith.events.completion-mode=delete\n' >> src/main/resources/application.properties
-if build_setup; then pass "BuildSetupTests: completion-mode=delete removes completed publications"
-else fail "BuildSetupTests: completion-mode=delete was rejected"; tail -40 out.log; fi
-reset
-event_registry
 printf 'package com.acme.shop.orders;\n\nimport java.time.Duration;\nimport org.springframework.modulith.events.CompletedEventPublications;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass EventCleanup {\n    private final CompletedEventPublications completed;\n\n    EventCleanup(CompletedEventPublications completed) {\n        this.completed = completed;\n    }\n\n    @Scheduled(cron = "0 0 3 * * *")\n    void purge() {\n        completed.deletePublicationsOlderThan(Duration.ofDays(7));\n    }\n}\n' \
   > src/main/java/com/acme/shop/orders/EventCleanup.java
 printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\n' >> src/main/resources/application.properties
@@ -2016,12 +2047,6 @@ if build_setup; then pass "BuildSetupTests: a job that deletes old completed pub
 else fail "BuildSetupTests: a job that deletes old completed publications was rejected"; tail -40 out.log; fi
 reset
 
-# A class that only names TaskScheduler in a comment and a string still leaves Boot's one thread in charge.
-jobs '@Scheduled(cron = "0 0 * * * *")'
-printf 'package com.acme.shop.orders;\n\n// Not a TaskScheduler.\nclass Notes {\n    String note = "TaskScheduler";\n}\n' > src/main/java/com/acme/shop/orders/Notes.java
-expect_failure "BuildSetupTests: two @Scheduled jobs on one scheduler thread, named" \
-  '2 @Scheduled jobs \(Jobs.prices\(\), Jobs.stock\(\)\), and Boot runs them all on one scheduler thread' \
-  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
 for setting in 'spring.task.scheduling.pool.size=2' 'spring.task.scheduling.pool.size=${JOBS_POOL:4}' \
     'spring.threads.virtual.enabled=true'; do
   jobs '@Scheduled(cron = "0 0 * * * *")'
@@ -2041,12 +2066,6 @@ expect_failure "BuildSetupTests: virtual threads with a fixedDelay job" "virtual
 jobs '// @Scheduled(cron = "0 0 * * * *")'
 if build_setup; then pass "BuildSetupTests: a @Scheduled in a comment is not a job"
 else fail "BuildSetupTests: a @Scheduled in a comment counted as a job"; tail -40 out.log; fi
-reset
-jobs '@Scheduled(cron = "0 0 * * * *")'
-printf 'package com.acme.shop.orders;\n\nimport org.springframework.context.annotation.Bean;\nimport org.springframework.context.annotation.Configuration;\nimport org.springframework.scheduling.TaskScheduler;\nimport org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;\n\n@Configuration\nclass SchedulerConfig {\n    @Bean\n    TaskScheduler taskScheduler() {\n        return new ThreadPoolTaskScheduler();\n    }\n}\n' \
-  > src/main/java/com/acme/shop/orders/SchedulerConfig.java
-if build_setup; then pass "BuildSetupTests: the project's own TaskScheduler bean"
-else fail "BuildSetupTests: the project's own TaskScheduler bean was ignored"; tail -40 out.log; fi
 reset
 
 # seed block begin
@@ -2076,39 +2095,44 @@ reset
 surefire() {  # configuration
   perl -0pi -e "s|(<plugins>)|\$1\n      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration>$1</configuration></plugin>|" pom.xml
 }
+# Mistakes for six different BuildSetupTests rules in one build, then the variants each rule allows in another.
+event_registry
+# A class that only names TaskScheduler in a comment and a string still leaves Boot's one thread in charge.
+jobs '@Scheduled(cron = "0 0 * * * *")'
+printf 'package com.acme.shop.orders;\n\n// Not a TaskScheduler.\nclass Notes {\n    String note = "TaskScheduler";\n}\n' > src/main/java/com/acme/shop/orders/Notes.java
 surefire '<reuseForks>false</reuseForks>'
-expect_failure "BuildSetupTests: a JVM per test class" 'maven-surefire-plugin reuseForks=false starts a new JVM for every test class' \
-  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>|' pom.xml
-expect_failure "BuildSetupTests: H2 in the tests, PostgreSQL in production" 'the tests run on h2 while production runs postgresql' \
-  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
 mkdir -p src/main/resources/db/migration src/test/resources
 printf 'create table orders (id bigint primary key);\n' > src/main/resources/db/migration/V1__init.sql
 printf 'spring.flyway.enabled=false\n' > src/test/resources/application-test.properties
-expect_failure "BuildSetupTests: migrations off in the tests" 'spring.flyway.enabled=false runs the tests with no migrations' \
-  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
-surefire '<forkCount>2</forkCount><reuseForks>true</reuseForks>'
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>|' pom.xml
-if build_setup; then pass "BuildSetupTests: reused forks and an application that runs on H2"
-else fail "BuildSetupTests: reused forks or an H2 application were rejected"; tail -40 out.log; fi
-reset
-# The seeded @IntegrationTest needs Boot's RestTestClient module, which exists only for tests.
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>|' pom.xml
-if build_setup; then pass "BuildSetupTests: Boot's test-only RestTestClient module in test scope"
-else fail "BuildSetupTests: Boot's test-only RestTestClient module was rejected"; grep -E "is on the test classpath only" out.log | head -3; fi
-reset
-# build-setup test block end
-
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>|' pom.xml
-if "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then pass "BuildSetupTests: a test-only HTTP client the application doesn't use is allowed"
-else fail "BuildSetupTests: a test-only HTTP client the application doesn't use was rejected"; tail -40 out.log; fi
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>|' pom.xml
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>|' pom.xml
 printf 'package com.acme.shop.catalog;\n\nclass PriceFeed {\n    PriceFeed(org.springframework.web.client.RestClient.Builder builder) {}\n}\n' > src/main/java/com/acme/shop/catalog/PriceFeed.java
-expect_failure "BuildSetupTests: a test-only HTTP client the application builds a client with" 'spring-boot-starter-restclient is on the test classpath only' \
-  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
+expect_failures test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "BuildSetupTests: the event publication registry keeps completed publications" 'event_publication table grows' \
+  "BuildSetupTests: two @Scheduled jobs on one scheduler thread, named" \
+    '2 @Scheduled jobs \(Jobs.prices\(\), Jobs.stock\(\)\), and Boot runs them all on one scheduler thread' \
+  "BuildSetupTests: a JVM per test class" 'maven-surefire-plugin reuseForks=false starts a new JVM for every test class' \
+  "BuildSetupTests: H2 in the tests, PostgreSQL in production" 'the tests run on h2 while production runs postgresql' \
+  "BuildSetupTests: migrations off in the tests" 'spring.flyway.enabled=false runs the tests with no migrations' \
+  "BuildSetupTests: a test-only HTTP client the application builds a client with" \
+    'spring-boot-starter-restclient is on the test classpath only'
 
-printf 'management.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties
-expect_failure "ConfigurationKeysTests: env exposed on the public port" 'exposes env' test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false
+event_registry
+printf 'spring.modulith.events.completion-mode=delete\n' >> src/main/resources/application.properties
+jobs '@Scheduled(cron = "0 0 * * * *")'
+printf 'package com.acme.shop.orders;\n\nimport org.springframework.context.annotation.Bean;\nimport org.springframework.context.annotation.Configuration;\nimport org.springframework.scheduling.TaskScheduler;\nimport org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;\n\n@Configuration\nclass SchedulerConfig {\n    @Bean\n    TaskScheduler taskScheduler() {\n        return new ThreadPoolTaskScheduler();\n    }\n}\n' \
+  > src/main/java/com/acme/shop/orders/SchedulerConfig.java
+surefire '<forkCount>2</forkCount><reuseForks>true</reuseForks>'
+# The seeded @IntegrationTest needs Boot's RestTestClient module, which exists only for tests.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>|' pom.xml
+expect_passes test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "BuildSetupTests: completion-mode=delete removes completed publications" 'event_publication table grows' \
+  "BuildSetupTests: the project's own TaskScheduler bean" 'one scheduler thread' \
+  "BuildSetupTests: reused forks and an application that runs on H2" 'starts a new JVM|the tests run on h2' \
+  "BuildSetupTests: Boot's test-only RestTestClient module in test scope" 'spring-boot-resttestclient is on the test classpath only' \
+  "BuildSetupTests: a test-only HTTP client the application doesn't use is allowed" \
+    'spring-boot-starter-restclient is on the test classpath only'
+# build-setup test block end
 
 printf 'server.port=8080\nmanagement.server.port=8080\nmanagement.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties
 expect_failure "ConfigurationKeysTests: management port equal to server port" 'exposes env' test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false
@@ -2119,10 +2143,11 @@ expect_failure "ConfigurationKeysTests: management port the file doesn't decide"
 printf 'server.port=${PORT}\nmanagement.server.port=9090\nmanagement.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties
 expect_failure "ConfigurationKeysTests: server port the file doesn't decide" 'exposes env' test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false
 
+printf 'payments.mode=${PAYMENTS_MODE:fake}\n' > src/main/resources/application-local.properties
 printf 'management.server.port=9090\nmanagement.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties
-if "$MVN" -B test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then pass "ConfigurationKeysTests: a separate management port is allowed"
-else fail "ConfigurationKeysTests: a separate management port was rejected"; tail -40 out.log; fi
-reset
+expect_passes test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "ConfigurationKeysTests: a stand-in default in a local profile is allowed" 'payments.mode falls back' \
+  "ConfigurationKeysTests: a separate management port is allowed" 'exposes env'
 
 cat > src/test/java/com/acme/shop/LeakyTests.java <<'JAVA'
 package com.acme.shop;
