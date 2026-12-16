@@ -1144,6 +1144,12 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('class="area" value="observability" aria-label', page)
             self.assertIn("APPLY.apply + ' --areas ' + chosen.join(',')", page)
             self.assertIn("$('apply-copy').disabled = !chosen.length;", page)
+            self.assertIn('"replace": false, "built": true}', page)
+            self.assertIn("APPLY.replace && left.length ? ' --replace-areas' : ''", page)
+            # On a project the harness is installed in, the ticks name the whole set, as the installed pack is ticked.
+            harnessed = assess.render({**report, "harnessed": True, "observability_installed": True})
+            self.assertIn('"replace": true, "built": true}', harnessed)
+            self.assertIn('class="area" value="observability" checked', harnessed)
             self.assertIn('"determinism": {"findings": 1, "fix": 0, "kept": 0,', page)
             self.assertIn("(fix ? fix + (fix === 1 ? ' finding has' : ' findings have') + ' no record", page)
             setup = {"id": "b1", "kind": "gate", "area": "correctness", "module": "(build)",
@@ -1176,6 +1182,8 @@ class ApplyPanelTests(unittest.TestCase):
             unbuilt = assess.render({**report, "build_note": "no build wrapper", "build_warning": ""})
             self.assertNotIn("<b>0 of 1</b>", unbuilt)
             self.assertIn("<b>not run</b>", unbuilt)
+            self.assertIn('"replace": false, "built": false}', unbuilt)
+            self.assertIn("whether it passes is unknown", unbuilt)
             self.assertIn("Not assessed: the build didn&#x27;t run.", unbuilt)
             self.assertNotIn("frozen in archunit_store", unbuilt)
             boot3 = assess.render({**report, "boot_version": "3.5.0"})
@@ -1742,7 +1750,9 @@ class ReportTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         write(root, {"src/main/java/com/acme/shop/ShopApplication.java":
                      "package com.acme.shop;\n\n@SpringBootApplication\nclass ShopApplication {}\n",
-                     "src/main/java/com/acme/shop/orders/A.java": "package com.acme.shop.orders;\n// TODO later\nclass A {}\n"})
+                     "src/main/java/com/acme/shop/orders/A.java": "package com.acme.shop.orders;\n// TODO later\nclass A {}\n",
+                     "src/test/java/com/acme/shop/CodeRulesTests.java":
+                         "package com.acme.shop;\n\nclass CodeRulesTests {\n    @Test\n    void timeComesFromAClock() {\n        RULE.check(CLASSES);\n    }\n}\n"})
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"],
@@ -1762,6 +1772,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([finding["rule"] for finding in report["findings"]], ["workaround-comment"])
         self.assertEqual(["src/main/java/com/acme/shop/orders/A.java"],
                          [finding["detail"].split(":")[0] for finding in report["findings"]])
+        self.assertTrue(report["harnessed"])
         self.assertFalse((out / "report.html").exists())
         self.assertIn("write " + str(out.resolve() / "conclusions.json") + " with a verdict for each", result.stdout)
         status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout
