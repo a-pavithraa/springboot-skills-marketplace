@@ -1106,6 +1106,25 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("opentelemetry", patched)
         self.assertFalse((root / "compose.observability.yml").exists())
 
+    def test_a_boot3_build_gets_boot3_mode_without_the_flag(self):
+        root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>3.5.6</version>"))
+        self.assertEqual(self.run_script(root, "--boot3").returncode, 0)
+        # A plain rerun, as an agent adding one check would run it, keeps Boot 3's versions and rules.
+        result = self.run_script(root, "--observability")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Spring Boot 3.5.6: Spring Modulith 1.4, no observability pack", result.stdout)
+        patched = (root / "pom.xml").read_text(encoding="utf-8")
+        self.assertIn("<spring-modulith.version>1.4.14</spring-modulith.version>", patched)
+        self.assertNotIn("opentelemetry", patched)
+        tests = root / "src/test/java/com/acme/orders"
+        self.assertNotIn("void jsonUsesJackson3()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+        self.assertNotIn("void flywayMigrationsRun()", (tests / "BuildSetupTests.java").read_text(encoding="utf-8"))
+        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(patched, (root / "pom.xml").read_text(encoding="utf-8"))
+        # A Boot version the installer can't read isn't taken for Boot 3.
+        unread = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>${boot.version}</version>"))
+        self.assertNotIn("Spring Boot", self.run_script(unread).stdout)
+
     def test_unmanaged_versions_follow_the_boot_line(self):
         root = self.project(STANDARD)
         self.run_script(root, "--observability")

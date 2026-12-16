@@ -82,8 +82,8 @@ AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", 
 # These check the build and its config, not the code: every install keeps their rules outside the tests area, whatever
 # --areas says.
 ALWAYS_INSTALLED = {"BuildSetupTests", "ConfigurationKeysTests"}
-# --boot3, for assess.py on a project not yet on Boot 4: rules that only hold on Boot 4, and the last Spring Modulith
-# that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
+# Boot 3 mode, for a build that declares Spring Boot 3 or with --boot3: no rules that only hold on Boot 4, and the last
+# Spring Modulith that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
 BOOT4_ONLY_RULES = frozenset({"jsonUsesJackson3", "flywayMigrationsRun"})
 BOOT3_MODULITH = "1.4.14"
 # Versions built for each Boot 4 line, which Boot itself doesn't manage (Maven Central, December 2026). Spring
@@ -1175,9 +1175,17 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     script_path = project / GRADLE_SCRIPT
     boot_version = boot_version_of(declared, gradle)
     pins = PINS_FOR_BOOT.get(tuple(version_key(boot_version)[:2]), {})
+    # Read on every run, so a rerun without --boot3 doesn't move a Boot 3 project onto Boot 4's versions and rules.
+    detected = not boot3 and 0 < len(version_key(boot_version)) and version_key(boot_version)[0] < 4
+    boot3 = boot3 or detected
+    if boot3:
+        observability = False
     # CI, Claude Code settings and hooks only work at the repository root, which can be above the build's folder.
     root = repository_root(project)
     changes = Changes(project, root, dry_run)
+    if detected:
+        changes.lines.append(f"{'note':8} Spring Boot {boot_version}: Spring Modulith 1.4, no observability pack, and none "
+                             "of the rules that only hold on Boot 4")
     # A rerun without --modules or --observability keeps the last install's choice: saved in the lock, or for a lock
     # from before that, read from the module files it owns and the pack's docs.
     folder = project.relative_to(root).as_posix() if root != project else ""
@@ -1565,8 +1573,8 @@ def main():
                         help="With --areas on a rerun: install exactly the parts named, removing the rules of the "
                              "others, and switch off modules, observability and full NullAway unless named")
     parser.add_argument("--boot3", action="store_true",
-                        help="For assess.py on a Spring Boot 3 project: Spring Modulith 1.4, no observability pack, "
-                             "and none of the rules that only hold on Boot 4. Migrate to Boot 4 before applying")
+                        help="Spring Modulith 1.4, no observability pack, and none of the rules that only hold on Boot "
+                             "4; on by itself when the build declares Spring Boot 3")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     areas = None
