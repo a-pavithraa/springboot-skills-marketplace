@@ -53,9 +53,9 @@ MODULITH_STORE = "src/test/resources/modulith_store"
 ARCHUNIT_STORE = "src/test/resources/archunit_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
-from apply_harness import AREAS as INSTALLABLE, RULE_METHOD, RULE_TEST_FILES, rule_area  # noqa: E402
+from apply_harness import AREAS as INSTALLABLE, RULE_METHOD, RULE_TEST_FILES, always_installed, rule_area  # noqa: E402
 import jev  # noqa: E402
-from baseline import nullaway_only  # noqa: E402
+from baseline import NEVER_RECORDED, nullaway_only  # noqa: E402
 
 AREAS = (*INSTALLABLE, "comments")
 AREA_ABOUT = {
@@ -2382,17 +2382,22 @@ document.documentElement.classList.add('js');
   function choose() {
     const chosen = boxes.filter(box => box.checked).map(box => box.value);
     const left = boxes.filter(box => !box.checked).map(box => box.value);
-    let frozen = 0, marked = 0;
+    // Build and config-key findings count even when their part is unticked, since those rules are installed anyway.
+    let frozen = 0, marked = 0, fix = Object.values(AREA_DATA).reduce((sum, data) => sum + data.kept, 0);
     const modules = new Set();
     chosen.forEach(area => {
       const data = AREA_DATA[area];
-      if (area === 'null-safety') marked += data.findings; else frozen += data.findings;
+      if (area === 'null-safety') marked += data.findings; else frozen += data.findings - data.fix - data.kept;
+      fix += data.fix;
       data.modules.forEach(module => modules.add(module));
     });
     $('impact').textContent = !chosen.length ? 'Pick at least one part to apply.'
       : 'Applying ' + chosen.length + ' of ' + boxes.length + ' parts records ' + frozen + ' of today’s violations'
         + (chosen.includes('null-safety') ? ' and marks the failing methods of ' + marked + ' classes @NullUnmarked' : '')
-        + ', across ' + modules.size + ' modules. The build still passes; only new violations fail it.'
+        + ', across ' + modules.size + ' modules. '
+        + (fix ? fix + (fix === 1 ? ' finding has' : ' findings have') + ' no record, so the build fails until '
+                 + (fix === 1 ? 'it is' : 'they are') + ' fixed: see Findings.'
+               : 'The build still passes; only new violations fail it.')
         + (left.length ? ' Left out: ' + left.join(', ') + '.' : '');
     $('apply-command').textContent = chosen.length
       ? APPLY.apply + ' --areas ' + chosen.join(',') + ' && ' + APPLY.baseline : '';
@@ -2833,7 +2838,19 @@ def violations(count: int) -> str:
     return "violation is" if count == 1 else f"{count} violations are"
 
 
-def effect(area: str, found: int, rules: int, assessed: bool = True) -> str:
+def fails_until_fixed(finding: dict) -> bool:
+    """A finding the record can't hold, so the build fails on it after applying until it is fixed."""
+    test_class, _, rule = finding["rule"].partition(".")
+    return test_class in UNRECORDED_TESTS or rule in NEVER_RECORDED
+
+
+def installed_whatever_is_chosen(finding: dict) -> bool:
+    """ConfigurationKeysTests and BuildSetupTests' build rules go in under any --areas."""
+    test_class, _, rule = finding["rule"].partition(".")
+    return always_installed(test_class, rule)
+
+
+def effect(area: str, found: int, rules: int, assessed: bool = True, fix: int = 0) -> str:
     """What applying one part of the harness does to the project, in the reader's words."""
     if not assessed:
         return ("Not assessed: this part needs Spring Boot 4, so nothing is recorded for it yet."
@@ -2847,9 +2864,12 @@ def effect(area: str, found: int, rules: int, assessed: bool = True) -> str:
                 "@NullUnmarked on their failing methods. Left out, NullAway checks only packages you mark @NullMarked.")
     if area == "comments":
         return "Nothing to install: these are heuristics. Hand them to fix-audit to prune or encode."
-    today = (f"Today's {violations(found)} frozen in archunit_store; a new one fails the build." if found
-             else "Nothing breaks them today; a new violation fails the build.")
-    return (f"Adds {rules} rules. {today}"
+    recorded = found - fix
+    today = (f"Today's {violations(recorded)} frozen in archunit_store; a new one fails the build." if recorded
+             else "Nothing breaks them today; a new violation fails the build." if not fix else "")
+    must = (f" {fix} {'finding has' if fix == 1 else 'findings have'} no record, so the build fails until "
+            f"{'it is' if fix == 1 else 'they are'} fixed." if fix else "")
+    return (f"Adds {rules} rules. {today}".rstrip() + must
             +(" Also adds the observability pack: dependencies, safe defaults, a local Grafana stack."
                if area == "observability" else ""))
 
@@ -3151,7 +3171,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 and (finding["kind"] == "gate" or area == "comments")]
         assessed = area == "comments" or built and area not in skipped
         modules = sorted({finding["module"] for finding in mine})
-        area_data[area] = {"findings": len(mine), "modules": modules}
+        fix = [finding for finding in mine if fails_until_fixed(finding)]
+        kept = sum(map(installed_whatever_is_chosen, fix))
+        area_data[area] = {"findings": len(mine), "fix": len(fix) - kept, "kept": kept, "modules": modules}
         if not assessed:
             unassessed.append((area, effect(area, 0, 0, False)))
         # The observability pack changes what the app does at runtime, so the team opts into it.
@@ -3163,7 +3185,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             f'<tr><td>{box}</td><td class="part"><b>{area}</b><span>{html.escape(AREA_ABOUT[area])}</span></td>'
             f'<td class="num" data-label="Findings today">{len(mine) if assessed else "not run"}</td>'
             f'<td class="where" data-label="Modules">{html.escape(where)}</td>'
-            f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed))}</td></tr>')
+            f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed, len(fix)))}</td></tr>')
     scripts = Path(report.get("assess_script", SCRIPTS / "assess.py")).parent
     project_path = report.get("project_path", ".")
     apply_commands = {"apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',

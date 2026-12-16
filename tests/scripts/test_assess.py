@@ -1056,6 +1056,23 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("Today's violation is frozen", assess.effect("tests", 1, 4))
         self.assertIn("Nothing breaks them today", assess.effect("observability", 0, 4))
 
+    def test_findings_the_record_cant_hold_are_not_promised_a_passing_build(self):
+        self.assertTrue(assess.fails_until_fixed({"rule": "BuildSetupTests.flywayMigrationsRun"}))
+        self.assertTrue(assess.fails_until_fixed({"rule": "ConfigurationKeysTests.shippedConfigHasNoStandInDefaults"}))
+        self.assertTrue(assess.fails_until_fixed({"rule": "CodeRulesTests.springTestsHoldTheContextLock"}))
+        self.assertFalse(assess.fails_until_fixed({"rule": "CodeRulesTests.timeComesFromAClock"}))
+        self.assertTrue(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.flywayMigrationsRun"}))
+        self.assertTrue(assess.installed_whatever_is_chosen({"rule": "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent"}))
+        self.assertFalse(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.testJvmsAreReused"}))
+        self.assertFalse(assess.installed_whatever_is_chosen({"rule": "CodeRulesTests.springTestsHoldTheContextLock"}))
+        mixed = assess.effect("correctness", 3, 40, fix=2)
+        self.assertIn("Today's violation is frozen", mixed)
+        self.assertIn("2 findings have no record, so the build fails until they are fixed.", mixed)
+        only = assess.effect("correctness", 1, 40, fix=1)
+        self.assertNotIn("frozen", only)
+        self.assertNotIn("Nothing breaks them", only)
+        self.assertIn("1 finding has no record, so the build fails until it is fixed.", only)
+
     def test_every_rule_says_why_in_full(self):
         catalog = assess.rule_catalog()
         self.assertEqual([], [key for key, entry in catalog.items() if not entry["why"]])
@@ -1127,6 +1144,15 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('class="area" value="observability" aria-label', page)
             self.assertIn("APPLY.apply + ' --areas ' + chosen.join(',')", page)
             self.assertIn("$('apply-copy').disabled = !chosen.length;", page)
+            self.assertIn('"determinism": {"findings": 1, "fix": 0, "kept": 0,', page)
+            self.assertIn("(fix ? fix + (fix === 1 ? ' finding has' : ' findings have') + ' no record", page)
+            setup = {"id": "b1", "kind": "gate", "area": "correctness", "module": "(build)",
+                     "rule": "BuildSetupTests.flywayMigrationsRun", "detail": "pom.xml: add spring-boot-starter-flyway"}
+            failing = assess.render({**report, "findings": [*findings, setup],
+                                     "modules": assess.summarise([*findings, setup], {}, {}, {}),
+                                     "work_items": assess.work_items([*findings, setup])})
+            self.assertIn('"correctness": {"findings": 1, "fix": 0, "kept": 1,', failing)
+            self.assertIn("1 finding has no record, so the build fails until it is fixed.", failing)
             self.assertIn("chosen.set('parts',", page)
             self.assertIn('<div class="pickbar" id="picked" aria-live="polite" hidden><span></span><code id="command">', page)
             self.assertIn(" hidden by filters", page)
