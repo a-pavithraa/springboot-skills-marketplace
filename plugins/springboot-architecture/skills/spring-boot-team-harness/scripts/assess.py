@@ -1667,14 +1667,14 @@ AGENT_PANEL = """<aside id="agent-panel" aria-label="Conversation with the agent
 <button class="primary" type="button" id="ask-send">Send to agent</button></span></div></div>"""
 
 AGENT_CSS = """
-.agent-acts{display:inline-flex;gap:4px;white-space:nowrap;opacity:.45;transition:opacity .12s}
+.agent-acts{display:inline-flex;gap:4px;white-space:nowrap;opacity:.75;transition:opacity .12s}
 .agent-acts[hidden],.ask-why[hidden]{display:none}
 tr:hover .agent-acts,tr:focus-within .agent-acts,summary:hover .agent-acts,summary:focus-within .agent-acts{opacity:1}
-.agent-acts button{font-size:12px;padding:1px 8px}
+.agent-acts button{font-size:13px;padding:3px 10px}
 .strip .ask-why:not([hidden]){display:table;margin-top:8px}
-.ask-why{font-size:12px;padding:1px 8px;margin-left:4px;color:var(--accent);border-color:var(--accent-line);
+.ask-why{font-size:13px;padding:3px 10px;margin-left:4px;color:var(--accent);border-color:var(--accent-line);
 background:var(--accent-soft)}
-.queued{box-shadow:inset 3px 0 0 var(--accent)} .small{font-size:12.5px;color:var(--muted)}
+.queued{box-shadow:inset 3px 0 0 var(--accent)} .small{font-size:13px;color:var(--muted)}
 body.agent-on{margin-right:min(420px,38vw)}
 #agent-panel{position:fixed;top:0;right:0;bottom:0;width:min(420px,38vw);z-index:20;display:flex;flex-direction:column;
 background:var(--paper);border-left:1px solid var(--line)}
@@ -1730,12 +1730,20 @@ if (agent) {
   const preview = panel.querySelector('.ap-preview pre'), pop = $('ask-pop'), note = $('ask-note');
   const intents = {explain: 'Explain', fix: 'Suggest a fix', prove: 'Prove it', question: 'Ask'};
   const queue = [];
-  let pending = null, shown = '';
+  let pending = null, shown = '', replies = 0, read = 0;
+  // One read count per report, so two reports served from the same origin don't share it.
+  const readKey = 'assess-agent-read:' + REPORT_PATH;
+  try { read = +localStorage.getItem(readKey) || 0; } catch (e) {}
+  function unread(){
+    if (!panel.hidden) { read = replies; try { localStorage.setItem(readKey, read); } catch (e) {} }
+    toggle.textContent = 'Agent' + (replies > read ? ' · ' + (replies - read) + ' new' : '');
+  }
   function el(tag, cls, content){ const e = document.createElement(tag); if (cls) e.className = cls; if (content) e.textContent = content; return e; }
   function open(on){
     panel.hidden = !on; toggle.hidden = on; document.body.classList.toggle('agent-on', on);
     try { localStorage.setItem('assess-agent-open', on ? '1' : '0'); } catch (e) {}
     if (on) log.scrollTop = log.scrollHeight;
+    unread();
   }
   function message(){ return {text: text.value.trim(), items: queue.map(q => q.item)}; }
   function draw(){
@@ -1900,6 +1908,7 @@ if (agent) {
       .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
       .then(({entries, seen}) => {
         const live = panel.querySelector('.ap-live'); live.className = 'ap-live on'; live.title = 'connected';
+        replies = entries.filter(entry => entry.from === 'agent').length; unread();
         const now = JSON.stringify([entries, seen]);
         if (now === shown) return;
         const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
@@ -1918,7 +1927,7 @@ if (agent) {
   });
   let left = null;
   try { left = localStorage.getItem('assess-agent-open'); } catch (e) {}
-  draw(); open(left === null ? matchMedia('(min-width: 1000px)').matches : left === '1'); refresh(); setInterval(refresh, 3000);
+  draw(); open(left === '1'); refresh(); setInterval(refresh, 3000);
 }
 """
 
@@ -2044,11 +2053,14 @@ def nullaway_preview_html(preview: dict | None) -> str:
                      f'<td class="small">{html.escape(entry["file"])}</td></tr>' for entry in components)
     count = len(components)
     return (f'<div class="np" {about("rule:NullAway", "NullAway: the preview of fix_nullaway.py", "NullAway preview")}>'
-            f'<div class="np-head"><div><h3>Clear the NullAway marks</h3><p class="lead">{preview["settled"]} of the '
-            f'{preview["errors"]} NullAway errors are callers passing <code>null</code> to a record component. '
-            f'<code>fix_nullaway.py</code> would make {count} {"component" if count == 1 else "components"} '
-            f'<code>@Nullable</code>, which settles them; the other {preview["left"]} come down to '
-            f'{preview["decisions"]} decisions for a person.</p></div>'
+            f'<div class="np-head"><div><h3>Clear the NullAway marks</h3><p class="lead">{preview["errors"]} NullAway '
+            'errors today:</p><ul class="np-counts">'
+            f'<li><b>{preview["settled"]}</b> are callers passing <code>null</code> to a record component: '
+            f'<code>fix_nullaway.py</code> proposes {count} <code>@Nullable</code> '
+            f'{"component" if count == 1 else "components"}, which would settle them.</li>'
+            f'<li><b>{preview["left"]}</b> remain, which come down to {preview["decisions"]} decisions for a person.</li>'
+            '</ul><p class="small">A proposal, not a fix: each <code>@Nullable</code> says null is allowed, so decide '
+            'first whether it is.</p></div>'
             '<button class="primary" type="button" id="np-toggle" aria-expanded="false" aria-controls="np-body">'
             f'Preview null fixes</button>{agent_acts(("explain", "question"))}</div>'
             f'<div id="np-body" hidden>{"".join(examples)}'
@@ -2254,7 +2266,7 @@ border-top:1px dashed var(--line)} .rule-body li:target{background:var(--accent-
 .rule-body li pre.f-code{flex-basis:100%;min-width:0;max-width:100%;margin:4px 0 0;padding:6px 0;background:var(--surface);border-radius:6px;
 font:12px/1.55 var(--mono);overflow-x:auto}
 pre.f-code span{display:block;padding:0 10px;white-space:pre}pre.f-code span.hl{background:var(--warn-soft)}
-.small{font-size:12.5px;color:var(--muted)}
+.small{font-size:13px;color:var(--muted)}
 .np{border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:14px 16px;margin:16px 0}
 .np-head{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
 .np-head h3{margin:0 0 4px} .np-head .lead{margin:0;max-width:72ch} #np-body{margin-top:14px}
@@ -2366,7 +2378,8 @@ document.documentElement.classList.add('js');
   // Each tab, and Findings with its filters, is an entry in the history; typing in the search replaces the entry.
   function remember(panel, replace) {
     const chosen = new URLSearchParams();
-    if (panel === 'causes') Object.entries(filters).forEach(([key, control]) => control.value && chosen.set(key, control.value));
+    if (panel === 'causes') Object.entries(filters).forEach(([key, control]) =>
+      control.value && control.value !== 'order' && chosen.set(key, control.value));
     if (panel === 'apply') chosen.set('parts', boxes.filter(box => box.checked).map(box => box.value).join(','));
     const hash = '#' + panel + (chosen.toString() ? '?' + chosen : '');
     if (location.hash !== hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash);
@@ -2412,10 +2425,10 @@ document.documentElement.classList.add('js');
       data.modules.forEach(module => modules.add(module));
     });
     $('impact').textContent = !chosen.length ? 'Pick at least one part to apply.'
-      : 'Applying ' + chosen.length + ' of ' + boxes.length + ' parts records ' + frozen + ' of today’s violations'
-        + (chosen.includes('null-safety') ? ' and marks the failing methods of ' + marked + ' classes @NullUnmarked' : '')
+      : 'Applying ' + chosen.length + ' of ' + boxes.length + ' parts saves ' + frozen + ' of today’s violations as a baseline'
+        + (chosen.includes('null-safety') ? ' and leaves the failing methods of ' + marked + ' classes out of the null check' : '')
         + ', across ' + modules.size + ' modules. '
-        + (fix ? fix + (fix === 1 ? ' finding has' : ' findings have') + ' no record, so the build fails until '
+        + (fix ? fix + (fix === 1 ? ' finding' : ' findings') + ' can’t be saved in the baseline, so the build fails until '
                  + (fix === 1 ? 'it is' : 'they are') + ' fixed: listed below.'
                : APPLY.built ? 'The build still passes; only new violations fail it.'
                : 'The build didn’t run, so whether it passes is unknown.')
@@ -2537,15 +2550,16 @@ document.documentElement.classList.add('js');
       group.append(...sorted([...group.querySelectorAll(':scope > details.cause')])));
   }
   // Causes keeps its filters in the address, so a filtered view can be shared, refreshed and returned to with Back.
-  const filters = {module, harm, part, action, review, q: search};
+  const filters = {module, harm, part, action, review, q: search, sort};
   [module, harm, part, action, review].forEach(control => control.addEventListener('change', () => { filter(); remember('causes', true); }));
   search.addEventListener('input', () => { filter(); remember('causes', true); });
-  sort.addEventListener('change', order);
+  sort.addEventListener('change', () => { order(); remember('causes', true); });
   document.querySelectorAll('table.summary tbody tr').forEach(row => row.addEventListener('click', event => {
     if (!event.target.closest('a, button')) { const button = row.querySelector('th button'); if (button) button.click(); }
   }));
   $('filter-reset').addEventListener('click', () => {
-    module.value = harm.value = part.value = action.value = review.value = search.value = ''; filter(); remember('causes', true);
+    module.value = harm.value = part.value = action.value = review.value = search.value = ''; sort.value = 'order';
+    order(); filter(); remember('causes', true);
   });
   // A harm row, a module in the grid or a rule in Tests opens Causes filtered to it.
   document.querySelectorAll('button[data-module], button[data-harm]').forEach(button => button.addEventListener('click', () => {
@@ -2589,8 +2603,8 @@ document.documentElement.classList.add('js');
     if (!target) return activate(tabs[0].dataset.panel);
     if (target === 'causes') {
       const chosen = new URLSearchParams(params || '');
-      Object.entries(filters).forEach(([key, control]) => control.value = chosen.get(key) || '');
-      filter();
+      Object.entries(filters).forEach(([key, control]) => control.value = chosen.get(key) || (key === 'sort' ? 'order' : ''));
+      order(); filter();
     }
     const parts = new URLSearchParams(params || '').get('parts');
     if (target === 'apply' && parts !== null) {
@@ -2895,19 +2909,23 @@ def effect(area: str, found: int, rules: int, assessed: bool = True, fix: int = 
         return ("Not assessed: this part needs Spring Boot 4, so nothing is recorded for it yet."
                 if area == "observability" else "Not assessed: the build didn't run.")
     if area == "modules":
-        return (f"Adds ModuleBoundariesTests and Spring Modulith's test starter. Today's {violations(found)} "
-                "recorded in modulith_store; a new one fails the build. Left out, tests that use @ApplicationModuleTest "
-                "need the starter in the project's own build file.")
+        return (f"Adds a test of the module boundaries (ModuleBoundariesTests) and Spring Modulith's test starter. "
+                f"Today's {violations(found)} saved as a baseline, so only a new one fails the build (the baseline is "
+                "modulith_store). Left out, tests that use @ApplicationModuleTest need the starter in the project's "
+                "own build file.")
     if area == "null-safety":
-        return (f"Adds NullAway to the compile, so new code is checked. The {found} classes it rejects today get "
-                "@NullUnmarked on their failing methods. Left out, NullAway checks only packages you mark @NullMarked.")
+        return (f"Adds NullAway to the compile, so new code is null-checked. In the {found} classes it rejects today, "
+                "the failing methods are left out of the check (marked @NullUnmarked) until someone clears them, and "
+                "code added inside them isn't checked either. Left out, NullAway checks only packages you mark "
+                "@NullMarked.")
     if area == "comments":
         return "Nothing to install: these are heuristics. Hand them to fix-audit to prune or encode."
     recorded = found - fix
-    today = (f"Today's {violations(recorded)} frozen in archunit_store; a new one fails the build." if recorded
+    today = (f"Today's {violations(recorded)} saved as a baseline, so only a new one fails the build (the "
+             "baseline is archunit_store)." if recorded
              else "Nothing breaks them today; a new violation fails the build." if not fix else "")
-    must = (f" {fix} {'finding has' if fix == 1 else 'findings have'} no record, so the build fails until "
-            f"{'it is' if fix == 1 else 'they are'} fixed." if fix else "")
+    must = (f" {fix} {'finding' if fix == 1 else 'findings'} can't be saved in the baseline, so the build fails "
+            f"until {'it is' if fix == 1 else 'they are'} fixed." if fix else "")
     return (f"Adds {rules} rules. {today}".rstrip() + must
             +(" Also adds the observability pack: dependencies, safe defaults, a local Grafana stack."
                if area == "observability" else ""))
@@ -3290,15 +3308,16 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'{row.get("decision_comments", 0)} why comments">{html.escape(module)}</button></th>{rank_cell}'
                 f'<td class="num" data-label="recent changes">{row["churn"]}</td>'
                 f'<td class="num" data-label="test methods">{row["tests"]}</td>'
-                f'<td class="num" data-label="findings"><b>{gate_count}</b> · {total - gate_count}</td>'
+                f'<td class="num" data-label="build-rule findings"><b>{gate_count}</b></td>'
+                f'<td class="num" data-label="read from the code">{total - gate_count}</td>'
                 f'<td class="harms" data-label="areas"><span class="track">{segments}</span></td>{start}'
                 f'<td>{agent_acts(("explain", "question"))}</td></tr>')
 
     def module_table(body: str) -> str:
         return ('<div class="scroll"><table class="grid stack"><thead><tr><th scope="col">Module</th>'
                 '<th scope="col">#</th><th scope="col">Recent changes</th><th scope="col">Test methods</th>'
-                '<th scope="col" title="Build-rule findings (gates) · findings read from the code (signals)">Findings'
-                '</th><th scope="col">By harm</th><th scope="col">Start with</th><th scope="col"></th></tr></thead>'
+                '<th scope="col">Build-rule findings</th><th scope="col">Read from the code</th>'
+                '<th scope="col">By harm</th><th scope="col">Start with</th><th scope="col"></th></tr></thead>'
                 f'{body}</table></div>')
 
     present = {key for row in rows for key, count in by_harm(row).items() if count}
@@ -3427,7 +3446,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         + '</select></label><label>Review <select id="filter-review">'
         + options([(key, label) for key, label in REVIEW.items()
                    if any(review_of(checks.get(entry["id"])) == key for entry in grouped)], "any review")
-        + '</select></label><label>Sort <select id="filter-sort"><option value="order">worst harm first'
+        + '</select></label><label>Sort within each rule <select id="filter-sort"><option value="order">worst harm first'
         '</option><option value="spread">most modules</option><option value="churn">busiest modules</option>'
         '</select></label><input type="search" id="filter-text" placeholder="Search causes and class names" '
         'aria-label="Search causes and class names"><button type="button" id="filter-reset">Reset filters</button>'
@@ -3522,9 +3541,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         return ('<div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th class="num">Findings</th>'
                 f'<th class="num">Causes</th><th></th></tr></thead>{rows}</table></div>' if rows else "")
 
-    tests_lead = ", ".join(f"{found[group]} {TEST_GROUPS[group][1]}" for group in TEST_GROUPS if found[group])
-    tests_panel = (f'<p class="lead">{html.escape(tests_lead[0].upper() + tests_lead[1:])}.</p>' if tests_lead
-                   else '<p class="lead">No test findings.</p>')
+    tests_lead = ", ".join(f'<a href="#tests-{group}">{found[group]} {html.escape(TEST_GROUPS[group][1])}</a>'
+                           for group in TEST_GROUPS if found[group])
+    tests_panel = (f'<p class="lead">{tests_lead}.</p>' if tests_lead else '<p class="lead">No test findings.</p>')
     # One row per flagged test method, with its body: a reader judges the test, not a count of it.
     methods = [finding for finding in report["findings"] if finding["kind"] == "signal" and finding["area"] == "tests"
                and finding["rule"].startswith("test-")]
@@ -3541,7 +3560,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         extra = f"<p>{html.escape(contexts)}</p>{shape_list}" if group == "slow" else ""
         if found[group] or extra:
             rules = {key: mine for key, mine in test_rules[group].items() if key not in signal_rules}
-            tests_panel += (f'<h3>{heading}</h3><p class="lead">{html.escape(advice)}</p>{extra}'
+            tests_panel += (f'<h3 id="tests-{group}">{heading}</h3><p class="lead">{html.escape(advice)}</p>{extra}'
                             f'{method_table if group == "wrong" else ""}{test_table(rules)}')
 
     blind = [(f"Part not assessed: {area}", reason) for area, reason in unassessed]
@@ -3585,8 +3604,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     fix_first = (f'<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3><ul>'
                  + "".join(map(blocker, must)) + '</ul></div>' if must else "")
     apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
-                  'What fails today is recorded and only new violations fail, except what the record can\'t hold, '
-                  'which is listed under the table.</p>'
+                  'Today\'s violations are saved as a baseline and only new ones fail the build, except the ones '
+                  'listed under the table, which must be fixed first.</p>'
                   '<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part'
                   '</th><th scope="col">Findings today</th><th scope="col">Modules</th><th scope="col">When applied</th>'
                   f'</tr></thead>{"".join(area_rows)}</table></div><p class="impact" id="impact" aria-live="polite"></p>'

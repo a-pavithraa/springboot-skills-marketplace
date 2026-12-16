@@ -1054,7 +1054,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(assess.sentence("recordsKeepSecretsOutOfToString"), "Records keep secrets out of toString")
 
     def test_apply_effect_counts_in_words(self):
-        self.assertIn("Today's violation is frozen", assess.effect("tests", 1, 4))
+        self.assertIn("Today's violation is saved as a baseline, so only a new one fails the build", assess.effect("tests", 1, 4))
         self.assertIn("Nothing breaks them today", assess.effect("observability", 0, 4))
 
     def test_findings_the_record_cant_hold_are_not_promised_a_passing_build(self):
@@ -1067,12 +1067,12 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.testJvmsAreReused"}))
         self.assertFalse(assess.installed_whatever_is_chosen({"rule": "CodeRulesTests.springTestsHoldTheContextLock"}))
         mixed = assess.effect("correctness", 3, 40, fix=2)
-        self.assertIn("Today's violation is frozen", mixed)
-        self.assertIn("2 findings have no record, so the build fails until they are fixed.", mixed)
+        self.assertIn("Today's violation is saved as a baseline", mixed)
+        self.assertIn("2 findings can't be saved in the baseline, so the build fails until they are fixed.", mixed)
         only = assess.effect("correctness", 1, 40, fix=1)
-        self.assertNotIn("frozen", only)
+        self.assertNotIn("saved as a baseline,", only)
         self.assertNotIn("Nothing breaks them", only)
-        self.assertIn("1 finding has no record, so the build fails until it is fixed.", only)
+        self.assertIn("1 finding can't be saved in the baseline, so the build fails until it is fixed.", only)
 
     def test_every_rule_says_why_in_full(self):
         catalog = assess.rule_catalog()
@@ -1183,14 +1183,20 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('<select id="filter-part"><option value="">any part</option><option value="determinism">', page)
             self.assertIn("&& (!part.value || card.dataset.part === part.value)", page)
             self.assertIn("const kept = left.filter(area => AREA_DATA[area].kept);", page)
-            self.assertIn("(fix ? fix + (fix === 1 ? ' finding has' : ' findings have') + ' no record", page)
+            # The Agent panel starts closed and counts unread replies; sorting says its scope and is kept in the address.
+            self.assertIn("draw(); open(left === '1');", page)
+            self.assertIn("toggle.textContent = 'Agent' + (replies > read ? ' · ' + (replies - read) + ' new' : '');", page)
+            self.assertIn("const readKey = 'assess-agent-read:' + REPORT_PATH;", page)
+            self.assertIn('<label>Sort within each rule <select id="filter-sort">', page)
+            self.assertIn("const filters = {module, harm, part, action, review, q: search, sort};", page)
+            self.assertIn("(fix ? fix + (fix === 1 ? ' finding' : ' findings') + ' can’t be saved in the baseline", page)
             setup = {"id": "b1", "kind": "gate", "area": "correctness", "module": "(build)",
                      "rule": "BuildSetupTests.flywayMigrationsRun", "detail": "pom.xml: add spring-boot-starter-flyway"}
             failing = assess.render({**report, "findings": [*findings, setup],
                                      "modules": assess.summarise([*findings, setup], {}, {}, {}),
                                      "work_items": assess.work_items([*findings, setup])})
             self.assertIn('"correctness": {"findings": 1, "fix": 0, "kept": 1,', failing)
-            self.assertIn("1 finding has no record, so the build fails until it is fixed.", failing)
+            self.assertIn("1 finding can&#x27;t be saved in the baseline, so the build fails until it is fixed.", failing)
             self.assertIn('<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3>', failing)
             card = next(entry["id"] for entry in assess.causes([setup]))
             self.assertIn(f'<li data-area="correctness" data-kept data-about="{card}"', failing)
@@ -1221,7 +1227,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('"replace": false, "built": false, "pack": false}', unbuilt)
             self.assertIn("whether it passes is unknown", unbuilt)
             self.assertIn("Not assessed: the build didn&#x27;t run.", unbuilt)
-            self.assertNotIn("frozen in archunit_store", unbuilt)
+            self.assertNotIn("the baseline is archunit_store", unbuilt)
             boot3 = assess.render({**report, "boot_version": "3.5.0"})
             self.assertIn("Not assessed: this part needs Spring Boot 4", boot3)
             warned = assess.render({**report, "build_warning": "No build wrapper in this commit; audited with mvn."})
@@ -1628,7 +1634,7 @@ class ReportTests(unittest.TestCase):
         page = assess.render(modules_report(findings, {"orders": 5, "catalog": 1}))
         orders, catalog = module_row(page, "orders"), module_row(page, "catalog")
         self.assertIn('data-label="rank">1<', orders)
-        self.assertIn('data-label="findings"><b>2</b> · 1<', orders)
+        self.assertIn('data-label="build-rule findings"><b>2</b></td><td class="num" data-label="read from the code">1<', orders)
         self.assertIn('data-label="rank">2<', catalog)
         self.assertIn("(changes + 1) × (build-rule findings + 1)", orders)
         self.assertIn('aria-controls="modules">Modules<span class=c title="2 modules">2</span>', page)
@@ -1726,7 +1732,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<div class="np" data-about="rule:NullAway"', page)
         self.assertIn('id="np-toggle" aria-expanded="false" aria-controls="np-body">Preview null fixes</button>', page)
         self.assertIn('<div id="np-body" hidden>', page)
-        self.assertIn("3 of the 5 NullAway errors", page)
+        self.assertIn("5 NullAway errors today:</p><ul class=\"np-counts\"><li><b>3</b> are callers passing", page)
         self.assertIn('<tr class="add"><td class="ln">+4</td><td class="src">import org.jspecify.annotations.Nullable;',
                       page)
         self.assertIn('<tr class="rem"><td class="ln">−5</td>', page)
@@ -1796,6 +1802,9 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<tr><td><details><summary><b>placed()</b></summary><pre></pre></details>'
                       '<code>src/test/java/OrderTests.java:4</code></td><td>No recognized assertion</td><td>orders</td>'
                       '<td><a href="#f-t1">Open its cause</a></td></tr>', page)
+        # Each group in the lead links to its own heading.
+        self.assertIn('<a href="#tests-wrong">', page)
+        self.assertIn('<h3 id="tests-wrong">Tests that may not catch a bug</h3>', page)
         self.assertNotIn('data-search="test-without-assertion">Show causes', page)
         # The units once: gates and signals add up to the findings, grouped into causes, none reviewed yet.
         self.assertIn('<p class="status">Agent review: not started. <a href="#causes?review=open">See the causes</a>. '
