@@ -1160,6 +1160,7 @@ class ApplyPanelTests(unittest.TestCase):
             # The Agent panel starts closed and counts unread replies; sorting says its scope and is kept in the address.
             self.assertIn("draw(); open(left === '1');", page)
             self.assertIn("toggle.textContent = 'Agent' + (replies > read ? ' · ' + (replies - read) + ' new' : '');", page)
+            self.assertIn("const readKey = 'assess-agent-read:' + REPORT_PATH;", page)
             self.assertIn('<label>Sort within each rule <select id="filter-sort">', page)
             self.assertIn("const filters = {module, harm, part, action, review, q: search, sort};", page)
             self.assertIn("(fix ? fix + (fix === 1 ? ' finding' : ' findings') + ' can’t be saved in the baseline", page)

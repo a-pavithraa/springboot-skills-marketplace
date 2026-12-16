@@ -1731,10 +1731,11 @@ if (agent) {
   const intents = {explain: 'Explain', fix: 'Suggest a fix', prove: 'Prove it', question: 'Ask'};
   const queue = [];
   let pending = null, shown = '', replies = 0, read = 0;
-  // shortcut: one read count per browser, not per report; a new report with fewer replies just shows none unread.
-  try { read = +localStorage.getItem('assess-agent-read') || 0; } catch (e) {}
+  // One read count per report, so two reports served from the same origin don't share it.
+  const readKey = 'assess-agent-read:' + REPORT_PATH;
+  try { read = +localStorage.getItem(readKey) || 0; } catch (e) {}
   function unread(){
-    if (!panel.hidden) { read = replies; try { localStorage.setItem('assess-agent-read', read); } catch (e) {} }
+    if (!panel.hidden) { read = replies; try { localStorage.setItem(readKey, read); } catch (e) {} }
     toggle.textContent = 'Agent' + (replies > read ? ' · ' + (replies - read) + ' new' : '');
   }
   function el(tag, cls, content){ const e = document.createElement(tag); if (cls) e.className = cls; if (content) e.textContent = content; return e; }
