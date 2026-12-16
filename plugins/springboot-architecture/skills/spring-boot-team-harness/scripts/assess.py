@@ -2380,6 +2380,14 @@ document.documentElement.classList.add('js');
     }).catch(() => getSelection().selectAllChildren(source));
   }));
   const boxes = [...document.querySelectorAll('input.area')];
+  // What --replace-areas does to each unticked part: the installer keeps an installed observability pack.
+  function removal(left) {
+    const pack = APPLY.pack && left.includes('observability');
+    const rules = left.filter(area => area !== 'null-safety' && !(pack && area === 'observability'));
+    return (rules.length ? ' Removed where installed: ' + rules.join(', ') + '.' : '')
+      + (left.includes('null-safety') ? ' NullAway then checks only @NullMarked packages.' : '')
+      + (pack ? ' The observability pack stays installed; remove its dependencies and files by hand.' : '');
+  }
   function choose() {
     const chosen = boxes.filter(box => box.checked).map(box => box.value);
     const left = boxes.filter(box => !box.checked).map(box => box.value);
@@ -2400,8 +2408,7 @@ document.documentElement.classList.add('js');
                  + (fix === 1 ? 'it is' : 'they are') + ' fixed: listed below.'
                : APPLY.built ? 'The build still passes; only new violations fail it.'
                : 'The build didn’t run, so whether it passes is unknown.')
-        + (left.length ? (APPLY.replace ? ' Left out, and removed where installed: ' : ' Left out: ')
-                         + left.join(', ') + '.' : '');
+        + (APPLY.replace ? removal(left) : left.length ? ' Left out: ' + left.join(', ') + '.' : '');
     document.querySelectorAll('#fix-first li').forEach(item =>
       item.hidden = !item.hasAttribute('data-kept') && !chosen.includes(item.dataset.area));
     if ($('fix-first')) $('fix-first').hidden = !chosen.length || !fix;
@@ -3199,7 +3206,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     apply_commands = {"apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
                       "baseline": f'python3 "{scripts / "baseline.py"}" "{project_path}"',
                       # On a harnessed project --areas adds to what is installed, so the ticks name the whole set.
-                      "replace": bool(report.get("harnessed")), "built": built}
+                      "replace": bool(report.get("harnessed")), "built": built,
+                      "pack": bool(report.get("observability_installed"))}
 
     churned = {row["module"]: row["churn"] for row in rows}
     ranked_rows = [row for row in rows if row["module"] not in PROJECT_ROWS and any(row["areas"].values())]
