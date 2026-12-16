@@ -33,7 +33,7 @@ The origin is the commit that added the rule and what it cites. Under `AGENTS.md
 | Candidate to remove or demote | Applied somewhere, found nothing, and no finding or eval behind it |
 | Insufficient evidence | Applied on none of the three; more codebases or an eval would settle it |
 
-None of the counts says whether the fix kept a codebase's tests passing, which `AGENTS.md` asks before a signal becomes a gate. Only one rule has that evidence: `webTestsLoadOnlyTheWebLayer`, whose nine findings on one codebase became `@WebMvcTest` slices with all 82 test methods passing ([test-writing findings](2026-12-14-test-writing-harness-findings.md)).
+None of the counts says whether the fix kept a codebase's tests passing, which `AGENTS.md` asks before a signal becomes a gate. Four rules have that evidence: `webTestsLoadOnlyTheWebLayer`, whose nine findings on one codebase became `@WebMvcTest` slices with all 82 test methods passing ([test-writing findings](2026-12-14-test-writing-harness-findings.md)), and the three that fire on spring-petclinic-rest, below.
 
 ## Every rule
 
@@ -102,7 +102,7 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | `BuildSetupTests.scheduledJobsDontShareOneThread` | 1 | 0 | n/a | `2619ab5`, a review of a real codebase | Keep |
 | `BuildSetupTests.backgroundWorkFinishesOnShutdown` | 2 | 0 | n/a | `8c05d8b`, design books; no finding cited; eval: Haiku without `AGENTS.md`, below | Keep |
 | `BuildSetupTests.completedEventPublicationsAreRemoved` | n/a | n/a | n/a | `d85ea7f`, an agent building one service with the skills; eval: Haiku without `AGENTS.md`, below | Keep: guards a known mistake |
-| `BuildSetupTests.constraintsHaveAValidator` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate: one more eval, then remove |
+| `BuildSetupTests.constraintsHaveAValidator` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate: remove |
 | `BuildSetupTests.testJvmsAreReused` | 0 | 0 | 0 | `9dab95b`, two real codebases | Keep: guards a known mistake |
 | `BuildSetupTests.parallelSettingsLiveInOneFile` | 0 | 0 | 0 | `9dab95b`, two real codebases | Keep: guards a known mistake |
 | `BuildSetupTests.testsRunOnTheProductionDatabase` | 0 | 2 | 0 | `9dab95b`, two real codebases | Keep |
@@ -222,9 +222,9 @@ Each candidate's recommended decision, from all the evidence above. A rule that 
 | `transactionsDontSendMessages` | nothing in the fifteen sample apps, the other public codebases or four eval runs | Remove |
 | `configurationPropertiesAreValidated` | nothing anywhere; both models got it right | Remove |
 | `openTelemetryComesFromBoot` | nothing anywhere; both models used Boot's starter | Remove: it applies only with the observability pack, and nothing shows the mistake |
-| `constraintsHaveAValidator` | the eval's trap never reached it; the text search's hits were false | One more eval, with a prompt that asks for Bean Validation; remove if no agent makes it |
+| `constraintsHaveAValidator` | asked for Bean Validation by name, Sonnet and Haiku each wrote the constraints and added `spring-boot-starter-validation`; the text search's hits were false | Remove |
 
-The three rules that moved to Keep on spring-petclinic-rest have the thinnest evidence of any Keep, one app written by people, and none has a fix that kept the app's tests passing. spring-petclinic-rest is small enough to try: fix its eight findings and run its tests.
+**The fix keeps the tests passing.** The three rules that moved to Keep on spring-petclinic-rest have the thinnest codebase evidence of any Keep, one app written by people, so their findings were fixed in a copy of it: `@Transactional` taken off the five delete endpoints, whose service methods already open a transaction; the two `@Autowired` fields made constructor parameters; and `printStackTrace` replaced by an SLF4J logger. The app's own tests, `mvn -B test` in `maven:3.9-eclipse-temurin-25`, printed `Tests run: 323, Failures: 0, Errors: 0, Skipped: 0` before and after, and `assess.py` on the fixed copy reported none of the three rules, its gate findings down from 276 to 266.
 
 ## Limits
 
