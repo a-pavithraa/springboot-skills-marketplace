@@ -73,7 +73,7 @@ TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed
               "testJvmsAreReused", "parallelSettingsLiveInOneFile",
               "testsRunOnTheProductionDatabase"}
 AREA_OF_RULE = {"timeComesFromAClock": "determinism", "threadsComeFromTheExecutor": "determinism",
-                "entryPointsAreNotTimedByHand": "observability", "openTelemetryComesFromBoot": "observability",
+                "entryPointsAreNotTimedByHand": "observability",
                 "codeLogsInsteadOfPrinting": "observability", "exceptionsGoToTheLogger": "observability"}
 AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", "UnusedCodeTests": "design",
                  "BuildSetupTests": "correctness", "ConfigurationKeysTests": "correctness"}

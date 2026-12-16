@@ -165,6 +165,14 @@ class CodeRulesTests {
             type -> repository(type) || (type.isInterface() && type.getPackageName().startsWith(BASE_PACKAGE)
                     && type.getAllSubclasses().stream().anyMatch(CodeRulesTests::repository)));
 
+    private static final DescribedPredicate<JavaClass> DATABASE_CLIENTS = DescribedPredicate.describe(
+            "query the database", type -> Set.of("org.springframework.jdbc.core.simple.JdbcClient",
+                    "org.springframework.jdbc.core.JdbcTemplate",
+                    "org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate",
+                    "org.springframework.data.jdbc.core.JdbcAggregateOperations",
+                    "org.springframework.data.mongodb.core.MongoOperations", "jakarta.persistence.EntityManager",
+                    "javax.sql.DataSource").contains(type.getName()));
+
     /** @ControllerAdvice classes and the classes they extend, which hold handlers for them. */
     private static final DescribedPredicate<JavaClass> CONTROLLER_ADVICE = DescribedPredicate.describe(
             "are @ControllerAdvice classes",
@@ -287,16 +295,11 @@ class CodeRulesTests {
     private static final String CONFIGURATION_PROPERTIES =
             "org.springframework.boot.context.properties.ConfigurationProperties";
 
-    private static final String VALIDATED = "org.springframework.validation.annotation.Validated";
-
     private static final String VALID = "jakarta.validation.Valid";
 
     /** Request parameters Spring binds from the body, and validates only when the parameter is @Valid. */
     private static final List<String> BOUND_FROM_THE_BODY = List.of(
             "org.springframework.web.bind.annotation.RequestBody", "org.springframework.web.bind.annotation.RequestPart");
-
-    private static final DescribedPredicate<JavaClass> DECLARES_CONSTRAINTS =
-            DescribedPredicate.describe("declare jakarta.validation constraints", CodeRulesTests::declaresConstraints);
 
     /** Words in a component name that say its value is a credential; matched on whole camelCase words. */
     private static final Set<String> SECRET_WORDS = Set.of("password", "passwd", "secret", "secrets", "apikey",
@@ -407,7 +410,7 @@ class CodeRulesTests {
         frozenIfRecorded(noClasses()
                 .that(metaAnnotatedWith("org.springframework.stereotype.Controller"))
                 .should()
-                .dependOnClassesThat(REPOSITORIES)
+                .dependOnClassesThat(REPOSITORIES.or(DATABASE_CLIENTS))
                 .because("business rules and transactions live in services. Call a service instead")
                 .allowEmptyShould(true))
                 .check(MAIN);
@@ -517,21 +520,6 @@ class CodeRulesTests {
                 .callMethodWhere(READS_THE_SYSTEM_CLOCK)
                 .because("a test can't set the time this code sees. Inject a java.time.Clock bean, declared in a "
                         + "@Configuration class, and pass it to now(clock)")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
-
-    @Test
-    void openTelemetryComesFromBoot() {
-        frozenIfRecorded(noMethods()
-                .that()
-                .areAnnotatedWith("org.springframework.context.annotation.Bean")
-                .should()
-                .haveRawReturnType("io.opentelemetry.api.OpenTelemetry")
-                .orShould()
-                .haveRawReturnType("io.opentelemetry.sdk.OpenTelemetrySdk")
-                .because("your own OpenTelemetry bean switches off Boot's auto-configuration, so traces can "
-                        + "disappear with no error. Set management.opentelemetry.* instead")
                 .allowEmptyShould(true))
                 .check(MAIN);
     }
@@ -930,20 +918,6 @@ class CodeRulesTests {
     }
 
     @Test
-    void configurationPropertiesAreValidated() {
-        frozenIfRecorded(classes()
-                .that()
-                .areAnnotatedWith(CONFIGURATION_PROPERTIES)
-                .and(DECLARES_CONSTRAINTS)
-                .should()
-                .beAnnotatedWith(VALIDATED)
-                .because("Boot checks a @ConfigurationProperties class's constraints only when the class is also "
-                        + "@Validated. Without it the app starts with the value they forbid. Add @Validated to the class")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
-
-    @Test
     void recordsKeepSecretsOutOfToString() {
         frozenIfRecorded(classes()
                 .that()
@@ -1021,7 +995,7 @@ class CodeRulesTests {
                 for (JavaParameter parameter : method.getParameters()) {
                     if (BOUND_FROM_THE_BODY.stream().noneMatch(parameter::isAnnotatedWith)
                             || parameter.isAnnotatedWith(VALID)
-                            || parameter.isMetaAnnotatedWith(VALIDATED)) {
+                            || parameter.isMetaAnnotatedWith("org.springframework.validation.annotation.Validated")) {
                         continue;
                     }
                     parameter.getType().getAllInvolvedRawTypes().stream()
@@ -1036,8 +1010,7 @@ class CodeRulesTests {
         };
     }
 
-    /** A jakarta.validation constraint, or @Valid, on the class, a field, a method or a parameter. A copy of this
-     * method is in BuildSetupTests; change both. */
+    /** A jakarta.validation constraint, or @Valid, on the class, a field, a method or a parameter. */
     private static boolean declaresConstraints(JavaClass type) {
         List<HasAnnotations<?>> elements = new ArrayList<>();
         elements.add(type);

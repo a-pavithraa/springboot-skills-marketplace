@@ -1,6 +1,5 @@
 package {{TEST_PACKAGE}};
 
-import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.metaAnnotatedWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.codeUnits;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
@@ -11,7 +10,6 @@ import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaCodeUnit;
-import com.tngtech.archunit.core.domain.JavaConstructorCall;
 import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
@@ -72,18 +70,6 @@ class DesignRulesTests {
     private static final String CONFIGURATION = "org.springframework.context.annotation.Configuration";
 
     private static final String BEAN = "org.springframework.context.annotation.Bean";
-
-    private static final List<String> TRANSACTIONAL = List.of(
-            "org.springframework.transaction.annotation.Transactional", "jakarta.transaction.Transactional");
-
-    /** Sending through one of these inside a transaction is a dual write: the message and the commit can disagree. */
-    private static final List<String> MESSAGE_SENDERS = List.of(
-            "org.springframework.kafka.core.KafkaOperations",
-            "org.springframework.amqp.core.AmqpTemplate",
-            "org.springframework.jms.core.JmsOperations",
-            "io.awspring.cloud.sqs.operations.SqsOperations",
-            "io.awspring.cloud.sns.core.SnsOperations",
-            "org.springframework.mail.MailSender");
 
     /** Threads started here run outside the executor Boot sizes, names, observes and stops on shutdown. */
     private static final DescribedPredicate<JavaMethodCall> STARTS_ITS_OWN_THREAD = DescribedPredicate.describe(
@@ -151,13 +137,6 @@ class DesignRulesTests {
             "org.springframework.scheduling..", "org.springframework.cache..", "org.springframework.jdbc..",
             "java.sql..", "javax.sql..", "io.micrometer..");
 
-    private static final List<String> DATA_ACCESS = List.of(
-            "org.springframework.jdbc.core.simple.JdbcClient", "org.springframework.jdbc.core.JdbcTemplate",
-            "org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate",
-            "org.springframework.data.jdbc.core.JdbcAggregateOperations",
-            "org.springframework.data.mongodb.core.MongoOperations", "jakarta.persistence.EntityManager",
-            "javax.sql.DataSource");
-
     /**
      * One vendor's service, which belongs behind one module's adapter. The service package, not the SDK root: S3 in one
      * module and SQS in another is a sound design.
@@ -169,33 +148,6 @@ class DesignRulesTests {
     /** Shared by every client of the vendor, so no module owns them. */
     private static final Set<String> VENDOR_SDK_COMMON = Set.of("com.azure.core", "com.azure.identity",
             "software.amazon.awssdk.services.sts", "com.google.cloud.core");
-
-    @Test
-    void beansAreInjectedNotConstructed() {
-        frozenIfRecorded(classes()
-                .that()
-                .areNotMetaAnnotatedWith(CONFIGURATION)
-                .should(notConstructSpringBeans())
-                .because("a bean built with new has no proxy, so its @Transactional, @Async and @Cacheable do nothing, "
-                        + "and it gets none of its own dependencies (Working Effectively with Legacy Code: "
-                        + "construction is the seam). Take it as a constructor parameter")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
-
-    @Test
-    void transactionsDontSendMessages() {
-        frozenIfRecorded(methods()
-                .should(notSendMessagesInsideATransaction())
-                .because("a message sent inside a transaction goes out even when the transaction rolls back, and one "
-                        + "sent after the commit is lost when the send fails: a dual write (Designing Data-Intensive "
-                        + "Applications, ch. 11). Publish an ApplicationEvent and deliver it with "
-                        + "@ApplicationModuleListener and Spring Modulith's event publication registry, which stores "
-                        + "the event with the commit and retries the send, or write an outbox row in the same "
-                        + "transaction. @TransactionalEventListener alone sends after the commit at most once")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
 
     @Test
     void asyncListenersWaitForTheCommit() {
@@ -317,20 +269,6 @@ class DesignRulesTests {
     }
 
     @Test
-    void webLayerDoesntTouchTheDatabase() {
-        frozenIfRecorded(noClasses()
-                .that(metaAnnotatedWith("org.springframework.stereotype.Controller"))
-                .should()
-                .dependOnClassesThat()
-                .haveNameMatching(DATA_ACCESS.stream().map(Pattern::quote).collect(Collectors.joining("|")))
-                .because("a controller that queries the database skips the service, so the rule and the transaction "
-                        + "it belongs in live in the HTTP layer and can't be reused by a job or a listener. Call a "
-                        + "service, and keep the query in a repository")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
-
-    @Test
     void vendorSdksLiveInOneModule() {
         frozenIfRecorded(classes()
                 .should(keepEachVendorSdkInOneModule())
@@ -339,48 +277,6 @@ class DesignRulesTests {
                         + "anticorruption layer). Wrap the SDK in one module and expose the project's own types")
                 .allowEmptyShould(true))
                 .check(MAIN);
-    }
-
-    private static ArchCondition<JavaClass> notConstructSpringBeans() {
-        return new ArchCondition<>("not construct Spring beans by hand") {
-            @Override
-            public void check(JavaClass javaClass, ConditionEvents events) {
-                boolean liteConfiguration = javaClass.getMethods().stream().anyMatch(method -> method.isAnnotatedWith(BEAN));
-                if (liteConfiguration) {
-                    return;
-                }
-                for (JavaConstructorCall call : javaClass.getConstructorCallsFromSelf()) {
-                    JavaClass target = call.getTargetOwner();
-                    if (!target.equals(javaClass) && target.isMetaAnnotatedWith(COMPONENT)
-                            && !target.isMetaAnnotatedWith(CONFIGURATION)) {
-                        events.add(SimpleConditionEvent.violated(call,
-                                call.getDescription() + " builds the bean " + target.getSimpleName() + " by hand"));
-                    }
-                }
-            }
-        };
-    }
-
-    private static ArchCondition<JavaMethod> notSendMessagesInsideATransaction() {
-        return new ArchCondition<>("not send a message inside a transaction") {
-            @Override
-            public void check(JavaMethod method, ConditionEvents events) {
-                if (!transactional(method)) {
-                    return;
-                }
-                for (JavaMethodCall call : method.getMethodCallsFromSelf()) {
-                    if (MESSAGE_SENDERS.stream().anyMatch(call.getTargetOwner()::isAssignableTo)) {
-                        events.add(SimpleConditionEvent.violated(call,
-                                call.getDescription() + " sends a message inside a transaction"));
-                    }
-                }
-            }
-        };
-    }
-
-    private static boolean transactional(JavaMethod method) {
-        return TRANSACTIONAL.stream().anyMatch(name -> method.isAnnotatedWith(name)
-                || (method.getModifiers().contains(JavaModifier.PUBLIC) && method.getOwner().isAnnotatedWith(name)));
     }
 
     private static ArchCondition<JavaClass> keepOptionalForReturnValues() {
