@@ -436,6 +436,16 @@ def shorten(detail: str) -> str:
     return re.sub(r"\b(?:[a-z_]\w*\.)+(?=[A-Z])", "", detail)
 
 
+def finding_brief(detail: str) -> str:
+    """ArchUnit's sentence cut to what differs between findings: the code it names and where, e.g.
+    'Method <A.b()> calls method <Instant.now()> in (A.java:3)' -> 'A.b() -> Instant.now() · A.java:3'."""
+    if not re.match(r"(?:Method|Field|Class|Constructor) <", detail):
+        return detail
+    named = re.findall(r"<([^<>]+)>", detail)
+    at = re.search(r"\(([\w$.-]+\.(?:java|kt):\d+)\)\s*$", detail)
+    return " → ".join(named[:2]) + (f" · {at.group(1)}" if at else "")
+
+
 def clip(text: str, limit: int) -> str:
     """Text cut to at most limit characters at a word boundary, with an ellipsis when cut."""
     if len(text) <= limit:
@@ -2391,6 +2401,7 @@ document.documentElement.classList.add('js');
   function choose() {
     const chosen = boxes.filter(box => box.checked).map(box => box.value);
     const left = boxes.filter(box => !box.checked).map(box => box.value);
+    const kept = left.filter(area => AREA_DATA[area].kept);
     // Build and config-key findings count even when their part is unticked, since those rules are installed anyway.
     let frozen = 0, marked = 0, fix = Object.values(AREA_DATA).reduce((sum, data) => sum + data.kept, 0);
     const modules = new Set();
@@ -2408,7 +2419,9 @@ document.documentElement.classList.add('js');
                  + (fix === 1 ? 'it is' : 'they are') + ' fixed: listed below.'
                : APPLY.built ? 'The build still passes; only new violations fail it.'
                : 'The build didn’t run, so whether it passes is unknown.')
-        + (APPLY.replace ? removal(left) : left.length ? ' Left out: ' + left.join(', ') + '.' : '');
+        + (APPLY.replace ? removal(left) : left.length ? ' Left out: ' + left.join(', ') + '.' : '')
+        + (kept.length ? ' Build-setup and configuration-key rules install whatever is ticked, so their findings '
+                         + 'stay with ' + kept.join(', ') + ' left out.' : '');
     document.querySelectorAll('#fix-first li').forEach(item =>
       item.hidden = !item.hasAttribute('data-kept') && !chosen.includes(item.dataset.area));
     if ($('fix-first')) $('fix-first').hidden = !chosen.length || !fix;
@@ -2425,14 +2438,19 @@ document.documentElement.classList.add('js');
     const ticked = picks.filter(box => box.checked);
     $('command').textContent = ['/fix-audit', REPORT_PATH, ...ticked.map(box => box.value)].join(' ');
     // A ticked cause stays in the command when a filter hides it, so the count says so.
-    const hidden = ticked.filter(box => box.closest('details.cause').hidden).length;
+    const scope = ticked.map(box => box.closest('details.cause'));
+    const total = scope.reduce((sum, card) => sum + FINDINGS[card.id].length, 0);
+    const shown = scope.reduce((sum, card) => sum + (card.hidden ? 0 : rows(card).length), 0);
+    const places = new Set(scope.flatMap(card => FINDINGS[card.id].map(row => row[1])));
     $('picked').hidden = !ticked.length;
-    $('picked').firstChild.textContent = ticked.length + ' selected' + (hidden ? ', ' + hidden + ' hidden by filters' : '') + '.';
+    $('picked').firstChild.textContent = ticked.length + ' selected: ' + total + (total === 1 ? ' finding' : ' findings')
+      + ' in ' + places.size + (places.size === 1 ? ' module' : ' modules')
+      + (shown < total ? ', ' + (total - shown) + ' outside the current filters' : '') + '. The command fixes all of them.';
   }
   picks.forEach(box => box.addEventListener('change', pick));
   $('pick-clear').addEventListener('click', () => { picks.forEach(box => box.checked = false); pick(); });
-  pick();
   const module = $('filter-module'), harm = $('filter-harm'), action = $('filter-action'), review = $('filter-review');
+  const part = $('filter-part');
   const sort = $('filter-sort'), search = $('filter-text');
   const perModule = new Map(cards.map(card => [card, Object.fromEntries(card.dataset.modules.split(' ')
     .map(pair => [pair.slice(0, pair.lastIndexOf(':')), +pair.slice(pair.lastIndexOf(':') + 1)]))]));
@@ -2448,11 +2466,12 @@ document.documentElement.classList.add('js');
   function fill(card, all) {
     const list = card.querySelector('ul[data-findings]'), found = rows(card), shown = all ? found : found.slice(0, 5);
     card.querySelector('.why').textContent = RULES[card.dataset.rule] || '';
-    list.replaceChildren(...shown.map(([id, where, detail]) => {
+    list.replaceChildren(...shown.map(([id, where, detail, short]) => {
       const li = document.createElement('li'), tag = document.createElement('span');
       const text = document.createElement('span'), code = document.createElement('code');
       li.id = 'f-' + id; tag.className = 'module-tag'; tag.textContent = where;
-      text.className = 'detail'; text.textContent = detail; code.textContent = id;
+      text.className = 'detail'; text.textContent = short || detail; code.textContent = id;
+      if (short && short !== detail) text.title = detail;
       const file = PREVIEWS[id] && PREVIEWS[id].start && detail.match(/^(.*?)([^/]+:\d+): (.*)$/);
       if (file) { text.textContent = file[2] + ': ' + file[3]; text.title = file[1] + file[2]; }
       li.append(tag, text, code);
@@ -2486,7 +2505,8 @@ document.documentElement.classList.add('js');
       const total = +card.dataset.count, count = rows(card).length;
       const on = count > 0 && (!harm.value || card.dataset.harm === harm.value)
         && (!action.value || card.dataset.action === action.value)
-        && (!review.value || card.dataset.review === review.value);
+        && (!review.value || card.dataset.review === review.value)
+        && (!part.value || card.dataset.part === part.value);
       card.hidden = !on;
       card.querySelector('summary .count').textContent = count < total ? count + ' of ' + total : total;
       if (card.open) fill(card, false); else card.querySelector('ul[data-findings]').replaceChildren();
@@ -2517,20 +2537,20 @@ document.documentElement.classList.add('js');
       group.append(...sorted([...group.querySelectorAll(':scope > details.cause')])));
   }
   // Causes keeps its filters in the address, so a filtered view can be shared, refreshed and returned to with Back.
-  const filters = {module, harm, action, review, q: search};
-  [module, harm, action, review].forEach(control => control.addEventListener('change', () => { filter(); remember('causes', true); }));
+  const filters = {module, harm, part, action, review, q: search};
+  [module, harm, part, action, review].forEach(control => control.addEventListener('change', () => { filter(); remember('causes', true); }));
   search.addEventListener('input', () => { filter(); remember('causes', true); });
   sort.addEventListener('change', order);
   document.querySelectorAll('table.summary tbody tr').forEach(row => row.addEventListener('click', event => {
     if (!event.target.closest('a, button')) { const button = row.querySelector('th button'); if (button) button.click(); }
   }));
   $('filter-reset').addEventListener('click', () => {
-    module.value = harm.value = action.value = review.value = search.value = ''; filter(); remember('causes', true);
+    module.value = harm.value = part.value = action.value = review.value = search.value = ''; filter(); remember('causes', true);
   });
   // A harm row, a module in the grid or a rule in Tests opens Causes filtered to it.
   document.querySelectorAll('button[data-module], button[data-harm]').forEach(button => button.addEventListener('click', () => {
     module.value = button.dataset.module || ''; harm.value = button.dataset.harm || '';
-    action.value = review.value = ''; search.value = button.dataset.search || ''; filter(); remember('causes');
+    part.value = action.value = review.value = ''; search.value = button.dataset.search || ''; filter(); remember('causes');
     // Land on what the filter kept, not on the top of the tab above the summary and the filters.
     activate('causes'); $('cause-list').scrollIntoView({block: 'start'});
   }));
@@ -2542,10 +2562,10 @@ document.documentElement.classList.add('js');
     if (tabs.some(tab => tab.dataset.panel === id)) return toPanel(id);
     const card = $(id.startsWith('f-') ? home[id.slice(2)] : id);
     if (card && card.matches('details.cause')) {
-      if (card.hidden || id.startsWith('f-') && !rows(card).some(row => 'f-' + row[0] === id)) {
-        module.value = harm.value = action.value = review.value = search.value = ''; filter();
+      if (card.hidden || rows(card).length < FINDINGS[card.id].length) {
+        module.value = harm.value = part.value = action.value = review.value = search.value = ''; filter();
       }
-      fill(card, id.startsWith('f-')); card.open = true;
+      fill(card, true); card.open = true;
     }
     const target = $(id), panel = target && target.closest('.panel'), group = target && target.closest('details.rule-group');
     if (panel) activate(panel.id);
@@ -2748,14 +2768,19 @@ VERDICTS = {"bug": "Bug", "real": "Improvement", "guarded": "Already guarded", "
             "unknown": "Needs review"}
 KIND_LABEL = {"gate": "build rule", "signal": "potential issue"}
 ACTION_LABEL = {"fix": "fix", "encode": "enforce with a test", "strengthen": "strengthen the test",
-                "prune": "remove comments", "cover": "write the test"}
+                "prune": "remove comments", "cover": "write the test", "record": "record as known"}
 # What the Findings tab's review filter and the overview's counts group the verdicts into.
-REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "ruled-out": "Ruled out", "open": "Awaiting review"}
+REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "untested": "Untested guard", "ruled-out": "Ruled out",
+          "open": "Awaiting review"}
 
 
 def review_of(check: dict | None) -> str:
-    verdict = (check or {}).get("verdict", "unknown")
-    return {"guarded": "ruled-out", "false-positive": "ruled-out", "unknown": "open"}.get(verdict, verdict)
+    """A guard is ruled out once a run proved it; until then it is a claim, so it stays apart."""
+    check = check or {}
+    verdict = check.get("verdict", "unknown")
+    if verdict == "guarded":
+        return "ruled-out" if check.get("proved") else "untested"
+    return {"false-positive": "ruled-out", "unknown": "open"}.get(verdict, verdict)
 LARGEST_TO_CHECK = 5
 
 
@@ -3129,11 +3154,12 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 
     classes = report.get("main_classes", 0)
     rejected = sum(1 for finding in gates if finding["area"] == "null-safety")
-    clean_modules = sum(1 for row in rows if not row["gate_findings"])
+    code_rows = [row for row in rows if row["module"] not in PROJECT_ROWS]
+    clean_modules = sum(1 for row in code_rows if not row["gate_findings"])
     archunit = [key for key in catalog if key not in FIXED_RULES]
     broken = {rule_key(finding) for finding in gates} & set(archunit)
     built = not report["build_note"]
-    bars = [("Modules with no rule violations", clean_modules, len(rows)),
+    bars = [("Modules with no rule violations", clean_modules, len(code_rows)),
             ("ArchUnit rules nothing breaks", len(archunit) - len(broken), len(archunit))]
     if classes:
         bars.append(("Classes NullAway accepts", classes - rejected, classes))
@@ -3167,7 +3193,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         + (f' and {len(shape["classes"]) - 5} more' if len(shape["classes"]) > 5 else "") + '</p></details>'
         for shape in shapes.get("shapes", []))
     read = (f'<dl><dt>Code</dt><dd>Commit <code>{html.escape(report["commit"])}</code> under '
-            f'<code>{html.escape(report["base_package"])}</code>: {classes} main classes in {len(rows)} modules. '
+            f'<code>{html.escape(report["base_package"])}</code>: {classes} main classes in {len(code_rows)} modules. '
             'Uncommitted changes are not included.</dd>'
             '<dt>Gates</dt><dd>'
             + ("The harness applied in a temporary worktree, and <code>baseline.py</code> recorded what fails: "
@@ -3195,10 +3221,13 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                f'<input type="checkbox" class="area" value="{area}"'
                f'{"" if area == "observability" and not report.get("observability_installed") else " checked"}'
                f' aria-label="Apply {area}">')
+        count = (f'<a href="#causes?part={area}">{len(mine)}</a>' if mine else "0") if assessed else "not run"
         where = (", ".join(modules[:4]) + (f" and {len(modules) - 4} more" if len(modules) > 4 else "")) or "none"
         area_rows.append(
-            f'<tr><td>{box}</td><td class="part"><b>{area}</b><span>{html.escape(AREA_ABOUT[area])}</span></td>'
-            f'<td class="num" data-label="Findings today">{len(mine) if assessed else "not run"}</td>'
+            f'<tr><td>{box}</td><td class="part"><b>{area}</b><span>{html.escape(AREA_ABOUT[area])}</span>'
+            f'<span class="small">In Findings under {html.escape(HARM[HARM_OF[area]][0])}</span></td>'
+            f'<td class="num" data-label="Findings today">'
+            f'{count}</td>'
             f'<td class="where" data-label="Modules">{html.escape(where)}</td>'
             f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed, len(fix)))}</td></tr>')
     scripts = Path(report.get("assess_script", SCRIPTS / "assess.py")).parent
@@ -3273,13 +3302,22 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         while held * 100 < 60 * whole:
             held, top = held + totals[top], top + 1
         if top <= max(1, len(totals) // 3):
-            insight = f'<p class="insight">{top} of {len(totals)} modules hold {held * 100 // whole}% of the findings.</p>'
+            insight = (f'<p class="insight">{top} of the {len(totals)} modules with findings hold '
+                       f'{held * 100 // whole}% of them.</p>')
+
+    def part_of(entry: dict) -> str:
+        """The Set up part whose count holds this cause: its build rules, and the comment heuristics."""
+        return entry["area"] if entry["kind"] == "gate" or entry["area"] == "comments" else ""
+
+    def action_of(entry: dict) -> str:
+        """What to do with a cause: a ruled-out one is recorded as known, not fixed."""
+        return "record" if review_of(checks.get(entry["id"])) == "ruled-out" else entry["action"]
 
     def card(order: int, entry: dict) -> str:
         """One cause: what one change fixes. Its rule's reason and its findings are drawn from RULES and FINDINGS when
         it opens; data-* carries what the filters, the sort and the search read."""
         name, key, modules = entry["id"], rule_key(entry), entry["modules"]
-        named, kind, action, harm = cause_title(entry), entry["kind"], entry["action"], harm_of(entry)
+        named, kind, action, harm = cause_title(entry), entry["kind"], action_of(entry), harm_of(entry)
         tags = "".join(f'<span class="module-tag">{html.escape(module)} {count}</span>'
                        for module, count in list(modules.items())[:3])
         if len(modules) > 3:
@@ -3293,6 +3331,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         checked_note = checked_notes(check)
         return (f'<details class="cause" id="{name}" data-order="{order}" data-harm="{harm}" '
                 f'data-action="{action}" data-review="{review_of(check)}" data-rule="{html.escape(key)}" '
+                f'data-part="{part_of(entry)}" '
                 f'data-count="{entry["count"]}" '
                 f'data-churn="{sum(churned.get(module, 0) for module in modules)}" '
                 f'data-modules="{html.escape(" ".join(f"{module}:{count}" for module, count in modules.items()))}" '
@@ -3340,7 +3379,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                                + "".join(rule_group(entries) for entries in ranked) + "</div>")
     cards = "".join(tier_blocks)
     # The finding lines and the rules' reasons are drawn when a cause opens: thousands of rows made the page several MB.
-    listed = {entry["id"]: [[name, by_id[name]["module"], shorten(by_id[name]["detail"])] for name in entry["findings"]]
+    listed = {entry["id"]: [[name, by_id[name]["module"], shorten(by_id[name]["detail"]),
+                             finding_brief(shorten(by_id[name]["detail"]))] for name in entry["findings"]]
               for entry in grouped}
     reasons = {rule_key(entry): catalog.get(rule_key(entry), {}).get("why", "") for entry in grouped}
 
@@ -3357,9 +3397,11 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         '<label>Harm <select id="filter-harm">'
         + options([(key, label) for key, (label, _) in HARM.items()
                    if any(harm_of(entry) == key for entry in grouped)], "any harm")
+        + '</select></label><label>Part <select id="filter-part">'
+        + options([(area, area) for area in AREAS if any(part_of(entry) == area for entry in grouped)], "any part")
         + '</select></label><label>Action <select id="filter-action">'
-        + options([(action, ACTION_LABEL[action]) for action in ("fix", "encode", "strengthen", "cover", "prune")
-                   if any(entry["action"] == action for entry in grouped)], "all actions")
+        + options([(action, ACTION_LABEL[action]) for action in ("fix", "encode", "strengthen", "cover", "prune", "record")
+                   if any(action_of(entry) == action for entry in grouped)], "all actions")
         + '</select></label><label>Review <select id="filter-review">'
         + options([(key, label) for key, label in REVIEW.items()
                    if any(review_of(checks.get(entry["id"])) == key for entry in grouped)], "any review")
@@ -3401,8 +3443,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         label, meaning = HARM[key]
         largest = tiers[key][0]
         spread = len({module for entry in tiers[key] for module in entry["modules"]})
-        ruled_out = sum(entry["count"] for entry in tiers[key]
-                        if checks.get(entry["id"], {}).get("verdict") in ("guarded", "false-positive"))
+        ruled_out = sum(entry["count"] for entry in tiers[key] if review_of(checks.get(entry["id"])) == "ruled-out")
         ruled = f'<br><span class="small">{ruled_out} ruled out</span>' if ruled_out else ""
         return (f'<tr class="{key}"><th><button type="button" data-harm="{key}"><span class="sw" '
                 f'style="background:var(--{key})"></span>{label}</button></th><td class="num">{counts[key]}{ruled}</td>'
@@ -3519,7 +3560,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         problem, card = catalog.get(finding["rule"], {}).get("problem", finding["rule"]), card_of_finding[finding["id"]]
         return (f'<li data-area="{finding["area"]}"{" data-kept" if installed_whatever_is_chosen(finding) else ""} '
                 f'{about(card, f"{problem}: {finding["detail"]}", problem)}>{html.escape(problem)}: '
-                f'<code>{html.escape(finding["detail"])}</code> <a href="#{card}">Open in Findings</a>{agent_acts()}</li>')
+                f'<code title="{html.escape(finding["detail"])}">{html.escape(finding_brief(shorten(finding["detail"])))}</code>'
+                f'{" (always installed)" if installed_whatever_is_chosen(finding) else ""} '
+                f'<a href="#{card}">Open in Findings</a>{agent_acts()}</li>')
     fix_first = (f'<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3><ul>'
                  + "".join(map(blocker, must)) + '</ul></div>' if must else "")
     apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
@@ -3548,10 +3591,13 @@ def render(report: dict, conclusions: dict | None = None) -> str:
               + panel("apply", "Set up the harness", "Choose which checks the build enforces from now on.", apply_body)
               + panel("blind", "Limits", "What this assessment read, and what it could not. Nothing here is a pass.",
                       blind_body))
-    tabs = [("start", "Fix first", len(chosen)), ("causes", "Findings", len(grouped)), ("tests", "Tests", sum(found.values())),
-            ("modules", "Modules", len(ranked_rows) + len(quiet)), ("apply", "Set up", ""), ("blind", "Limits", len(blind) + len(skipped) + len(todo))]
+    # Each badge counts one thing, named in its tooltip; Tests' observations aren't causes, so it has none.
+    tabs = [("start", "Fix first", len(chosen), "causes to fix first"), ("causes", "Findings", len(grouped), "causes"),
+            ("tests", "Tests", "", ""), ("modules", "Modules", len(ranked_rows) + len(quiet), "modules"),
+            ("apply", "Set up", "", ""), ("blind", "Limits", len(blind) + len(skipped) + len(todo), "limits")]
     nav = "".join(f'<button type="button" role="tab" id="tab-{key}" data-panel="{key}" aria-controls="{key}">{label}'
-                  f'{f"<span class=c>{count}</span>" if count != "" else ""}</button>' for key, label, count in tabs)
+                  + (f'<span class=c title="{count} {unit}">{count}</span>' if count != "" else "") + '</button>'
+                  for key, label, count, unit in tabs)
     data = json.dumps({"AREA_DATA": area_data, "APPLY": apply_commands, "FINDINGS": listed, "RULES": reasons,
                        "PREVIEWS": previews(report, [by_id[name] for entry in grouped for name in entry["findings"]
                                                      if by_id[name]["kind"] == "signal"]),
@@ -3564,9 +3610,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 <header><div class="wrap">
 <h1>Spring Boot assessment</h1>
 <p class="where">{html.escape(report["project"])} · commit <code>{html.escape(report["commit"])}</code> · {classes} main
-classes in {len(rows)} modules · assessed {html.escape(report["generated"])}</p>
-<p class="headline"><b>{title_html}</b> {html.escape(deck)}{ask_why(deck if conclusions.get("verdict") else claim + ". " + deck)}</p>
+classes in {len(code_rows)} modules · assessed {html.escape(report["generated"])}</p>
 {status}
+<p class="headline"><b>{title_html}</b> {html.escape(deck)}{ask_why(deck if conclusions.get("verdict") else claim + ". " + deck)}</p>
 {note}
 <nav class="tabs" role="tablist" aria-label="Report sections">{nav}</nav></div></header>
 <main class="wrap">

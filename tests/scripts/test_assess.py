@@ -1151,6 +1151,12 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('"replace": true, "built": true, "pack": true}', harnessed)
             self.assertIn('class="area" value="observability" checked', harnessed)
             self.assertIn('"determinism": {"findings": 1, "fix": 0, "kept": 0,', page)
+            # Each part's count opens the causes applying it covers, and names where Findings files them.
+            self.assertIn('<a href="#causes?part=determinism">1</a>', page)
+            self.assertIn("In Findings under Tests can&#x27;t be trusted", page)
+            self.assertIn('<select id="filter-part"><option value="">any part</option><option value="determinism">', page)
+            self.assertIn("&& (!part.value || card.dataset.part === part.value)", page)
+            self.assertIn("const kept = left.filter(area => AREA_DATA[area].kept);", page)
             self.assertIn("(fix ? fix + (fix === 1 ? ' finding has' : ' findings have') + ' no record", page)
             setup = {"id": "b1", "kind": "gate", "area": "correctness", "module": "(build)",
                      "rule": "BuildSetupTests.flywayMigrationsRun", "detail": "pom.xml: add spring-boot-starter-flyway"}
@@ -1162,18 +1168,20 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3>', failing)
             card = next(entry["id"] for entry in assess.causes([setup]))
             self.assertIn(f'<li data-area="correctness" data-kept data-about="{card}"', failing)
-            self.assertIn(f'<code>pom.xml: add spring-boot-starter-flyway</code> <a href="#{card}">Open in Findings</a>'
+            self.assertIn('<code title="pom.xml: add spring-boot-starter-flyway">pom.xml: add spring-boot-starter-flyway'
+                          f'</code> (always installed) <a href="#{card}">Open in Findings</a>'
                           '<span class="agent-acts" hidden>', failing)
             self.assertNotIn('id="fix-first"', page)
             self.assertIn("chosen.set('parts',", page)
             self.assertIn('<div class="pickbar" id="picked" aria-live="polite" hidden><span></span><code id="command">', page)
-            self.assertIn(" hidden by filters", page)
+            self.assertIn(" outside the current filters", page)
+            self.assertIn("The command fixes all of them.", page)
             self.assertNotIn('value="comments"', page)
             self.assertIn("<b>Code reads the current time directly, so tests can&#x27;t set it</b>", page)
             cause = assess.causes(findings)[0]["id"]
             self.assertIn('"CodeRulesTests.timeComesFromAClock": "A test can\'t set the time this code sees', page)
             self.assertIn(f'"FINDINGS": {{"{cause}": [["a1", "orders", "Method <A.b()> '
-                          'calls method <Instant.now()> in (A.java:3)"]]}', page)
+                          'calls method <Instant.now()> in (A.java:3)", "A.b() \\u2192 Instant.now() \\u00b7 A.java:3"]]}', page)
             self.assertIn(f'<ul data-findings="{cause}"></ul>', page)
             self.assertIn(f'data-about="{cause}"', page)
             self.assertNotIn('<li id="f-a1"', page)
@@ -1240,7 +1248,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('<p class="key">Code reads the current time directly, so tests can&#x27;t set it · Rule <code>', page)
             # The page leads with the agent's fixes, each with the command that hands it over, copied where it is read.
             self.assertIn('<button type="button" role="tab" id="tab-start" data-panel="start" aria-controls="start">'
-                          'Fix first<span class=c>4</span></button>', page)
+                          'Fix first<span class=c title="4 causes to fix first">4</span></button>', page)
             self.assertIn('<p class="kicker">Fix 1 <span class="verdict-tag v-bug">Bug</span><span class="meta">',
                           page)
             self.assertIn(f'</p><h2><a href="#{cause}">Inject the Clock</a></h2>', page)
@@ -1290,8 +1298,21 @@ class ApplyPanelTests(unittest.TestCase):
                                              "where": "src/A.java"}]}), encoding="utf-8")
             subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
             page = (folder / "report.html").read_text(encoding="utf-8")
-            self.assertIn('<span class="small">1 ruled out</span>', page)
+            # A guard nobody ran is a claim: it isn't ruled out, and its cause is still something to do.
+            self.assertNotIn("ruled out</span>", page)
+            self.assertIn(f'id="{cause}" data-order="0" data-harm="t4" data-action="fix" data-review="untested"', page)
+            self.assertIn('<option value="untested">Untested guard</option>', page)
             self.assertIn("No test run shows this guard holds yet.", page)
+            # Once a run proved it, it is ruled out and recorded as known, not fixed.
+            (folder / "conclusions.json").write_text(json.dumps(
+                {**conclusions, "checked": [{"id": cause, "verdict": "guarded", "why": "A Clock bean.",
+                                             "where": "src/A.java", "proved": "mvn test: 1 failure with it removed"}]}),
+                encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
+            page = (folder / "report.html").read_text(encoding="utf-8")
+            self.assertIn('<span class="small">1 ruled out</span>', page)
+            self.assertIn(f'id="{cause}" data-order="0" data-harm="t4" data-action="record" data-review="ruled-out"', page)
+            self.assertIn('<span class="act record">record as known</span>', page)
             (folder / "conclusions.json").write_text(json.dumps(
                 {**conclusions, "conclusions": [{**conclusions["conclusions"][0], "evidence": ["W-invented", "../outside.java"],
                                                  "run": "x"}], "first": [{"item": "W-invented"}]}), encoding="utf-8")
@@ -1547,7 +1568,7 @@ class ReportTests(unittest.TestCase):
                   "modules": modules, "findings": findings, "work_items": assess.work_items(findings),
                   "report_path": "/tmp/r/report.json"}
         page = assess.render(report)
-        self.assertIn(r'["a1", "orders", "Method <a> calls <\/script><b>"]', page)
+        self.assertIn(r'["a1", "orders", "Method <a> calls <\/script><b>", "a \u2192 /script"]', page)
         self.assertEqual(page.count("</script>"), 2)
         self.assertIn("Show the causes in orders · comment lines 20% · 0 why comments", page)
         self.assertIn("Show the causes in catalog · comment lines – · 0 why comments", page)
@@ -1566,7 +1587,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn('data-label="findings"><b>2</b> · 1<', orders)
         self.assertIn('data-label="rank">2<', catalog)
         self.assertIn("(changes + 1) × (build-rule findings + 1)", orders)
-        self.assertIn('aria-controls="modules">Modules<span class=c>2</span>', page)
+        self.assertIn('aria-controls="modules">Modules<span class=c title="2 modules">2</span>', page)
 
     def test_each_module_has_one_bar_scaled_to_the_largest_module(self):
         findings = ([{**finding("ModuleBoundariesTests.x", "orders", number), "area": "modules"} for number in range(3)]
@@ -1612,7 +1633,7 @@ class ReportTests(unittest.TestCase):
         sizes = {"m1": 40, "m2": 40, "m3": 5, "m4": 5, "m5": 5, "m6": 5}
         findings = [finding("CodeRulesTests.x", module, number) for module, size in sizes.items()
                     for number in range(size)]
-        self.assertIn('<p class="insight">2 of 6 modules hold 80% of the findings.</p>',
+        self.assertIn('<p class="insight">2 of the 6 modules with findings hold 80% of them.</p>',
                       assess.render(modules_report(findings, {})))
 
     def test_no_concentration_line_when_findings_are_spread_or_modules_few(self):
@@ -1695,7 +1716,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(page.count('<details class="cause"'), 2)
         self.assertIn(f'<details class="cause" id="{breach["id"]}" data-order="0" data-harm="t2" '
                       'data-action="fix" data-review="open" data-rule="ModuleBoundariesTests.internal" '
-                      'data-count="3" data-churn="9" '
+                      'data-part="modules" data-count="3" data-churn="9" '
                       'data-modules="orders:2 billing:1" data-text="a module reaches into another&#x27;s internals '
                       f'uses audit moduleboundariestests.internal {breach["id"].lower()}"', page)
         self.assertIn(f'<input type="checkbox" value="{breach["id"]}"', page)
@@ -1720,9 +1741,9 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<tr class="t4"><th><button type="button" data-harm="t4">', page)
         self.assertNotIn('<tr class="t1">', page)
         self.assertNotIn('class="triage"', page)
-        self.assertIn('id="tab-causes" data-panel="causes" aria-controls="causes">Findings<span class=c>2</span>', page)
+        self.assertIn('id="tab-causes" data-panel="causes" aria-controls="causes">Findings<span class=c title="2 causes">2</span>', page)
         self.assertIn('<button type="button" role="tab" id="tab-tests" data-panel="tests" aria-controls="tests">Tests'
-                      '<span class=c>1</span>', page)
+                      '</button>', page)
         # The causes sit under their harm; a rule with one cause shows its card alone.
         self.assertIn('<div class="tier" data-harm="t2"><h3 class="group"><span class="sw" style="background:var(--t2)">'
                       '</span>Blocks safe change</h3><details class="cause"', page)
@@ -1779,6 +1800,15 @@ class ReportTests(unittest.TestCase):
         self.assertIn("write " + str(out.resolve() / "conclusions.json") + " with a verdict for each", result.stdout)
         status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout
         self.assertEqual(before, status)
+
+
+class FindingBriefTests(unittest.TestCase):
+    def test_archunit_sentences_keep_the_code_they_name_and_where(self):
+        self.assertEqual("A.b() → Instant.now() · A.java:3",
+                         assess.finding_brief("Method <A.b()> calls method <Instant.now()> in (A.java:3)"))
+        self.assertEqual("Job.run()", assess.finding_brief("Method <Job.run()> is @Scheduled without a distributed lock"))
+        self.assertEqual("pom.xml: add spring-boot-starter-flyway",
+                         assess.finding_brief("pom.xml: add spring-boot-starter-flyway"))
 
 
 class MustCheckTests(unittest.TestCase):
