@@ -26,6 +26,8 @@ It assesses the last commit in a temporary git worktree, so uncommitted and untr
    ```
    `${CLAUDE_SKILL_DIR}` is this skill's folder. Codex doesn't set it, so there use the folder this `SKILL.md` is in. Run it in the folder with the `pom.xml`, `build.gradle` or `build.gradle.kts`; on Gradle the gates go in `gradle/harness.gradle`, and in a larger repository the CI workflow, settings and hooks go to the repository root.
 
+   Before the dry run, read what settles the options: the build file and the JDK it targets, the base package's subpackages (layers or modules), the formatter, the test setup, `.github/workflows` and any `.claude/` or `.codex/` settings. Recommend options from what you read, naming the code that decides each. Then show the user the dry run's list, every file it adds or patches grouped as build, rule tests, agent settings and hooks, CI and project skills, and the exact command you will run, so they can see what changes and rerun it. Ask only what the repository can't settle.
+
    Settle the options with the user before the real run. `references/apply-options.md` describes each, what the script adds and keeps, when it stops, and its limits:
    - `--observability` adds the observability pack, for a team that wants agents to check what the running app did. Ask the user whether they want it. It changes the running app (it narrows actuator exposure and adds a filter that logs handled 5xx), so without a yes a first install leaves it out; say so in the setup report. `LogLeakCheck`, which fails a test that logs an email or credential, comes with every install.
    - `--no-modules` when the base package's subpackages are layers (`controller`, `service`, `domain`) rather than modules.
