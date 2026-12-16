@@ -7,6 +7,7 @@ Run from the repository root:
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1125,6 +1126,31 @@ class ExcerptTests(unittest.TestCase):
 
 
 class ApplyPanelTests(unittest.TestCase):
+
+    def test_a_page_whose_every_cause_is_ruled_out_offers_no_fix_anywhere(self):
+        findings = [{"id": "a1", "kind": "gate", "area": "determinism", "module": "orders",
+                     "rule": "CodeRulesTests.timeComesFromAClock", "detail": "Method <com.acme.shop.orders.A.b()> "
+                     "calls method <java.time.Instant.now()> in (A.java:3)"},
+                    {"id": "b1", "kind": "gate", "area": "correctness", "module": "(build)",
+                     "rule": "BuildSetupTests.flywayMigrationsRun", "detail": "pom.xml: add spring-boot-starter-flyway"}]
+        report = {"project": "shop", "project_path": "/p", "assess_script": "/h/scripts/assess.py",
+                  "report_path": "/p/report.json", "commit": "abc", "base_package": "com.acme.shop",
+                  "generated": "now", "days": 90, "build_note": "",
+                  "test_contexts": {"spring_test_classes": 0, "distinct_contexts": 0, "dirties_context": 0},
+                  "modules": assess.summarise(findings, {}, {}, {}), "findings": findings,
+                  "work_items": assess.work_items(findings)}
+        guard, wrong = (entry["id"] for entry in assess.causes(findings))
+        checked = [{"id": guard, "verdict": "guarded", "why": "A Clock bean.", "where": "src/A.java",
+                    "proved": "mvn test: 1 failure with it removed"},
+                   {"id": wrong, "verdict": "false-positive", "why": "Flyway is set up.", "where": "pom.xml"}]
+        # The same verdict reaches every place a cause is offered: Fix first, What the agent checked, the cards.
+        for first in ([], [{"item": guard, "why": "x"}, {"item": wrong, "why": "y"}]):
+            page = assess.render(report, {"checked": checked, "first": first})
+            self.assertNotIn('data-full="/fix-audit', page)
+            self.assertIn("No fixes recommended: 2 ruled out.", page)
+            boxes = re.findall(r'<input type="checkbox" value="C-[^"]*"[^>]*>', page)
+            self.assertEqual(2, len(boxes))
+            self.assertTrue(all("disabled" in box for box in boxes), boxes)
 
     def test_each_part_can_be_left_out_and_the_agents_conclusions_are_rendered_again(self):
         folder = Path(tempfile.mkdtemp())
