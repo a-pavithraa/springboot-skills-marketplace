@@ -1298,7 +1298,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if nullaway == "marked":
         marked, total = null_marked_packages(project, base_package)
         changes.lines.append(f"{'note':8} NullAway checks only @NullMarked packages: {marked} of {total} under "
-                             f"{base_package} are marked" + ("; nothing is checked until one is" if not marked else ""))
+                             f"{base_package} are marked" + ("; nothing is checked until one is" if not marked else "")
+                             + "; pass --nullaway all to check every class")
 
     existing_boundary_test = next((path for path in (project / "src" / "test").rglob("*.java")
                                    if path.name != "ModuleBoundariesTests.java"

@@ -1152,6 +1152,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("-XepOpt:NullAway:OnlyNullMarked=true", text)
         self.assertNotIn("AnnotatedPackages", text)
         self.assertIn("1 of 2 under com.acme.orders are marked", result.stdout)
+        self.assertIn("pass --nullaway all to check every class", result.stdout)
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("| NullAway, at compile | Code in a `@NullMarked` package", agents)
         self.assertNotIn("{{", agents)
