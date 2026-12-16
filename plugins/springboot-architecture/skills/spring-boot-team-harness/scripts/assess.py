@@ -169,7 +169,7 @@ FIXED_RULES = {
 }
 # What each harness rule finds, said as the problem in the code: a reader scanning the page shouldn't need the rule's
 # method name to know what is wrong. A rule missing here falls back to its name.
-# BuildSetupTests says why in each failure message, not in a .because text.
+# BuildSetupTests and ConfigurationKeysTests say why in each failure message, not in a .because text.
 BUILD_RULE_WHY = {
     "bootDependenciesAreNotTestOnly": "the tests pass with the starter while the application runs without it",
     "bootAutoConfigurationIsModular": "spring-boot-autoconfigure-classic brings back Boot 3's all-in-one "
@@ -189,6 +189,12 @@ BUILD_RULE_WHY = {
                                        "constraints and schema the tests pass with are not production's",
     "parallelSettingsLiveInOneFile": "a parallel setting in the build file wins over junit-platform.properties, "
                                      "where the rules that make Spring tests take turns read it",
+    "everyBootKeyIsDefinedAndCurrent": "Boot ignores a key no dependency defines, and a deprecated key stops working "
+                                       "in a later version, so the setting silently has no effect",
+    "shippedConfigKeepsActuatorPrivate": "an actuator endpoint on the public port, or health details shown to "
+                                         "anyone, leaks secrets and internals",
+    "shippedConfigHasNoStandInDefaults": "a placeholder that falls back to a stand-in value lets a deploy that "
+                                         "forgets the variable run on it",
 }
 
 PROBLEMS = {
@@ -240,6 +246,9 @@ PROBLEMS = {
     "constraintsHaveAValidator": "Constraints with no validator to check them",
     "testJvmsAreReused": "The build starts a JVM per test class",
     "testsRunOnTheProductionDatabase": "Tests run on another database than production",
+    "everyBootKeyIsDefinedAndCurrent": "A configuration key Boot ignores or has deprecated",
+    "shippedConfigKeepsActuatorPrivate": "Actuator exposes internals on the public port",
+    "shippedConfigHasNoStandInDefaults": "A shipped setting falls back to a stand-in value",
     "parallelSettingsLiveInOneFile": "The build file sets JUnit's parallel execution",
     "entryPointsAreNotTimedByHand": "Requests are timed by hand, though Boot already measures them",
     "requestBodiesAreValidated": "A request body's constraints are never checked",
@@ -408,7 +417,7 @@ def constant(source: str, name: str) -> str:
 def rule_catalog() -> dict[str, dict]:
     """Every rule's title, area and reason: the harness's own rules from their .because text, and the fixed ones."""
     catalog = {}
-    for name in RULE_TEST_FILES:
+    for name in (*RULE_TEST_FILES, "ConfigurationKeysTests.java"):
         source = (SCRIPTS.parent / "assets" / "tests" / name).read_text(encoding="utf-8")
         for method in RULE_METHOD.finditer(source):
             because = re.search(r'\.because\((.*?")\s*\)', method.group(0), re.S)
@@ -517,18 +526,22 @@ def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]
     return findings
 
 
+# The rule tests with no record, which baseline.py doesn't run: each failure lists its problems.
+UNRECORDED_TESTS = ("BuildSetupTests", "ConfigurationKeysTests")
 # "[ERROR]   BuildSetupTests.rule:540 message" in Maven's summary, "BuildSetupTests > rule() FAILED" on Gradle.
-BUILD_SETUP_FAILURE = re.compile(r"^\[ERROR\]\s+BuildSetupTests\.(\w+):\d+ ?(.*)$|^BuildSetupTests > (\w+)\(\) FAILED\s*$", re.M)
+BUILD_SETUP_FAILURE = re.compile(r"^\[ERROR\]\s+(BuildSetupTests|ConfigurationKeysTests)\.(\w+):\d+ ?(.*)$"
+                                 r"|^(BuildSetupTests|ConfigurationKeysTests) > (\w+)\(\) FAILED\s*$", re.M)
 
 
 def build_setup_findings(log: str, worktree: Path, base: str) -> list[dict]:
-    """One finding per problem a failed BuildSetupTests rule lists: an assertThat(problems).isEmpty() prints them as
-    a list of strings, an .as(text).isTrue() prints its text in brackets."""
+    """One finding per problem a failed BuildSetupTests or ConfigurationKeysTests rule lists: an
+    assertThat(problems).isEmpty() prints them as a list of strings, an .as(text).isTrue() prints its text in
+    brackets."""
     findings, seen = [], set()
     failures = list(BUILD_SETUP_FAILURE.finditer(log))
     for index, failure in enumerate(failures):
-        rule = failure[1] or failure[3]
-        body = (failure[2] or "") + "\n" + log[failure.end():failures[index + 1].start() if index + 1 < len(failures)
+        test_class, rule = failure[1] or failure[4], failure[2] or failure[5]
+        body = (failure[3] or "") + "\n" + log[failure.end():failures[index + 1].start() if index + 1 < len(failures)
                                                else len(log)]
         listed = body.find("Expecting empty but was: [")
         if listed >= 0:
@@ -539,24 +552,24 @@ def build_setup_findings(log: str, worktree: Path, base: str) -> list[dict]:
             stated = re.search(r"\[(.+?)\] ?\n\s*Expecting value to be true", body, re.S)
             problems = [stated.group(1)] if stated else []
         for problem in problems:
-            item = finding_id("BuildSetupTests", rule, problem)
+            item = finding_id(test_class, rule, problem)
             if item in seen:
                 continue
             seen.add(item)
             path = problem.split(": ", 1)[0]
             module = module_of_path(worktree / path, worktree, base) if path.endswith(
                 (".java", ".properties", ".yml", ".yaml")) else None
-            findings.append({"id": item, "kind": "gate", "area": rule_area("BuildSetupTests", rule),
-                             "module": module or "(build)", "rule": f"BuildSetupTests.{rule}", "detail": problem})
+            findings.append({"id": item, "kind": "gate", "area": rule_area(test_class, rule),
+                             "module": module or "(build)", "rule": f"{test_class}.{rule}", "detail": problem})
     return findings
 
 
 def build_setup_note(log: str, code: int) -> str:
-    """Why the BuildSetupTests run says nothing, when it failed without a rule failing: its findings are then missing,
-    not zero."""
+    """Why the BuildSetupTests and ConfigurationKeysTests run says nothing, when it failed without a rule failing:
+    their findings are then missing, not zero."""
     if code == 0 or BUILD_SETUP_FAILURE.search(log):
         return ""
-    return "BuildSetupTests didn't run, so its findings are missing:\n" + log[-2000:]
+    return "BuildSetupTests and ConfigurationKeysTests didn't run, so their findings are missing:\n" + log[-2000:]
 
 
 def words(text: str) -> list[str]:
@@ -943,12 +956,14 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
 
 
 def run_build_setup(target: Path) -> tuple[int, str]:
-    """BuildSetupTests on the baselined worktree: it has no record, so baseline.py doesn't run it."""
+    """BuildSetupTests and ConfigurationKeysTests on the baselined worktree: they have no record, so baseline.py
+    doesn't run them."""
     if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
-        command = [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--tests",
-                   "*.BuildSetupTests"]
+        command = [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun",
+                   *(argument for name in UNRECORDED_TESTS for argument in ("--tests", f"*.{name}"))]
     else:
-        command = [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test", "-Dtest=BuildSetupTests",
+        command = [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test",
+                   "-Dtest=" + ",".join(UNRECORDED_TESTS),
                    "-Dsurefire.failIfNoSpecifiedTests=false", "-Dspotless.check.skip=true",
                    "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
     # Like baseline.py, with Error Prone's other checks off: their errors would stop the compile before the tests run.
@@ -1414,15 +1429,46 @@ def causes(findings: list[dict]) -> list[dict]:
                   key=lambda entry: (entry["kind"] != "gate", -entry["count"], entry["rule"], entry["cause"]))
 
 
+def module_api_declared(source: Path) -> bool:
+    """Whether any module states what it exposes: an @ApplicationModule or @NamedInterface in a package-info.java."""
+    return any(re.search(r"@(?:org\.springframework\.modulith\.)?(?:ApplicationModule|NamedInterface)\b",
+                         path.read_text(encoding="utf-8", errors="replace"))
+               for path in (source / "src" / "main" / "java").rglob("package-info.java"))
+
+
+def count_line(report: dict) -> str:
+    """The counts a reader starts from. A cause is one fix, so the causes, not the findings, say how much work there is:
+    a type every module uses can be a thousand findings."""
+    gates = sum(1 for finding in report["findings"] if finding["kind"] == "gate")
+    gate_causes = sum(1 for entry in report.get("causes") or causes(report["findings"]) if entry["kind"] == "gate")
+    return (f"{gate_causes} causes behind {gates} gate findings, {len(report['findings']) - gates} signals, "
+            f"{len(report['modules'])} modules.")
+
+
+def module_api_note(report: dict) -> str:
+    """When no module declares its API, the module-boundary findings measure that, not one mistake each: Spring
+    Modulith treats every type below a module's top package as internal."""
+    boundary = [entry for entry in report.get("causes") or causes(report["findings"])
+                if entry["rule"].startswith("ModuleBoundariesTests.")]
+    if report.get("module_api_declared", True) or not boundary:
+        return ""
+    largest = ", ".join(f"{entry['cause'].removeprefix('uses ')} ({entry['count']})"
+                        for entry in sorted(boundary, key=lambda entry: -entry["count"])[:3])
+    total = sum(entry["count"] for entry in boundary)
+    return (f"No module declares its API (no @ApplicationModule or @NamedInterface in a package-info.java), so the "
+            f"{total} module-boundary findings are mostly types used across modules, not {total} mistakes. Decide what "
+            f"each module exposes first; the most used: {largest}.")
+
+
 def brief(report: dict, limit: int = 60) -> str:
     """The report in about 150 lines for an agent to start from: the largest causes with their count, modules and one
     example, and the rest counted per rule, instead of every finding."""
     catalog = rule_catalog()
-    gates = sum(1 for finding in report["findings"] if finding["kind"] == "gate")
-    lines = [f"{report['project']} at {report['commit']}, base package {report['base_package']}: {gates} gate findings, "
-             f"{len(report['findings']) - gates} signals, {len(report['modules'])} modules."]
+    lines = [f"{report['project']} at {report['commit']}, base package {report['base_package']}: {count_line(report)}"]
     lines += [f"WARNING: {text.partition(chr(10))[0]}" for text in (report.get("build_warning"), report["build_note"])
               if text]
+    if module_api_note(report):
+        lines.append(f"NOTE: {module_api_note(report)}")
     lines.append("Each line: cause id, gate or signal, count, rule, cause, modules; then one example. "
                  "assess.py --show FOLDER ID prints every finding of a cause, work item or rule.")
     grouped = causes(report["findings"])
@@ -3299,6 +3345,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'<a href="#blind">{f"{rest} more in Limits" if rest else "See Limits"}</a></p></div>')
 
     skipped, todo, other = plain_limits(report.get("build_warning", ""))
+    if module_api_note(report):
+        todo.append(module_api_note(report))
     say = (f"Some checks didn't run, and the harness needs {len(todo)} setup "
            f"{'step' if len(todo) == 1 else 'steps'} before you apply it." if skipped and todo else
            f"The harness needs {len(todo)} setup {'step' if len(todo) == 1 else 'steps'} before you apply it."
@@ -3560,7 +3608,8 @@ def main():
         signals = comments + test_signals(source, base) + async_signals(source, base)
         facts = {"boot_version": boot_version(source), "test_contexts": test_contexts(source),
                  "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
-                     "*.java")), "tests": test_counts(source, base)}
+                     "*.java")), "tests": test_counts(source, base),
+                 "module_api_declared": module_api_declared(source)}
         # The gates change the checkout, so they run after everything else has read it.
         findings, note, warning = ([], "The build was skipped (--no-build), so there are no gate findings.", "")             if args.no_build else assess_gates(source, base, out / "build.log")
         if args.measure_contexts and not args.no_build:
@@ -3592,7 +3641,7 @@ def main():
               "base_package": base, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
               "days": args.days, "build_note": note, "build_warning": warning, "detectors": detectors,
               "boot_version": facts["boot_version"], "test_contexts": facts["test_contexts"],
-              "main_classes": facts["main_classes"],
+              "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
               "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
               "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview}
 
@@ -3600,9 +3649,8 @@ def main():
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     # No page until the agent has checked the code: unchecked rule matches read as harm the code may already guard.
     (out / "report.html").unlink(missing_ok=True)
-    gates = sum(1 for finding in findings if finding["kind"] == "gate")
-    print(f"{gates} gate findings, {len(findings) - gates} signals across {len(report['modules'])} modules.")
-    for line in (warning, note):
+    print(count_line(report))
+    for line in (warning, note, module_api_note(report)):
         if line:
             print(line)
     print(f"Data: {out / 'report.json'}")
