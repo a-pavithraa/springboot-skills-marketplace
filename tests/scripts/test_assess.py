@@ -1263,6 +1263,8 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('<p class="status">Agent review: 1 of 1 causes checked: <a href="#checked-bug">1 bug</a>. ',
                           page)
             self.assertIn('<h3 class="group" id="checked-bug">Bugs <span class="c">1</span></h3>', page)
+            # Set up names the group the cause is really drawn in once the agent found a bug behind it.
+            self.assertIn("In Findings under Confirmed bugs", page)
             self.assertIn(f'<details class="checked-item" id="chk-{cause}"', page)
             self.assertIn('<details class="conclusion"><summary>Orders can&#x27;t be tested at a set time</summary>', page)
             self.assertIn('<code>src/A.java</code>', page)
@@ -1303,6 +1305,9 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn(f'id="{cause}" data-order="0" data-harm="t4" data-action="fix" data-review="untested"', page)
             self.assertIn('<option value="untested">Untested guard</option>', page)
             self.assertIn("No test run shows this guard holds yet.", page)
+            self.assertIn('<h3 class="group" id="checked-untested">Guards awaiting proof <span class="c">1</span></h3>',
+                          page)
+            self.assertNotIn('Ruled out: nothing to fix', page)
             # Once a run proved it, it is ruled out and recorded as known, not fixed.
             (folder / "conclusions.json").write_text(json.dumps(
                 {**conclusions, "checked": [{"id": cause, "verdict": "guarded", "why": "A Clock bean.",
@@ -1313,6 +1318,9 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('<span class="small">1 ruled out</span>', page)
             self.assertIn(f'id="{cause}" data-order="0" data-harm="t4" data-action="record" data-review="ruled-out"', page)
             self.assertIn('<span class="act record">record as known</span>', page)
+            self.assertIn('<h3 class="group" id="checked-guarded">Proven guards <span class="c">1</span></h3>', page)
+            # Nothing to fix, so it can't be ticked into a /fix-audit command.
+            self.assertIn(f'<input type="checkbox" value="{cause}" disabled title="Ruled out: nothing to fix" ', page)
             (folder / "conclusions.json").write_text(json.dumps(
                 {**conclusions, "conclusions": [{**conclusions["conclusions"][0], "evidence": ["W-invented", "../outside.java"],
                                                  "run": "x"}], "first": [{"item": "W-invented"}]}), encoding="utf-8")
