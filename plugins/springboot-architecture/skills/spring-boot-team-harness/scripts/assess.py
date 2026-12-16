@@ -3505,11 +3505,15 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                     f'{ask_why(start_here)}</p>{insight}{legend}{grid}')
     # Each finding the record can't hold, with where it is, so the reader knows what to fix before the build passes.
     must = [finding for finding in report["findings"] if finding["kind"] == "gate" and fails_until_fixed(finding)]
+    card_of_finding = {name: entry["id"] for entry in grouped for name in entry["findings"]}
+
+    def blocker(finding: dict) -> str:
+        problem, card = catalog.get(finding["rule"], {}).get("problem", finding["rule"]), card_of_finding[finding["id"]]
+        return (f'<li data-area="{finding["area"]}"{" data-kept" if installed_whatever_is_chosen(finding) else ""} '
+                f'{about(card, f"{problem}: {finding["detail"]}", problem)}>{html.escape(problem)}: '
+                f'<code>{html.escape(finding["detail"])}</code> <a href="#{card}">Open in Findings</a>{agent_acts()}</li>')
     fix_first = (f'<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3><ul>'
-                 + "".join(f'<li data-area="{finding["area"]}"{" data-kept" if installed_whatever_is_chosen(finding) else ""}>'
-                           f'{html.escape(catalog.get(finding["rule"], {}).get("problem", finding["rule"]))}: '
-                           f'<code>{html.escape(finding["detail"])}</code></li>' for finding in must)
-                 + '</ul></div>' if must else "")
+                 + "".join(map(blocker, must)) + '</ul></div>' if must else "")
     apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
                   'What fails today is recorded and only new violations fail, except what the record can\'t hold, '
                   'which is listed under the table.</p>'
