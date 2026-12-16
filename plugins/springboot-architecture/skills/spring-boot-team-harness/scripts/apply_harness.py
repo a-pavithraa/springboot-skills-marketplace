@@ -21,8 +21,10 @@ test check on logged emails and credentials, comes with every install.
 
 --areas installs only some parts: of modules, design, correctness, null-safety, tests, determinism and observability.
 Without modules it is --no-modules, without null-safety --nullaway marked, without observability --no-observability;
-the rule tests keep only the rules of the areas named. A rerun without --areas keeps the rule areas installed,
-and one without --modules or --no-modules (--observability or --no-observability) keeps the last install's choice.
+the rule tests keep only the rules of the areas named. On a rerun --areas adds to the rule areas installed, and a part
+it doesn't name keeps its last choice; --replace-areas makes it name the whole set, as on a first install. A rerun
+without --areas keeps the rule areas installed, and one without --modules or --no-modules (--observability or
+--no-observability) keeps the last install's choice.
 
 On a single-project Gradle build (Groovy or Kotlin DSL), the same gates live in gradle/harness.gradle, which the
 harness owns like its tests, and the build file gets one line that applies it. ./gradlew build runs them.
@@ -1163,7 +1165,7 @@ def installed_rule_areas(test_dir: Path) -> set[str] | None:
 
 def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool | None = None,
           nullaway: str | None = None, observability: bool | None = None, areas: set[str] | None = None,
-          boot3: bool = False, parallel_tests: bool | None = None) -> list[str]:
+          boot3: bool = False, parallel_tests: bool | None = None, replace_areas: bool = False) -> list[str]:
     tool, build_file = build_of(project)
     gradle = tool == "gradle"
     app_package, app_class = find_application(project)
@@ -1180,6 +1182,21 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     # from before that, read from the module files it owns and the pack's docs.
     folder = project.relative_to(root).as_posix() if root != project else ""
     options = f"options:{folder}" if folder else "options"
+    # On a rerun --areas adds to the rule areas installed, so asking for one part never drops another; --replace-areas
+    # names the whole set. Only a part it names switches modules, observability or the NullAway mode.
+    added_to = []
+    if areas is not None:
+        installed = installed_rule_areas(project / Path("src/test/java", *base_package.split(".")))
+        keep = installed is not None and not replace_areas
+        if keep and installed - areas:
+            added_to = sorted(installed - areas)
+        if modules is None and ("modules" in areas or not keep):
+            modules = "modules" in areas
+        if observability is None and ("observability" in areas or not keep):
+            observability = "observability" in areas
+        if nullaway is None and "null-safety" not in areas and not keep:
+            nullaway = "marked"
+        areas = areas | installed if keep else areas
     # The runtime pack changes what the app does, so a first install leaves it out until --observability asks.
     chosen = changes.lock.get(options, {}) if changes.lock else {"modules": True, "observability": False}
     kept = []
@@ -1208,6 +1225,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     else:
         check_pom(pom)
         nullaway = nullaway or nullaway_mode(pom)
+    if added_to:
+        changes.lines.append(f"{'note':8} kept the installed {', '.join(added_to)} rules beside --areas; pass "
+                             "--replace-areas to remove them")
     if kept:
         changes.lines.append(f"{'note':8} kept {' '.join(kept)} from the last install; pass "
                              f"{' '.join(flag.replace('--no-', '--') for flag in kept)} to add them")
@@ -1278,7 +1298,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if nullaway == "marked":
         marked, total = null_marked_packages(project, base_package)
         changes.lines.append(f"{'note':8} NullAway checks only @NullMarked packages: {marked} of {total} under "
-                             f"{base_package} are marked" + ("; nothing is checked until one is" if not marked else ""))
+                             f"{base_package} are marked" + ("; nothing is checked until one is" if not marked else "")
+                             + "; pass --nullaway all to check every class")
 
     existing_boundary_test = next((path for path in (project / "src" / "test").rglob("*.java")
                                    if path.name != "ModuleBoundariesTests.java"
@@ -1538,7 +1559,11 @@ def main():
                         help="--parallel-tests runs test classes side by side in one JVM, with Spring tests taking "
                              "turns (junit-platform.properties); off by default. --no-parallel-tests turns it off. A "
                              "rerun without either flag keeps the last install's choice")
-    parser.add_argument("--areas", help="Comma-separated parts to install, of " + ",".join(AREAS) + " (default all)")
+    parser.add_argument("--areas", help="Comma-separated parts to install, of " + ",".join(AREAS) + " (default all). "
+                                        "On a rerun they are added to the parts installed")
+    parser.add_argument("--replace-areas", action="store_true",
+                        help="With --areas on a rerun: install exactly the parts named, removing the rules of the "
+                             "others, and switch off modules, observability and full NullAway unless named")
     parser.add_argument("--boot3", action="store_true",
                         help="For assess.py on a Spring Boot 3 project: Spring Modulith 1.4, no observability pack, "
                              "and none of the rules that only hold on Boot 4. Migrate to Boot 4 before applying")
@@ -1549,14 +1574,12 @@ def main():
         areas = {area.strip() for area in args.areas.split(",") if area.strip()}
         if unknown := areas - set(AREAS):
             parser.error(f"unknown areas {', '.join(sorted(unknown))}; choose from {', '.join(AREAS)}")
-        args.modules = args.modules if args.modules is not None else "modules" in areas
-        args.observability = args.observability if args.observability is not None else "observability" in areas
-        if "null-safety" not in areas:
-            args.nullaway = "marked"
+    elif args.replace_areas:
+        parser.error("--replace-areas needs --areas")
     if args.boot3:
         args.observability = False
     for line in apply(Path(args.project).resolve(), args.base_package, args.dry_run, args.modules,
-                      args.nullaway, args.observability, areas, args.boot3, args.parallel_tests):
+                      args.nullaway, args.observability, areas, args.boot3, args.parallel_tests, args.replace_areas):
         print(line)
     project = Path(args.project).resolve()
     tool, build_file = build_of(project)

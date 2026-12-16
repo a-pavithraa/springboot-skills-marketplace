@@ -819,6 +819,35 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root, "--areas", "design,determinism,tests")
         self.assertIn("void testsWaitForWhatTheyNeed()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
 
+    def test_a_rerun_with_areas_adds_to_the_parts_installed(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--areas", "correctness")
+        code_rules = root / "src/test/java/com/acme/orders/CodeRulesTests.java"
+        result = self.run_script(root, "--areas", "tests")
+        self.assertIn("kept the installed correctness rules beside --areas; pass --replace-areas", result.stdout)
+        self.assertIn("void exceptionHandlersLiveInControllerAdvice()", code_rules.read_text(encoding="utf-8"))
+        self.assertIn("void testsWaitForWhatTheyNeed()", code_rules.read_text(encoding="utf-8"))
+        self.run_script(root, "--areas", "tests", "--replace-areas")
+        self.assertNotIn("void exceptionHandlersLiveInControllerAdvice()", code_rules.read_text(encoding="utf-8"))
+        self.assertIn("void testsWaitForWhatTheyNeed()", code_rules.read_text(encoding="utf-8"))
+
+    def test_a_rerun_with_areas_keeps_modules_and_null_safety_it_doesnt_name(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        pom = root / "pom.xml"
+        self.assertNotIn("NullAway:OnlyNullMarked=true", pom.read_text(encoding="utf-8"))
+        self.run_script(root, "--areas", "tests")
+        self.assertTrue((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
+        self.assertNotIn("NullAway:OnlyNullMarked=true", pom.read_text(encoding="utf-8"))
+        self.run_script(root, "--areas", "tests", "--replace-areas")
+        self.assertFalse((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
+        self.assertIn("NullAway:OnlyNullMarked=true", pom.read_text(encoding="utf-8"))
+
+    def test_replace_areas_needs_areas(self):
+        result = self.run_script(self.project(STANDARD), "--replace-areas")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("--replace-areas needs --areas", result.stderr)
+
     def test_areas_without_tests_leave_out_the_test_writing_rules(self):
         root = self.project(STANDARD)
         self.run_script(root, "--areas", "design,correctness")
@@ -1123,6 +1152,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("-XepOpt:NullAway:OnlyNullMarked=true", text)
         self.assertNotIn("AnnotatedPackages", text)
         self.assertIn("1 of 2 under com.acme.orders are marked", result.stdout)
+        self.assertIn("pass --nullaway all to check every class", result.stdout)
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("| NullAway, at compile | Code in a `@NullMarked` package", agents)
         self.assertNotIn("{{", agents)

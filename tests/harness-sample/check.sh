@@ -2446,6 +2446,17 @@ if (
     && "$MVN" -B verify
 ) > partial.log 2>&1; then pass "--areas: only the chosen parts' rules are installed, and verify passes"
 else fail "--areas: wrong rules installed or verify failed"; tail -40 partial.log; fi
+# Adding a part later keeps the ones installed: --areas tests leaves the determinism rules and the module checks.
+if (
+  cd "$PARTIAL" \
+    && python3 "$HARNESS/apply_harness.py" . --areas tests | grep -q "kept the installed" \
+    && rules=$(find src/test/java -name CodeRulesTests.java) \
+    && grep -q "void timeComesFromAClock" "$rules" && grep -q "void testsWaitForWhatTheyNeed" "$rules" \
+    && test -n "$(find src/test/java -name ModuleBoundariesTests.java)" \
+    && "$MVN" -B -q spotless:apply \
+    && "$MVN" -B verify
+) > partial.log 2>&1; then pass "--areas: adding tests later keeps the parts installed, and verify passes"
+else fail "--areas: adding tests dropped a part or verify failed"; tail -40 partial.log; fi
 rm -rf "$PARTIAL" partial.log
 
 # A project on Spring Java Format keeps it: the harness adds no Spotless, and its formatter's own check passes.
