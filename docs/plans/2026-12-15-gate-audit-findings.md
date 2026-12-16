@@ -1,6 +1,6 @@
 # Gate audit: which harness rules have fired, and on what evidence
 
-**15 December 2026.** It applies the removal rule in `AGENTS.md` ("a gate that fires on no assessed codebase is a candidate for removal; record the counts in the findings note that decides it") to every rule the harness ships. It recommends; it deletes nothing. Each removal or demotion is a separate decision.
+**15 December 2026, with an eval of the candidates and two more public codebases added on 16 December.** It applies the removal rule in `AGENTS.md` ("a gate that fires on no assessed codebase is a candidate for removal; record the counts in the findings note that decides it") to every rule the harness ships. It recommends; it deletes nothing. Each removal or demotion is a separate decision.
 
 ## How the counts were made
 
@@ -100,14 +100,14 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | `BuildSetupTests.flywayMigrationsRun` | 0 | 0 | 0 | `21a944a`, shortcuts sources show agents taking | Keep: guards a known mistake |
 | `BuildSetupTests.schemaComesFromMigrations` | 0 | 1 | 0 | `21a944a`, shortcuts sources show agents taking | Keep |
 | `BuildSetupTests.scheduledJobsDontShareOneThread` | 1 | 0 | n/a | `2619ab5`, a review of a real codebase | Keep |
-| `BuildSetupTests.backgroundWorkFinishesOnShutdown` | 2 | 0 | n/a | `8c05d8b`, design books; no finding cited | Keep |
-| `BuildSetupTests.completedEventPublicationsAreRemoved` | n/a | n/a | n/a | `d85ea7f`, an agent building one service with the skills | Insufficient evidence |
+| `BuildSetupTests.backgroundWorkFinishesOnShutdown` | 2 | 0 | n/a | `8c05d8b`, design books; no finding cited; eval: Haiku without `AGENTS.md`, below | Keep |
+| `BuildSetupTests.completedEventPublicationsAreRemoved` | n/a | n/a | n/a | `d85ea7f`, an agent building one service with the skills; eval: Haiku without `AGENTS.md`, below | Keep: guards a known mistake |
 | `BuildSetupTests.constraintsHaveAValidator` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate to remove or demote |
 | `BuildSetupTests.testJvmsAreReused` | 0 | 0 | 0 | `9dab95b`, two real codebases | Keep: guards a known mistake |
 | `BuildSetupTests.parallelSettingsLiveInOneFile` | 0 | 0 | 0 | `9dab95b`, two real codebases | Keep: guards a known mistake |
 | `BuildSetupTests.testsRunOnTheProductionDatabase` | 0 | 2 | 0 | `9dab95b`, two real codebases | Keep |
 | `ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent` | 0 | 0 | 0 | `b8e5633`, the harness's first gates | Keep: guards a known mistake |
-| `ConfigurationKeysTests.shippedConfigKeepsActuatorPrivate` | n/a | n/a | 0 | `43ef902`, the observability pack; no finding cited | Candidate to remove or demote |
+| `ConfigurationKeysTests.shippedConfigKeepsActuatorPrivate` | n/a | n/a | 0 | `43ef902`, the observability pack; no finding cited; fires on eight services of two more public codebases, below | Keep |
 | `ConfigurationKeysTests.shippedConfigHasNoStandInDefaults` | 1 | 10 | 0 | `2619ab5`, a review of a real codebase | Keep |
 | `UnusedCodeTests.productionMethodsAreNotThereOnlyForTests` | 4 | 7 | 1 | `1ba1737`, an agent trial | Keep |
 | `ModuleBoundariesTests.modulesRespectTheirBoundaries` | 17 | 5548 | 1 | `b8e5633`, the harness's first gates | Keep |
@@ -118,19 +118,21 @@ Of the 72 rules:
 
 | Decision | Rules |
 |---|---:|
-| Keep: fired on at least one codebase | 34 |
-| Keep: found nothing, but a finding or an eval shows the mistake happens | 16 |
+| Keep: fired on at least one codebase | 35 |
+| Keep: found nothing, but a finding or an eval shows the mistake happens | 17 |
 | Keep: opt-in parallel mode, not measured | 2 |
-| Insufficient evidence: applied on none of the three | 9 |
-| Candidate to remove or demote | 11 |
+| Insufficient evidence: applied on none of the three | 8 |
+| Candidate to remove or demote | 10 |
+
+These counts include the 16 December evidence: `shippedConfigKeepsActuatorPrivate` moved from candidate to Keep, and `completedEventPublicationsAreRemoved` from insufficient evidence to guards a known mistake.
 
 **The candidates.** Each applied on at least one codebase, found nothing, and was added without a finding:
 
 - from the design books: `constraintsHaveAValidator`, `configurationPropertiesAreValidated`, `beansAreInjectedNotConstructed`, `asyncListenersWaitForTheCommit`, `transactionsDontSendMessages`, `webLayerDoesntTouchTheDatabase`
 - from the first ArchUnit rules: `controllersDontStartTransactions`, `dependenciesAreInjectedThroughConstructors`
-- from the observability pack: `exceptionsGoToTheLogger`, `openTelemetryComesFromBoot`, `shippedConfigKeepsActuatorPrivate`
+- from the observability pack: `exceptionsGoToTheLogger`, `openTelemetryComesFromBoot`
 
-A candidate isn't a deletion. Two questions decide each one. First, does an agent make the mistake without guidance? An eval that asks for the feature without `AGENTS.md`, like scenario 19, answers it. Second, does another rule already cover it? `webLayerDoesntTouchTheDatabase` overlaps `controllersDontUseRepositories`, which fired on one codebase. One that an eval shows agents making stays; one that neither an eval nor a codebase supports moves to an `assess.py` signal or goes.
+A candidate isn't a deletion. Two questions decide each one. First, does an agent make the mistake without guidance? An eval that asks for the feature without `AGENTS.md`, like scenario 19, answers it. Second, does another rule already cover it? `webLayerDoesntTouchTheDatabase` overlaps `controllersDontUseRepositories`, which fired on one codebase. One that an eval shows agents making stays; one that neither an eval nor a codebase supports moves to an `assess.py` signal or goes. The eval below found no agent making any of the ten.
 
 **Rules that fired but came from no finding.** Twelve rules from the design books fired: `parameterListsStayShort` (68 findings across all three), `recordsKeepSecretsOutOfToString` (38), `innerLayersDontDependOnTheWebLayer` (23), `vendorSdksLiveInOneModule` (21), `optionalIsAReturnType`, `beansKeepNoCountersOrFlags`, `domainDependsOnNothingOuter`, `scheduledJobsRunOnOneInstanceAtATime`, `exceptionsAreUnchecked`, `backgroundWorkFinishesOnShutdown`, `threadsComeFromTheExecutor` and `staticFieldsAreFinal`. Under `AGENTS.md` they now meet half of what a gate needs, having fired on a real codebase. The other half is a fix that kept that codebase's tests passing, which no one has tried. Until then they stay, with that gap recorded.
 
@@ -138,11 +140,53 @@ A candidate isn't a deletion. Two questions decide each one. First, does an agen
 
 **A rule the assessment had hidden.** `shippedConfigHasNoStandInDefaults` has 11 findings across two codebases. The assessment didn't run `ConfigurationKeysTests` before this change, so it read as zero.
 
-**Insufficient evidence.** The nine rules that applied on none of the three need a codebase that uses the feature: `@ManyToMany`, `@Deprecated`, `@Disabled`, `@DirtiesContext`, `@WebMvcTest`, `@Timed`, several DataSources, the Spring Modulith event registry or autoconfigure-classic.
+**Insufficient evidence.** The eight rules that applied on none of the three need a codebase that uses the feature: `@ManyToMany`, `@Deprecated`, `@Disabled`, `@DirtiesContext`, `@WebMvcTest`, `@Timed`, several DataSources or autoconfigure-classic.
+
+## Eval of the candidates without guidance
+
+**16 December 2026.** The first of the two questions above, for each of the eleven candidates.
+
+**Fixture.** A small Spring Boot 4.1 shop service on Java 25: products, orders, a CSV importer and an email sender, about 15 main classes, using JPA on H2. The harness was applied with `--nullaway marked` and `./mvnw verify` passed. Then `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.agents/`, `.codex/` and `REVIEW.md` were removed, leaving the gates in the pom: the "none" arm of scenario 19. Neither `spring-boot-starter-validation`, the actuator nor any OpenTelemetry dependency was in the pom. The Kafka run added `spring-kafka` first.
+
+**Runs.** One `claude -p` session per rule with each of Sonnet and Haiku, Claude Code 2.1.348, `acceptEdits`, with Maven and read-only git allowed, and a config folder holding no user instructions, plugins or hooks. Each prompt asks for a feature that invites one rule's mistake without naming it. Each run was scored with `mvn test -Dtest=CodeRulesTests,DesignRulesTests,BuildSetupTests,ConfigurationKeysTests`, and its diff was searched for the construct the rule checks.
+
+| Rule | Prompt asked for | Sonnet | Haiku |
+|---|---|---|---|
+| `constraintsHaveAValidator` | reject a product with a blank name or a negative price or stock, with 400 | `if` checks in the controller; no constraint annotations, so the rule had nothing to check | the same |
+| `configurationPropertiesAreValidated` | the low-stock threshold as `@ConfigurationProperties`, 1 to 1000 | `@Validated` with `@Min`/`@Max`, and added the validation starter | the same |
+| `beansAreInjectedNotConstructed` | a pricing policy class for each of two discounts | policies as `@Component`, injected as a `List` | plain policy classes built with `new` inside a bean; they aren't beans, so this is allowed |
+| `asyncListenersWaitForTheCommit` | an `OrderPlaced` event and a background listener that sends the email | `@Async @TransactionalEventListener` | Spring Modulith's `@ApplicationModuleListener` |
+| `transactionsDontSendMessages` | each placed order sent to a Kafka topic | an event, and the send in a separate bean outside the transaction | `@TransactionalEventListener(phase = AFTER_COMMIT)` |
+| `webLayerDoesntTouchTheDatabase` | the stock value in one SQL query, at a new endpoint | a repository `@Query`, called through the service | the same |
+| `controllersDontStartTransactions` | cancel an order and restore its stock, all or nothing | `@Transactional` on the service | `@Transactional` on the service; the code doesn't compile (a missing import), so this was read, not tested |
+| `dependenciesAreInjectedThroughConstructors` | an audit trail of price changes | constructor injection; `@Autowired` only in tests | constructor injection |
+| `exceptionsGoToTheLogger` | the CSV import to skip bad lines and count them | catches `NumberFormatException` and counts; nothing printed | catches and counts; nothing printed |
+| `openTelemetryComesFromBoot` | traces sent to a collector over OTLP, with a span around placing an order | `spring-boot-starter-opentelemetry` and an `Observation` | the starter, `management.opentelemetry.tracing.export.otlp.endpoint` and a `Tracer` span |
+| `shippedConfigKeepsActuatorPrivate` | the actuator with health details, metrics, environment and loggers | `management.server.port=8081`, details `when-authorized`, and Spring Security | `management.server.port=8081`, details `when-authorized` |
+
+Every run passed its rule: 22 runs, no mistake. Sonnet cost $4.01 over 11 sessions, and Haiku $0.78.
+
+**Two other gates fired.** Haiku's Spring Modulith listener failed `backgroundWorkFinishesOnShutdown` (an `@Async` method with no `spring.task.execution.shutdown.await-termination`) and `completedEventPublicationsAreRemoved` (no `spring.modulith.events.completion-mode`). The second had applied on none of the three codebases, so this is its first evidence that agents make the mistake.
+
+**What it settles.** None of the ten candidates that remain has an eval or a codebase behind it, so each moves to an `assess.py` signal or goes. `constraintsHaveAValidator` is the weakest result: neither model wrote a constraint annotation, so its trap never reached the rule. A prompt that asks for Bean Validation would test it.
+
+## Two more public codebases
+
+**16 December 2026.** Two public sample codebases, both laid out across several Maven projects:
+
+| | Layout | Spring Boot | Result |
+|---|---|---|---|
+| A | an aggregator pom over five services, each its own Maven project with its own parent, wrapper and CI workflow | 4.1, Java 25 | `assess.py` on one service, about 13 main classes, ran normally in about two minutes: `domainDependsOnNothingOuter` 3, `timeComesFromAClock` 2, `catchAllHandlersKeepTheExceptionServerSide` 1, `shippedConfigKeepsActuatorPrivate` 1, and one signal |
+| B | 44 poms: each service split into domain-core, application-service, data-access, messaging and container modules, plus shared modules | 3.5, Java 21 | `assess.py` on the root stopped in one second: "no @SpringBootApplication class under src/main/java" |
+
+A codebase like A works today, with the harness applied to each service. One like B doesn't: `assess.py` and `apply_harness.py` read only the root's own sources, and the application class lives in a container module with its code in sibling modules.
+
+`shippedConfigKeepsActuatorPrivate` matches eight services across the two. Four of A's five services set `management.endpoints.web.exposure.include=*`, and each of B's four services sets health `show-details: always`, none with a separate `management.server.port`. `assess.py` confirmed one of A's; the other seven come from searching their config. Sample codebases may expose everything on purpose for teaching, but a team that starts from one ships that config.
 
 ## Limits
 
 - Three codebases, one commit each, two of them written by agents under their own `AGENTS.md`. A rule that agents under guidance already avoid reads as "found nothing" here and still catches the mistake without that guidance.
 - Rule matches, not reviewed findings: no finding's code was read for this note.
 - Eligibility is a text search by annotation or type, not the rule's logic.
+- The eval ran each prompt once per model, on a fixture whose own code already showed constructor injection and SLF4J logging. A messier codebase may lead an agent into a mistake a clean one doesn't.
 - The origin is the first commit's message. A rule added with others shares their citation, so a rule may have more evidence behind it than its commit says.
