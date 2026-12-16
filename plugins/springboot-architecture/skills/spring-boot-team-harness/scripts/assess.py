@@ -2382,7 +2382,7 @@ document.documentElement.classList.add('js');
   function choose() {
     const chosen = boxes.filter(box => box.checked).map(box => box.value);
     const left = boxes.filter(box => !box.checked).map(box => box.value);
-    // Failures the record can't hold in parts installed whatever is ticked count even when their part isn't.
+    // Build and config-key findings count even when their part is unticked, since those rules are installed anyway.
     let frozen = 0, marked = 0, fix = Object.values(AREA_DATA).reduce((sum, data) => sum + data.kept, 0);
     const modules = new Set();
     chosen.forEach(area => {
@@ -2847,7 +2847,7 @@ def fails_until_fixed(finding: dict) -> bool:
 def installed_whatever_is_chosen(finding: dict) -> bool:
     """ConfigurationKeysTests and BuildSetupTests' build rules go in under any --areas."""
     test_class, _, rule = finding["rule"].partition(".")
-    return test_class == "ConfigurationKeysTests" or always_installed(test_class, rule)
+    return always_installed(test_class, rule)
 
 
 def effect(area: str, found: int, rules: int, assessed: bool = True, fix: int = 0) -> str:

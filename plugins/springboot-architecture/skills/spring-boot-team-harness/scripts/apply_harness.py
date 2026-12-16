@@ -77,8 +77,9 @@ AREA_OF_RULE = {"timeComesFromAClock": "determinism", "threadsComeFromTheExecuto
                 "codeLogsInsteadOfPrinting": "observability", "exceptionsGoToTheLogger": "observability"}
 AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", "UnusedCodeTests": "design",
                  "BuildSetupTests": "correctness", "ConfigurationKeysTests": "correctness"}
-# These check the build, not the code: every install keeps their rules outside the tests area, whatever --areas says.
-ALWAYS_INSTALLED = {"BuildSetupTests"}
+# These check the build and its config, not the code: every install keeps their rules outside the tests area, whatever
+# --areas says.
+ALWAYS_INSTALLED = {"BuildSetupTests", "ConfigurationKeysTests"}
 # --boot3, for assess.py on a project not yet on Boot 4: rules that only hold on Boot 4, and the last Spring Modulith
 # that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
 BOOT4_ONLY_RULES = frozenset({"jsonUsesJackson3", "flywayMigrationsRun"})
