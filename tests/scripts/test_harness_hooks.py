@@ -199,6 +199,14 @@ class GuardHookTests(unittest.TestCase):
                         "./gradlew bootJar -x test", "./mvnw verify -DskipTestsReport"):
             self.assertEqual(self.bash(command).refused, False, command)
 
+    def test_blocks_gate_runs_that_ignore_test_failures(self):
+        for command in ("./mvnw verify -Dmaven.test.failure.ignore=true", "./mvnw -B test -Dmaven.test.failure.ignore",
+                        "./mvnw -fn verify", "./mvnw verify --fail-never"):
+            self.assertEqual(self.bash(command).refused, True, command)
+        for command in ("./mvnw verify -Dmaven.test.failure.ignore=false", "./mvnw -fae verify",
+                        "./gradlew build --continue", "./mvnw package -Dmaven.test.failure.ignore=true"):
+            self.assertEqual(self.bash(command).refused, False, command)
+
     def patch(self, body: str, project: Path) -> subprocess.CompletedProcess:
         return self.guard({"tool_name": "apply_patch",
                            "tool_input": {"command": f"*** Begin Patch\n{body}*** End Patch\n"}}, project)

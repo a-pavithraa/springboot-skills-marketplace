@@ -41,6 +41,10 @@ if printf '%s' "$input" | grep -q '"tool_name" *: *"Bash"'; then
   printf '%s' "$command" | grep -Eq '(^|[[:space:]])(verify|install|build|check)([[:space:]]|$)' \
     && printf '%s' "$command" | grep -Eq -- '-D(skipTests|maven\.test\.skip|jacoco\.skip|enforcer\.skip)(=true)?([^[:alnum:]._=-]|$)|(-x|--exclude-task)[[:space:]]+:?test([[:space:]]|$)' \
     && block "that runs the gates with tests or checks skipped, so a pass proves nothing. Run it without the skip flag, and fix what fails." skip-checks
+  # A build that ignores test failures reports success over failing gates, whatever the goal.
+  printf '%s' "$command" | grep -Eq '(^|[[:space:]])(test|verify|install|build|check)([[:space:]]|$)' \
+    && printf '%s' "$command" | grep -Eq -- '-Dmaven\.test\.failure\.ignore(=true)?([^[:alnum:]._=-]|$)|(^|[[:space:]])(-fn|--fail-never)([[:space:]]|$)' \
+    && block "that runs the gates with test failures ignored, so the build succeeds over failing gates. Run it without that flag, and fix what fails." ignore-failures
   # Writing commands that name a protected file. Not exhaustive: the Harness integrity CI check is the backstop.
   printf '%s' "$command" | grep -Eq "archunit_store|modulith_store|archunit\.properties|package-info\.java|($rule_tests)\.java" \
     && printf '%s' "$command" | grep -Eq '(^|[^0-9&])>|(^|[[:space:];&|])(sed|perl)([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[a-zA-Z]*i|--in-place)|(^|[[:space:];&|])(tee|truncate|rm|mv|cp|python3?|node|ruby)([[:space:]]|$)' \
