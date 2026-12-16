@@ -3160,9 +3160,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 + f'<a href="#{name}">See the {found}</a>{agent_acts(("explain", "prove"))}</div></details>')
 
     verdict_groups = [(key, label) for key, label in (
-        ("bug", "Bugs"), ("real", "Worth fixing"), ("guarded", "Already guarded"),
-        ("false-positive", "Not a problem here"), ("unknown", "Needs a closer look"))]
-    checked_by = {key: [entry for entry in grouped if checks.get(entry["id"], {}).get("verdict") == key]
+        ("bug", "Bugs"), ("real", "Worth fixing"), ("untested", "Guards awaiting proof"),
+        ("guarded", "Proven guards"), ("false-positive", "Not a problem here"), ("unknown", "Needs a closer look"))]
+    checked_by = {key: [entry for entry in grouped if entry["id"] in checks and verdict_key(checks[entry["id"]]) == key]
                   for key, _ in verdict_groups}
     checked_html = "".join(
         f'<h3 class="group" id="checked-{key}">{label} <span class="c">{len(checked_by[key])}</span></h3>'
@@ -3223,6 +3223,17 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 
     skipped = {"observability"} if re.match(r"[0-3]\.", report.get("boot_version", "")) else set()
     area_data, area_rows, unassessed = {}, [], []
+    def shown_under(area: str) -> str:
+        """The harm groups this part's causes are drawn in, with their findings when there is more than one."""
+        under = Counter()
+        for entry in grouped:
+            if entry["area"] == area and (entry["kind"] == "gate" or area == "comments"):
+                under[harm_of(entry)] += entry["count"]
+        if len(under) < 2:
+            return HARM[next(iter(under), HARM_OF[area])][0]
+        return ", ".join(f"{HARM[harm][0]} ({count})" for harm, count in sorted(
+            under.items(), key=lambda item: list(HARM).index(item[0])))
+
     for area in AREAS:
         # Only what applying records: a signal, such as a test that asserts nothing, isn't frozen by the gate.
         mine = [finding for finding in report["findings"] if finding["area"] == area
@@ -3243,7 +3254,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         where = (", ".join(modules[:4]) + (f" and {len(modules) - 4} more" if len(modules) > 4 else "")) or "none"
         area_rows.append(
             f'<tr><td>{box}</td><td class="part"><b>{area}</b><span>{html.escape(AREA_ABOUT[area])}</span>'
-            f'<span class="small">In Findings under {html.escape(HARM[HARM_OF[area]][0])}</span></td>'
+            f'<span class="small">In Findings under {html.escape(shown_under(area))}</span></td>'
             f'<td class="num" data-label="Findings today">'
             f'{count}</td>'
             f'<td class="where" data-label="Modules">{html.escape(where)}</td>'
@@ -3356,7 +3367,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'data-modules="{html.escape(" ".join(f"{module}:{count}" for module, count in modules.items()))}" '
                 f'data-text="{html.escape(searched)}" '
                 f'{about(name, f"{named}: {entry["cause"]} ({entry["count"]} findings)", named)}>'
-                f'<summary><input type="checkbox" value="{name}" aria-label="Hand {name} to an agent">'
+                f'<summary><input type="checkbox" value="{name}" '
+                + ('disabled title="Ruled out: nothing to fix" ' if action == "record" else "")
+                + f'aria-label="Hand {name} to an agent">'
                 f'<span class="sw" style="background:var(--{harm})" title="{HARM[harm][0]}"></span>'
                 f'<b>{html.escape(named)}</b>'
                 f'{cause}<span class="count">{entry["count"]}</span>{tag}'
@@ -3485,11 +3498,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         mine = checked_by[key]
         if key == "bug":
             return f'{len(mine)} {"bug" if len(mine) == 1 else "bugs"}'
-        if key == "guarded":
-            untested = sum(1 for entry in mine if not checks[entry["id"]].get("proved"))
-            if untested == len(mine):
-                return f'{untested} untested {"guard" if untested == 1 else "guards"}'
-            return f'{len(mine)} guarded' + (f' ({untested} untested)' if untested else "")
+        if key in ("untested", "guarded"):
+            return f'{len(mine)} {"untested" if key == "untested" else "proven"} {"guard" if len(mine) == 1 else "guards"}'
         return f"{len(mine)} {label.lower()}"
 
     signals = len(report["findings"]) - len(gates)
