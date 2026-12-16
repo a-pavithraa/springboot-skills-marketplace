@@ -7,6 +7,8 @@ description: Fixes causes and work items from a harness assessment (report.json 
 
 The user gives a `report.json` path and one or more ids. A cause (`C-...`) is what one change fixes, such as every use of one module's internal type, and may span modules; a work item (`W-...`) is one rule in one module. The report lists them under `causes` and `work_items`, each with its rule, action, module or modules, and the ids of its findings under `findings`, where each finding has a `detail` line naming the code; `python3 <assess_script> --show <report folder> <id>` prints an item's findings. The report also records `assess_script`, the assessment script, and `project_path`.
 
+Before taking an item, read `conclusions.json` beside the report, if there is one. A cause concluded `false-positive`, or `guarded` with a `proved` run, has nothing to fix: skip it and say so, with its `why`.
+
 If the user gives no ids, list the report's largest causes with their action, rule, modules and count, and ask which to take. Take the items one at a time, in the order given.
 
 ## For each item
