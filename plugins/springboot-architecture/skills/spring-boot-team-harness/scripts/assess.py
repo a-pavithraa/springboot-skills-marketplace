@@ -3140,12 +3140,21 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                  else "Worst harm first, until the agent ranks them.")
     paste = (' Copy a command and paste it into Claude Code, or Codex with <code>$fix-audit</code>; the '
              '<code>fix-audit</code> skill comes with the harness.')
+    def ruled_out(card_id: str | None) -> bool:
+        """A proven guard or a false positive: nothing to fix, so it is never offered as a fix."""
+        return review_of(checks.get(card_id or "")) == "ruled-out"
+
     if not chosen:
-        chosen = [(entry["id"], "", "") for entry in grouped[:3]]
-    fixes = ("".join(fix_card(number, *pick) for number, pick in enumerate(chosen, 1))
-             or '<p class="lead">No findings.</p>')
+        chosen = [(entry["id"], "", "") for entry in grouped if not ruled_out(entry["id"])][:3]
+    chosen = [pick for pick in chosen if not ruled_out(step(pick[0], pick[2])[2])]
     checked_count = sum(1 for entry in grouped if entry["id"] in checks)
     still_open = len(grouped) - checked_count
+    ruled = sum(1 for entry in grouped if ruled_out(entry["id"]))
+    fixes = ("".join(fix_card(number, *pick) for number, pick in enumerate(chosen, 1))
+             or ('<p class="lead">No findings.</p>' if not grouped else
+                 f'<p class="lead">No fixes recommended: {ruled} ruled out'
+                 + (f', <a href="#causes?review=open">{still_open} not checked yet</a>' if still_open else "")
+                 + '. <a href="#causes?review=ruled-out">See the evidence</a>.</p>'))
 
     def checked_item(entry: dict) -> str:
         """A checked cause in the agent's words; the rule that found it is the small print."""

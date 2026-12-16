@@ -1327,6 +1327,16 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('<h3 class="group" id="checked-guarded">Proven guards <span class="c">1</span></h3>', page)
             # Nothing to fix, so it can't be ticked into a /fix-audit command.
             self.assertIn(f'<input type="checkbox" value="{cause}" disabled title="Ruled out: nothing to fix" ', page)
+            # Fix first offers no command for it either, even when the agent ranked it first.
+            self.assertNotIn(f'data-full="/fix-audit', page)
+            (folder / "conclusions.json").write_text(json.dumps(
+                {**conclusions, "first": [], "checked": [{"id": cause, "verdict": "false-positive", "why": "A test clock.",
+                                                          "where": "src/A.java"}]}), encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
+            page = (folder / "report.html").read_text(encoding="utf-8")
+            self.assertNotIn(f'data-full="/fix-audit', page)
+            self.assertIn('<p class="lead">No fixes recommended: 1 ruled out. '
+                          '<a href="#causes?review=ruled-out">See the evidence</a>.</p>', page)
             (folder / "conclusions.json").write_text(json.dumps(
                 {**conclusions, "conclusions": [{**conclusions["conclusions"][0], "evidence": ["W-invented", "../outside.java"],
                                                  "run": "x"}], "first": [{"item": "W-invented"}]}), encoding="utf-8")
@@ -1337,7 +1347,7 @@ class ApplyPanelTests(unittest.TestCase):
                             "evidence ../outside.java is neither", "unknown field run",
                             "first 1: needs a cause, a work item, a finding id or a file of the project, and a why"):
                 self.assertIn(problem, refused.stderr)
-            self.assertIn("Picked by the agent, most important first.", (folder / "report.html").read_text(encoding="utf-8"))
+            self.assertIn("No fixes recommended: 1 ruled out.", (folder / "report.html").read_text(encoding="utf-8"))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
