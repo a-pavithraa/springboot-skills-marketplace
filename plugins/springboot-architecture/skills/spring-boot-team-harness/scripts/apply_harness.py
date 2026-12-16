@@ -153,6 +153,12 @@ PARALLEL_KEY = re.compile(r"junit\.jupiter\.execution\.parallel\.[\w.-]+")
 EXPOSED_RISKS = {"*", "env", "configprops", "beans", "heapdump", "threaddump", "logfile", "loggers", "shutdown"}
 COMPILER_PLUGIN = re.compile(r"<artifactId>\s*maven-compiler-plugin\s*</artifactId>")
 HARNESS_PLUGINS = re.compile(r"<!-- harness:begin plugins -->.*?<!-- harness:end plugins -->", re.S)
+# javac finds these on the classpath until a build lists annotationProcessorPaths, and then runs only those listed.
+# shortcut: common processors only; add one here when a project's own processor stops running under the harness.
+CLASSPATH_PROCESSORS = (("org.projectlombok", "lombok"), ("org.projectlombok", "lombok-mapstruct-binding"),
+                        ("org.mapstruct", "mapstruct-processor"),
+                        ("org.springframework.boot", "spring-boot-configuration-processor"),
+                        ("org.hibernate.orm", "hibernate-jpamodelgen"), ("org.hibernate.orm", "hibernate-processor"))
 NULLAWAY_OPTION = re.compile(r"-XepOpt:NullAway:(?:AnnotatedPackages=\S+?|OnlyNullMarked=true)(?=\s|<)")
 CHECKSTYLE = re.compile(r"maven-checkstyle-plugin|id\s*\(?\s*[\"']checkstyle[\"']|^\s*checkstyle\s*$", re.M)
 NULLABILITY_PLUGIN = re.compile(r"<artifactId>\s*nullability-maven-plugin\s*</artifactId>")
@@ -426,8 +432,28 @@ def plugin_span(pom: str, path: tuple[str, ...]) -> tuple[int, int] | None:
     return None
 
 
+def classpath_processors(pom: str) -> str:
+    """The <path> elements for the processors javac finds on the project's classpath, which the harness's
+    annotationProcessorPaths would switch off; none when the project lists its own processors."""
+    if MARKER in pom or "<annotationProcessorPaths" in re.sub(r"<!--.*?-->", "", pom, flags=re.S):
+        return ""
+    paths = []
+    for group, artifact in CLASSPATH_PROCESSORS:
+        for dependency in re.findall(r"<dependency>.*?</dependency>", declared_part(pom), re.S):
+            if (re.search(rf"<groupId>\s*{re.escape(group)}\s*</groupId>", dependency)
+                    and re.search(rf"<artifactId>\s*{re.escape(artifact)}\s*</artifactId>", dependency)
+                    and not re.search(r"<scope>\s*test\s*</scope>", dependency)):
+                version = re.search(r"<version>[^<]+</version>", dependency)
+                paths.append(f"            <path>\n              <groupId>{group}</groupId>\n"
+                             f"              <artifactId>{artifact}</artifactId>\n"
+                             + (f"              {version.group(0)}\n" if version else "") + "            </path>\n")
+                break
+    return "".join(paths)
+
+
 def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all", observability: bool = True,
               pins: dict[str, str] | None = None) -> str:
+    processors = classpath_processors(pom)
     if configures_compiler(pom):
         pom = compiler_plugin_managed(pom)
     declared = declared_part(pom)
@@ -445,6 +471,12 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
     for name, version in (pins or {}).items():
         fragments["properties"] = re.sub(rf"(<{re.escape(name)}>)[^<]+(</{re.escape(name)}>)", rf"\g<1>{version}\g<2>",
                                          fragments["properties"])
+    if processors:
+        # Versions the project leaves to Spring Boot's dependency management (maven-compiler-plugin 3.12 or later).
+        fragments["plugins"] = fragments["plugins"].replace(
+            '<annotationProcessorPaths combine.children="append">\n',
+            '<annotationProcessorPathsUseDepMgmt>true</annotationProcessorPathsUseDepMgmt>\n'
+            '          <annotationProcessorPaths combine.children="append">\n' + processors, 1)
     if formatter(pom)[0] != "Spotless":
         fragments["plugins"] = re.sub(r" *<plugin>\n *<groupId>com\.diffplug\.spotless</groupId>.*?</plugin>\n", "",
                                       fragments["plugins"], flags=re.S)

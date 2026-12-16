@@ -174,6 +174,25 @@ class ApplyHarnessTests(unittest.TestCase):
         result = self.run_script(root)
         self.assertIn("kept     pom.xml (harness already present)", result.stdout)
 
+    def test_processors_found_on_the_classpath_keep_running(self):
+        root = self.project(add_after(STANDARD, "<dependencies>\n",
+                                      "    <dependency>\n      <groupId>org.projectlombok</groupId>\n"
+                                      "      <artifactId>lombok</artifactId>\n      <optional>true</optional>\n"
+                                      "    </dependency>\n    <dependency>\n      <groupId>org.mapstruct</groupId>\n"
+                                      "      <artifactId>mapstruct-processor</artifactId>\n"
+                                      "      <version>1.6.3</version>\n      <scope>provided</scope>\n"
+                                      "    </dependency>\n"))
+        self.assertEqual(self.run_script(root).returncode, 0)
+        compiler = next(p for p in ET.fromstring((root / "pom.xml").read_text(encoding="utf-8"))
+                        .findall("m:build/m:plugins/m:plugin", NS)
+                        if p.find("m:artifactId", NS).text == "maven-compiler-plugin")
+        paths = compiler.findall("m:configuration/m:annotationProcessorPaths/m:path", NS)
+        self.assertEqual([p.find("m:artifactId", NS).text for p in paths],
+                         ["lombok", "mapstruct-processor", "error_prone_core", "nullaway"])
+        self.assertIsNone(paths[0].find("m:version", NS))
+        self.assertEqual(paths[1].find("m:version", NS).text, "1.6.3")
+        self.assertEqual(compiler.find("m:configuration/m:annotationProcessorPathsUseDepMgmt", NS).text, "true")
+
     def test_stops_when_the_compiler_plugin_is_both_configured_and_managed(self):
         pom_text = add_after(STANDARD, "<artifactId>spring-boot-maven-plugin</artifactId>\n    </plugin>\n",
                              MAPSTRUCT_COMPILER)
