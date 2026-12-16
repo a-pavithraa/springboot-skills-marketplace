@@ -2396,9 +2396,12 @@ document.documentElement.classList.add('js');
         + (chosen.includes('null-safety') ? ' and marks the failing methods of ' + marked + ' classes @NullUnmarked' : '')
         + ', across ' + modules.size + ' modules. '
         + (fix ? fix + (fix === 1 ? ' finding has' : ' findings have') + ' no record, so the build fails until '
-                 + (fix === 1 ? 'it is' : 'they are') + ' fixed: see Findings.'
+                 + (fix === 1 ? 'it is' : 'they are') + ' fixed: listed below.'
                : 'The build still passes; only new violations fail it.')
         + (left.length ? ' Left out: ' + left.join(', ') + '.' : '');
+    document.querySelectorAll('#fix-first li').forEach(item =>
+      item.hidden = !item.hasAttribute('data-kept') && !chosen.includes(item.dataset.area));
+    if ($('fix-first')) $('fix-first').hidden = !chosen.length || !fix;
     $('apply-command').textContent = chosen.length
       ? APPLY.apply + ' --areas ' + chosen.join(',') + ' && ' + APPLY.baseline : '';
     $('apply-copy').disabled = !chosen.length;
@@ -3493,12 +3496,20 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     modules_body = (f'<p class="lead">The rank weighs recent changes (commits in the last {report["days"]} days) by '
                     f'build-rule findings: a fix pays most where a module changes often and breaks many rules.'
                     f'{ask_why(start_here)}</p>{insight}{legend}{grid}')
+    # Each finding the record can't hold, with where it is, so the reader knows what to fix before the build passes.
+    must = [finding for finding in report["findings"] if finding["kind"] == "gate" and fails_until_fixed(finding)]
+    fix_first = (f'<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3><ul>'
+                 + "".join(f'<li data-area="{finding["area"]}"{" data-kept" if installed_whatever_is_chosen(finding) else ""}>'
+                           f'{html.escape(catalog.get(finding["rule"], {}).get("problem", finding["rule"]))}: '
+                           f'<code>{html.escape(finding["detail"])}</code></li>' for finding in must)
+                 + '</ul></div>' if must else "")
     apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
-                  'Applying never breaks today\'s build: what fails today is recorded, and only new violations fail.</p>'
+                  'What fails today is recorded and only new violations fail, except what the record can\'t hold, '
+                  'which is listed under the table.</p>'
                   '<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part'
                   '</th><th scope="col">Findings today</th><th scope="col">Modules</th><th scope="col">When applied</th>'
                   f'</tr></thead>{"".join(area_rows)}</table></div><p class="impact" id="impact" aria-live="polite"></p>'
-                  '<div class="cmd"><code id="apply-command"></code><button class="primary" type="button" '
+                  f'{fix_first}<div class="cmd"><code id="apply-command"></code><button class="primary" type="button" '
                   'data-copy="apply-command" id="apply-copy">Copy command</button></div>')
     limits = ((f'<div class="limits"><h3>Not checked in this run</h3><ul>'
                + "".join(f"<li>{inline(line)}</li>" for line in skipped) + "</ul></div>" if skipped else "")
