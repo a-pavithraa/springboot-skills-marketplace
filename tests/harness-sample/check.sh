@@ -285,6 +285,21 @@ class ParcelController {
     }
 }
 JAVA
+cat > src/main/java/com/acme/shop/orders/ReportController.java <<'JAVA'
+package com.acme.shop.orders;
+
+import javax.sql.DataSource;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class ReportController {
+    private final DataSource db;
+
+    ReportController(DataSource db) {
+        this.db = db;
+    }
+}
+JAVA
 cat > src/main/java/com/acme/shop/orders/RefundController.java <<'JAVA'
 package com.acme.shop.orders;
 
@@ -375,7 +390,8 @@ for rule in catchAllHandlersKeepTheExceptionServerSide httpClientsComeFromTheBui
     timeComesFromAClock beansHaveAConstructorSpringCanChoose; do
   if grep -q "CodeRulesTests.$rule" out.log; then pass "CodeRulesTests: $rule"; else fail "CodeRulesTests: $rule did not fail"; fi
 done
-for case in "RestClient.builder()" "which makes a remote call, inside a transaction"; do
+for case in "RestClient.builder()" "which makes a remote call, inside a transaction" \
+    "Field <com.acme.shop.orders.ReportController.db> has type <javax.sql.DataSource>"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
 if grep -qF "ClockConfig" out.log; then fail "CodeRulesTests: the Clock bean in a @Configuration class was rejected"
@@ -501,18 +517,17 @@ class Ledger {
 }
 JAVA
 "$MVN" -B test -Dtest=CodeRulesTests,BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-for rule in requestBodiesAreValidated configurationPropertiesAreValidated recordsKeepSecretsOutOfToString \
+for rule in requestBodiesAreValidated recordsKeepSecretsOutOfToString \
     beansKeepNoCountersOrFlags staticFieldsAreFinal transactionsNameTheirManagerWithSeveralDataSources \
     scheduledJobsRunOnOneInstanceAtATime; do
   if grep -q "CodeRulesTests.$rule" out.log; then pass "CodeRulesTests: $rule"; else fail "CodeRulesTests: $rule did not fail"; fi
 done
-for rule in backgroundWorkFinishesOnShutdown constraintsHaveAValidator; do
+for rule in backgroundWorkFinishesOnShutdown; do
   if grep -q "BuildSetupTests.$rule" out.log; then pass "BuildSetupTests: $rule"; else fail "BuildSetupTests: $rule did not fail"; fi
 done
 for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Throttle.instances> does not have modifier FINAL" \
     "Ledger.post()> is @Transactional without a transactionManager" "Throttle.sweep()> is @Scheduled without a distributed lock" \
-    "CarrierProperties> is not annotated with @Validated" "generated toString that prints apiKey" \
-    "takes ReturnRequest, which declares constraints, without @Valid" "CarrierProperties, ReturnRequest declare jakarta.validation constraints"; do
+    "generated toString that prints apiKey" "takes ReturnRequest, which declares constraints, without @Valid"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
 if grep -qF "Ledger.named()" out.log; then fail "CodeRulesTests: a @Transactional that names its manager was rejected"
@@ -759,15 +774,12 @@ import java.util.Optional;
 import java.util.concurrent.Executors;
 import org.springframework.context.event.EventListener;
 import org.springframework.mail.MailSender;
-import org.springframework.mail.SimpleMailMessage;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import software.amazon.awssdk.services.s3.S3Client;
 
 @Service
 public class Quote {
-    private final Pricing pricing = new Pricing();
     private final MailSender mail;
     private final S3Client s3;
     private Optional<String> note = Optional.empty();
@@ -775,11 +787,6 @@ public class Quote {
     Quote(MailSender mail, S3Client s3, Pricing a, Pricing b, Pricing c, Pricing d, Pricing e, Pricing f) {
         this.mail = mail;
         this.s3 = s3;
-    }
-
-    @Transactional
-    public void confirm() {
-        mail.send(new SimpleMailMessage());
     }
 
     @Async
@@ -830,23 +837,10 @@ JAVA
 cat > "$d/controller/OrderController.java" <<'JAVA'
 package com.acme.shop.orders.controller;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-public class OrderController {
-    private final JdbcClient db;
-
-    OrderController(JdbcClient db) {
-        this.db = db;
-    }
-
-    @GetMapping("/orders/count")
-    int count() {
-        return db.sql("select count(*) from orders").query(Integer.class).single();
-    }
-}
+public class OrderController {}
 JAVA
 cat > src/main/java/com/acme/shop/catalog/Images.java <<'JAVA'
 package com.acme.shop.catalog;
@@ -973,12 +967,12 @@ public class Invoices {
 }
 JAVA
 "$MVN" -B test -Dtest=DesignRulesTests,ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-for rule in beansAreInjectedNotConstructed transactionsDontSendMessages asyncListenersWaitForTheCommit exceptionsAreUnchecked \
+for rule in asyncListenersWaitForTheCommit exceptionsAreUnchecked \
     optionalIsAReturnType threadsComeFromTheExecutor parameterListsStayShort domainDependsOnNothingOuter \
-    innerLayersDontDependOnTheWebLayer webLayerDoesntTouchTheDatabase vendorSdksLiveInOneModule; do
+    innerLayersDontDependOnTheWebLayer vendorSdksLiveInOneModule; do
   if grep -q "DesignRulesTests.$rule" out.log; then pass "DesignRulesTests: $rule"; else fail "DesignRulesTests: $rule did not fail"; fi
 done
-for case in "Quote.<init>(" "builds the bean Pricing by hand" "Quote.confirm()> calls method <org.springframework.mail.MailSender.send" \
+for case in "Quote.<init>(" \
     "Quote.onPlaced(com.acme.shop.orders.OrderPlaced)> is not annotated with @TransactionalEventListener" \
     "Quote.onAnyPlaced()> is not annotated with @TransactionalEventListener" \
     "Class <com.acme.shop.orders.QuoteRefused> is not assignable to java.lang.RuntimeException" \
@@ -986,7 +980,6 @@ for case in "Quote.<init>(" "builds the bean Pricing by hand" "Quote.confirm()> 
     "Executors.newFixedThreadPool" "Quote.price(int, int, int, int, int, int, int, int)> takes 8 parameters" "takes 8 collaborators" \
     "Field <com.acme.shop.orders.model.Order.totals> has type <com.acme.shop.orders.service.Totals>" \
     "Field <com.acme.shop.orders.repository.OrderRows.controller> has type <com.acme.shop.orders.controller.OrderController>" \
-    "Field <com.acme.shop.orders.controller.OrderController.db> has type <org.springframework.jdbc.core.simple.JdbcClient>" \
     "Class <com.acme.shop.catalog.Images> uses software.amazon.awssdk.services.s3" "Class <com.acme.shop.orders.Quote> uses software.amazon.awssdk.services.s3"; do
   if grep -qF "$case" out.log; then pass "DesignRulesTests: $case"; else fail "DesignRulesTests: no violation for $case"; fi
 done
@@ -2173,23 +2166,6 @@ expect_failure "LogLeakCheck: email in a log line" 'logged an email address' tes
 
 perl -pi -e 's|return catalog|new IllegalStateException().printStackTrace();\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: printStackTrace" 'printStackTrace' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
-
-cat > src/main/java/com/acme/shop/orders/TelemetryConfig.java <<'JAVA'
-package com.acme.shop.orders;
-
-import io.opentelemetry.api.OpenTelemetry;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-
-@Configuration
-class TelemetryConfig {
-    @Bean
-    OpenTelemetry openTelemetry() {
-        return OpenTelemetry.noop();
-    }
-}
-JAVA
-expect_failure "CodeRulesTests: hand-built OpenTelemetry bean" 'openTelemetry' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
 
 perl -pi -e 's|    private final Catalog catalog;|  private final Catalog catalog;|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "Spotless: unformatted code" 'spotless' verify -DskipTests

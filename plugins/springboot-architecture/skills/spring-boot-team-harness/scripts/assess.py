@@ -182,7 +182,6 @@ BUILD_RULE_WHY = {
                                         "running",
     "completedEventPublicationsAreRemoved": "the event publication registry keeps every completed publication, so "
                                             "its table only grows",
-    "constraintsHaveAValidator": "with no validator on the classpath Spring skips @Valid and @Validated silently",
     "testJvmsAreReused": "a JVM per test class means Spring can't reuse a context between classes, so every class "
                          "starts the application and its containers again",
     "testsRunOnTheProductionDatabase": "on another database, or without the migrations, the SQL, types, "
@@ -210,7 +209,6 @@ PROBLEMS = {
     "catchAllHandlersKeepTheExceptionServerSide": "An error handler sends the exception's message to the client",
     "exceptionHandlersLiveInControllerAdvice": "An error handler lives in one controller, not the shared advice",
     "timeComesFromAClock": "Code reads the current time directly, so tests can't set it",
-    "openTelemetryComesFromBoot": "The app builds its own OpenTelemetry bean, switching off Boot's",
     "httpClientsComeFromTheBuilder": "An HTTP client is built without timeouts or tracing",
     "transactionsDontWaitOnRemoteCalls": "A transaction stays open while it calls a remote service",
     "toOneAssociationsAreLazy": "A to-one association loads eagerly, one extra query per row",
@@ -243,7 +241,6 @@ PROBLEMS = {
     "scheduledJobsDontShareOneThread": "Scheduled jobs share one thread",
     "backgroundWorkFinishesOnShutdown": "A deploy interrupts background work that is running",
     "completedEventPublicationsAreRemoved": "Completed event publications pile up",
-    "constraintsHaveAValidator": "Constraints with no validator to check them",
     "testJvmsAreReused": "The build starts a JVM per test class",
     "testsRunOnTheProductionDatabase": "Tests run on another database than production",
     "everyBootKeyIsDefinedAndCurrent": "A configuration key Boot ignores or has deprecated",
@@ -252,14 +249,11 @@ PROBLEMS = {
     "parallelSettingsLiveInOneFile": "The build file sets JUnit's parallel execution",
     "entryPointsAreNotTimedByHand": "Requests are timed by hand, though Boot already measures them",
     "requestBodiesAreValidated": "A request body's constraints are never checked",
-    "configurationPropertiesAreValidated": "A configuration class's constraints are never checked",
     "recordsKeepSecretsOutOfToString": "A record prints a password or token in toString",
     "beansKeepNoCountersOrFlags": "A bean keeps state that only one app instance sees",
     "staticFieldsAreFinal": "A static field can be reassigned",
     "transactionsNameTheirManagerWithSeveralDataSources": "A transaction doesn't say which database it guards",
     "scheduledJobsRunOnOneInstanceAtATime": "A scheduled job runs on every instance at once",
-    "beansAreInjectedNotConstructed": "A bean is created with new, so its annotations do nothing",
-    "transactionsDontSendMessages": "A message is sent from inside a transaction",
     "asyncListenersWaitForTheCommit": "An async listener runs before the transaction commits",
     "exceptionsAreUnchecked": "A checked exception every caller must catch or declare",
     "optionalIsAReturnType": "Optional is used as a field or parameter",
@@ -268,7 +262,6 @@ PROBLEMS = {
     "beansDoMoreThanPassCallsOn": "A class only passes calls on to another",
     "domainDependsOnNothingOuter": "Domain code depends on outer layers",
     "innerLayersDontDependOnTheWebLayer": "Service or domain code depends on web types",
-    "webLayerDoesntTouchTheDatabase": "Web code queries the database",
     "vendorSdksLiveInOneModule": "A vendor SDK is used in several modules",
     "productionMethodsAreNotThereOnlyForTests": "Production code that only tests call",
 }

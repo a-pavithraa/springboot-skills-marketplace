@@ -842,8 +842,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     BUILD_SETUP_RULES = {"bootDependenciesAreNotTestOnly", "bootAutoConfigurationIsModular", "flywayMigrationsRun",
                          "schemaComesFromMigrations", "scheduledJobsDontShareOneThread",
-                         "backgroundWorkFinishesOnShutdown", "completedEventPublicationsAreRemoved",
-                         "constraintsHaveAValidator"}
+                         "backgroundWorkFinishesOnShutdown", "completedEventPublicationsAreRemoved"}
     BUILD_SETUP_TEST_RULES = {"testJvmsAreReused", "testsRunOnTheProductionDatabase", "parallelSettingsLiveInOneFile"}
 
     @staticmethod
