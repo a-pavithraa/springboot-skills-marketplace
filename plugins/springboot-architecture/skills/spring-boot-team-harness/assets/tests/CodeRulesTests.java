@@ -165,13 +165,15 @@ class CodeRulesTests {
             type -> repository(type) || (type.isInterface() && type.getPackageName().startsWith(BASE_PACKAGE)
                     && type.getAllSubclasses().stream().anyMatch(CodeRulesTests::repository)));
 
-    private static final DescribedPredicate<JavaClass> DATABASE_CLIENTS = DescribedPredicate.describe(
-            "query the database", type -> Set.of("org.springframework.jdbc.core.simple.JdbcClient",
-                    "org.springframework.jdbc.core.JdbcTemplate",
-                    "org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate",
-                    "org.springframework.data.jdbc.core.JdbcAggregateOperations",
-                    "org.springframework.data.mongodb.core.MongoOperations", "jakarta.persistence.EntityManager",
-                    "javax.sql.DataSource").contains(type.getName()));
+    private static final Set<String> DATABASE_CLIENTS = Set.of("org.springframework.jdbc.core.simple.JdbcClient",
+            "org.springframework.jdbc.core.JdbcTemplate", "org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate",
+            "org.springframework.data.jdbc.core.JdbcAggregateOperations",
+            "org.springframework.data.mongodb.core.MongoOperations", "jakarta.persistence.EntityManager",
+            "javax.sql.DataSource");
+
+    // Described as REPOSITORIES is: the freeze store keys controllersDontUseRepositories by this text.
+    private static final DescribedPredicate<JavaClass> REPOSITORIES_OR_DATABASE_CLIENTS = DescribedPredicate.describe(
+            "are repositories", type -> REPOSITORIES.test(type) || DATABASE_CLIENTS.contains(type.getName()));
 
     /** @ControllerAdvice classes and the classes they extend, which hold handlers for them. */
     private static final DescribedPredicate<JavaClass> CONTROLLER_ADVICE = DescribedPredicate.describe(
@@ -410,7 +412,7 @@ class CodeRulesTests {
         frozenIfRecorded(noClasses()
                 .that(metaAnnotatedWith("org.springframework.stereotype.Controller"))
                 .should()
-                .dependOnClassesThat(REPOSITORIES.or(DATABASE_CLIENTS))
+                .dependOnClassesThat(REPOSITORIES_OR_DATABASE_CLIENTS)
                 .because("business rules and transactions live in services. Call a service instead")
                 .allowEmptyShould(true))
                 .check(MAIN);
