@@ -1,6 +1,6 @@
 # Gate audit: which harness rules have fired, and on what evidence
 
-**15 December 2026, with an eval of the candidates and two more public codebases added on 16 December.** It applies the removal rule in `AGENTS.md` ("a gate that fires on no assessed codebase is a candidate for removal; record the counts in the findings note that decides it") to every rule the harness ships. It recommends; it deletes nothing. Each removal or demotion is a separate decision.
+**15 December 2026, with an eval of the candidates, two more public codebases, fifteen public sample apps and a decision on each candidate added on 16 December.** It applies the removal rule in `AGENTS.md` ("a gate that fires on no assessed codebase is a candidate for removal; record the counts in the findings note that decides it") to every rule the harness ships. It recommends; it deletes nothing. Each removal or demotion is a separate decision.
 
 ## How the counts were made
 
@@ -40,25 +40,25 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | Rule | 1 | 2 | 3 | Origin | Decision |
 |---|---:|---:|---:|---|---|
 | `CodeRulesTests.proxiedMethodsAreNotCalledFromTheirOwnClass` | 0 | 9 | 0 | `78103e0`, first ArchUnit rules; no finding cited | Keep |
-| `CodeRulesTests.controllersDontStartTransactions` | 0 | 0 | 0 | `78103e0`, first ArchUnit rules; no finding cited | Candidate to remove or demote |
+| `CodeRulesTests.controllersDontStartTransactions` | 0 | 0 | 0 | `78103e0`, first ArchUnit rules; no finding cited; fires on a public sample app, below | Keep |
 | `CodeRulesTests.controllersDontUseRepositories` | 0 | 3 | 0 | `78103e0`, first ArchUnit rules; no finding cited; eval: scenario 23: missed by a review on Haiku | Keep |
 | `CodeRulesTests.controllersDontExposeEntities` | n/a | 0 | 0 | `21a944a`, shortcuts sources show agents taking | Keep: guards a known mistake |
 | `CodeRulesTests.manyToManyAssociationsAreSets` | n/a | n/a | n/a | `21a944a`, shortcuts sources show agents taking | Insufficient evidence |
 | `CodeRulesTests.resilienceAnnotationsAreSwitchedOn` | 0 | n/a | n/a | `21a944a`, shortcuts sources show agents taking | Keep: guards a known mistake |
 | `CodeRulesTests.asyncAndSchedulingAreSwitchedOn` | 0 | 0 | n/a | `10763f6`, runtime mistakes agents make; checked on a real codebase | Keep: guards a known mistake |
 | `CodeRulesTests.proxiedMethodsCanBeIntercepted` | 0 | 0 | 0 | `10763f6`, runtime mistakes agents make; checked on a real codebase | Keep: guards a known mistake |
-| `CodeRulesTests.exceptionsGoToTheLogger` | 0 | 0 | 0 | `43ef902`, the observability pack; no finding cited | Candidate to remove or demote |
+| `CodeRulesTests.exceptionsGoToTheLogger` | 0 | 0 | 0 | `43ef902`, the observability pack; no finding cited; fires on a public sample app, below | Keep |
 | `CodeRulesTests.catchAllHandlersKeepTheExceptionServerSide` | 0 | 1 | 0 | `43ef902`, the observability pack; no finding cited | Keep |
 | `CodeRulesTests.exceptionHandlersLiveInControllerAdvice` | 6 | 3 | 0 | `2619ab5`, a review of a real codebase | Keep |
 | `CodeRulesTests.timeComesFromAClock` | 6 | 193 | 6 | `2619ab5`, a review of a real codebase | Keep |
-| `CodeRulesTests.openTelemetryComesFromBoot` | n/a | n/a | 0 | `43ef902`, the observability pack; no finding cited | Candidate to remove or demote |
+| `CodeRulesTests.openTelemetryComesFromBoot` | n/a | n/a | 0 | `43ef902`, the observability pack; no finding cited | Candidate: remove |
 | `CodeRulesTests.httpClientsComeFromTheBuilder` | 0 | 0 | n/a | `10763f6`, runtime mistakes agents make; checked on a real codebase | Keep: guards a known mistake |
 | `CodeRulesTests.transactionsDontWaitOnRemoteCalls` | 8 | 13 | 0 | `10763f6`, runtime mistakes agents make; checked on a real codebase | Keep |
 | `CodeRulesTests.toOneAssociationsAreLazy` | n/a | 0 | n/a | `10763f6`, runtime mistakes agents make; checked on a real codebase; eval: scenario 24: an EAGER @ManyToOne left unfixed | Keep: guards a known mistake |
 | `CodeRulesTests.enumColumnsAreStoredByName` | n/a | 0 | 0 | `10763f6`, runtime mistakes agents make; checked on a real codebase | Keep: guards a known mistake |
 | `CodeRulesTests.servicesDontUseHttpTypes` | 0 | 4 | 0 | `10763f6`, runtime mistakes agents make; checked on a real codebase | Keep |
 | `CodeRulesTests.oldCodeIsDeletedNotDeprecated` | n/a | n/a | n/a | `10763f6`, runtime mistakes agents make; checked on a real codebase | Insufficient evidence |
-| `CodeRulesTests.dependenciesAreInjectedThroughConstructors` | 0 | 0 | n/a | `78103e0`, first ArchUnit rules; no finding cited | Candidate to remove or demote |
+| `CodeRulesTests.dependenciesAreInjectedThroughConstructors` | 0 | 0 | n/a | `78103e0`, first ArchUnit rules; no finding cited; fires on a public sample app, below | Keep |
 | `CodeRulesTests.beansHaveAConstructorSpringCanChoose` | 0 | 0 | 0 | `d85ea7f`, an agent building one service with the skills | Keep: guards a known mistake |
 | `CodeRulesTests.codeLogsInsteadOfPrinting` | n/a | n/a | n/a | `78103e0`, first ArchUnit rules; no finding cited; eval: scenario 19: System.out without AGENTS.md | Keep: guards a known mistake |
 | `CodeRulesTests.nullnessUsesJSpecify` | n/a | 10 | 0 | `78103e0`, first ArchUnit rules; no finding cited | Keep |
@@ -77,15 +77,15 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | `CodeRulesTests.testsWaitWithADeadline` | 0 | 1 | n/a | `9dab95b`, two real codebases | Keep |
 | `CodeRulesTests.entryPointsAreNotTimedByHand` | n/a | n/a | n/a | `4d52f52`, a hygiene checklist; no finding cited | Insufficient evidence |
 | `CodeRulesTests.requestBodiesAreValidated` | 0 | 0 | n/a | `8c05d8b`, design books; no finding cited; eval: scenario 23: a missing @Valid missed by a review on Haiku | Keep: guards a known mistake |
-| `CodeRulesTests.configurationPropertiesAreValidated` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate to remove or demote |
+| `CodeRulesTests.configurationPropertiesAreValidated` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate: demote to a signal |
 | `CodeRulesTests.recordsKeepSecretsOutOfToString` | 4 | 29 | 5 | `8c05d8b`, design books; no finding cited | Keep |
 | `CodeRulesTests.beansKeepNoCountersOrFlags` | 0 | 3 | 1 | `8c05d8b`, design books; no finding cited | Keep |
 | `CodeRulesTests.staticFieldsAreFinal` | 0 | 1 | 0 | `8c05d8b`, design books; no finding cited | Keep |
 | `CodeRulesTests.transactionsNameTheirManagerWithSeveralDataSources` | n/a | n/a | n/a | `8c05d8b`, design books; no finding cited | Insufficient evidence |
 | `CodeRulesTests.scheduledJobsRunOnOneInstanceAtATime` | n/a | 4 | n/a | `8c05d8b`, design books; no finding cited | Keep |
-| `DesignRulesTests.beansAreInjectedNotConstructed` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate to remove or demote |
-| `DesignRulesTests.transactionsDontSendMessages` | n/a | n/a | 0 | `8c05d8b`, design books; no finding cited | Candidate to remove or demote |
-| `DesignRulesTests.asyncListenersWaitForTheCommit` | n/a | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate to remove or demote |
+| `DesignRulesTests.beansAreInjectedNotConstructed` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate: demote to a signal |
+| `DesignRulesTests.transactionsDontSendMessages` | n/a | n/a | 0 | `8c05d8b`, design books; no finding cited | Candidate: demote to a signal |
+| `DesignRulesTests.asyncListenersWaitForTheCommit` | n/a | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate: demote to a signal |
 | `DesignRulesTests.exceptionsAreUnchecked` | 0 | 2 | 0 | `8c05d8b`, design books; no finding cited | Keep |
 | `DesignRulesTests.optionalIsAReturnType` | 3 | 5 | 0 | `8c05d8b`, design books; no finding cited | Keep |
 | `DesignRulesTests.threadsComeFromTheExecutor` | 1 | 1 | 0 | `8c05d8b`, design books; no finding cited | Keep |
@@ -93,7 +93,7 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | `DesignRulesTests.beansDoMoreThanPassCallsOn` | 0 | 1 | 2 | `4d52f52`, a hygiene checklist; no finding cited | Keep |
 | `DesignRulesTests.domainDependsOnNothingOuter` | n/a | 5 | n/a | `8c05d8b`, design books; no finding cited | Keep |
 | `DesignRulesTests.innerLayersDontDependOnTheWebLayer` | 0 | 23 | 0 | `8c05d8b`, design books; no finding cited | Keep |
-| `DesignRulesTests.webLayerDoesntTouchTheDatabase` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate to remove or demote |
+| `DesignRulesTests.webLayerDoesntTouchTheDatabase` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate: merge into `controllersDontUseRepositories` |
 | `DesignRulesTests.vendorSdksLiveInOneModule` | 21 | 0 | n/a | `8c05d8b`, design books; no finding cited | Keep |
 | `BuildSetupTests.bootDependenciesAreNotTestOnly` | 0 | 0 | 0 | `21a944a`, shortcuts sources show agents taking | Keep: guards a known mistake |
 | `BuildSetupTests.bootAutoConfigurationIsModular` | n/a | n/a | n/a | `21a944a`, shortcuts sources show agents taking | Insufficient evidence |
@@ -102,7 +102,7 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | `BuildSetupTests.scheduledJobsDontShareOneThread` | 1 | 0 | n/a | `2619ab5`, a review of a real codebase | Keep |
 | `BuildSetupTests.backgroundWorkFinishesOnShutdown` | 2 | 0 | n/a | `8c05d8b`, design books; no finding cited; eval: Haiku without `AGENTS.md`, below | Keep |
 | `BuildSetupTests.completedEventPublicationsAreRemoved` | n/a | n/a | n/a | `d85ea7f`, an agent building one service with the skills; eval: Haiku without `AGENTS.md`, below | Keep: guards a known mistake |
-| `BuildSetupTests.constraintsHaveAValidator` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate to remove or demote |
+| `BuildSetupTests.constraintsHaveAValidator` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate: one more eval, then demote |
 | `BuildSetupTests.testJvmsAreReused` | 0 | 0 | 0 | `9dab95b`, two real codebases | Keep: guards a known mistake |
 | `BuildSetupTests.parallelSettingsLiveInOneFile` | 0 | 0 | 0 | `9dab95b`, two real codebases | Keep: guards a known mistake |
 | `BuildSetupTests.testsRunOnTheProductionDatabase` | 0 | 2 | 0 | `9dab95b`, two real codebases | Keep |
@@ -118,21 +118,20 @@ Of the 72 rules:
 
 | Decision | Rules |
 |---|---:|
-| Keep: fired on at least one codebase | 35 |
+| Keep: fired on at least one codebase | 38 |
 | Keep: found nothing, but a finding or an eval shows the mistake happens | 17 |
 | Keep: opt-in parallel mode, not measured | 2 |
 | Insufficient evidence: applied on none of the three | 8 |
-| Candidate to remove or demote | 10 |
+| Candidate to remove or demote | 7 |
 
-These counts include the 16 December evidence: `shippedConfigKeepsActuatorPrivate` moved from candidate to Keep, and `completedEventPublicationsAreRemoved` from insufficient evidence to guards a known mistake.
+These counts include the 16 December evidence: `shippedConfigKeepsActuatorPrivate`, `controllersDontStartTransactions`, `dependenciesAreInjectedThroughConstructors` and `exceptionsGoToTheLogger` moved from candidate to Keep, and `completedEventPublicationsAreRemoved` from insufficient evidence to guards a known mistake.
 
 **The candidates.** Each applied on at least one codebase, found nothing, and was added without a finding:
 
 - from the design books: `constraintsHaveAValidator`, `configurationPropertiesAreValidated`, `beansAreInjectedNotConstructed`, `asyncListenersWaitForTheCommit`, `transactionsDontSendMessages`, `webLayerDoesntTouchTheDatabase`
-- from the first ArchUnit rules: `controllersDontStartTransactions`, `dependenciesAreInjectedThroughConstructors`
-- from the observability pack: `exceptionsGoToTheLogger`, `openTelemetryComesFromBoot`
+- from the observability pack: `openTelemetryComesFromBoot`
 
-A candidate isn't a deletion. Two questions decide each one. First, does an agent make the mistake without guidance? An eval that asks for the feature without `AGENTS.md`, like scenario 19, answers it. Second, does another rule already cover it? `webLayerDoesntTouchTheDatabase` overlaps `controllersDontUseRepositories`, which fired on one codebase. One that an eval shows agents making stays; one that neither an eval nor a codebase supports moves to an `assess.py` signal or goes. The eval below found no agent making any of the ten.
+A candidate isn't a deletion. Two questions decide each one. First, does an agent make the mistake without guidance? An eval that asks for the feature without `AGENTS.md`, like scenario 19, answers it. Second, does another rule already cover it? `webLayerDoesntTouchTheDatabase` overlaps `controllersDontUseRepositories`, which fired on one codebase. One that an eval shows agents making stays; one that neither an eval nor a codebase supports moves to an `assess.py` signal or goes. The eval below found no agent making any of them, and [Decisions on the candidates](#decisions-on-the-candidates) settles each.
 
 **Rules that fired but came from no finding.** Twelve rules from the design books fired: `parameterListsStayShort` (68 findings across all three), `recordsKeepSecretsOutOfToString` (38), `innerLayersDontDependOnTheWebLayer` (23), `vendorSdksLiveInOneModule` (21), `optionalIsAReturnType`, `beansKeepNoCountersOrFlags`, `domainDependsOnNothingOuter`, `scheduledJobsRunOnOneInstanceAtATime`, `exceptionsAreUnchecked`, `backgroundWorkFinishesOnShutdown`, `threadsComeFromTheExecutor` and `staticFieldsAreFinal`. Under `AGENTS.md` they now meet half of what a gate needs, having fired on a real codebase. The other half is a fix that kept that codebase's tests passing, which no one has tried. Until then they stay, with that gap recorded.
 
@@ -183,10 +182,55 @@ A codebase like A works today, with the harness applied to each service. One lik
 
 `shippedConfigKeepsActuatorPrivate` matches eight services across the two. Four of A's five services set `management.endpoints.web.exposure.include=*`, and each of B's four services sets health `show-details: always`, none with a separate `management.server.port`. `assess.py` confirmed one of A's; the other seven come from searching their config. Sample codebases may expose everything on purpose for teaching, but a team that starts from one ships that config.
 
+## Public sample apps
+
+**16 December 2026.** Fifteen well-known public Spring Boot sample apps were cloned and searched for what each candidate checks, by text: an `@Async` beside an `@EventListener`, a controller importing `EntityManager` or `JdbcClient`, `@Transactional` in a controller, field `@Autowired` in a bean, `printStackTrace`, a `@Bean` returning `OpenTelemetry`, and so on. Each hit was then read. Four apps on Spring Boot 3 or 4 were assessed with `assess.py` inside a Docker container, since assessing builds and runs the app's own tests.
+
+`assess.py` results:
+
+| App | Spring Boot | Result | Candidates that fired |
+|---|---|---|---|
+| spring-petclinic-rest | 4.2 | 38 causes behind 276 gate findings | `controllersDontStartTransactions` 5, `dependenciesAreInjectedThroughConstructors` 2, `exceptionsGoToTheLogger` 1 |
+| spring-petclinic-microservices, visits service | 4.2 | 5 causes behind 14 gate findings | none |
+| spring-petclinic-microservices, vets service | 4.2 | 2 causes behind 4 gate findings | none |
+| book-social-network | 3.2 | didn't compile once the harness was applied (below) | not measured |
+| jhipster-sample-app | 4.2 | `apply_harness.py` refused its pom (below) | not measured |
+
+Found by reading only:
+
+- `webLayerDoesntTouchTheDatabase`: jhipster-sample-app injects `EntityManager` into three REST resources. It also has class-level `@Transactional` on four, which `controllersDontStartTransactions` covers.
+- `exceptionsGoToTheLogger`: book-social-network calls `printStackTrace` in its catch-all `@ExceptionHandler`, and macrozheng/mall (Spring Boot 3.5, multi-module) in four places. mall also has field `@Autowired` in about 100 classes.
+- `asyncListenersWaitForTheCommit`: eladmin has two `@Async @EventListener` listeners, on Spring Boot 2.7, which the harness doesn't support.
+- `beansAreInjectedNotConstructed`: shopizer, on Spring Boot 2.5, builds one `@Component` with `new`. That class is a data object that shouldn't be a bean, so the `new` is right and the annotation is the mistake. Its two other hits were in commented-out code.
+- `constraintsHaveAValidator`: the text search matched four apps with constraint annotations and no validation starter, but on the two petclinic services the rule passed, so a validator reaches them through another dependency. Unconfirmed.
+- `configurationPropertiesAreValidated`, `transactionsDontSendMessages`, `openTelemetryComesFromBoot`: no hit in the fifteen sample apps, the two public codebases above or codebase 3.
+
+**Two harness problems these runs found.**
+
+- `apply_harness.py` breaks a project that lets javac find Lombok on the classpath. Its `annotationProcessorPaths` for Error Prone and NullAway make javac run only the listed processors, so Lombok stops running: book-social-network failed with 168 errors such as `cannot find symbol: method isArchived()`.
+- `apply_harness.py` refuses jhipster-sample-app's pom, which configures `maven-compiler-plugin` in both `pluginManagement` and `plugins`: "pom.xml configures maven-compiler-plugin where the script can't merge it."
+
+## Decisions on the candidates
+
+Each candidate's recommended decision, from all the evidence above. A demotion moves the rule to an `assess.py` signal, which needs a detector there; where that isn't worth building, the rule goes and this note keeps its evidence so it can come back.
+
+| Rule | Evidence | Decision |
+|---|---|---|
+| `webLayerDoesntTouchTheDatabase` | read in one generated app the harness can't apply to | Merge into `controllersDontUseRepositories`, which fired on a real codebase: one rule saying a controller touches no data access, repository, `EntityManager` or `JdbcClient` |
+| `asyncListenersWaitForTheCommit` | one Spring Boot 2.7 app; no agent made it | Demote to a signal; a gate again once it fires on an assessed codebase |
+| `beansAreInjectedNotConstructed` | one weak Spring Boot 2.5 case; no agent made it | Demote to a signal |
+| `transactionsDontSendMessages` | nothing in the fifteen sample apps, the other public codebases or four eval runs | Demote to a signal: the mistake is costly, so keep detecting it, without failing the build |
+| `configurationPropertiesAreValidated` | nothing anywhere; both models got it right | Demote to a signal |
+| `openTelemetryComesFromBoot` | nothing anywhere; both models used Boot's starter | Remove: it applies only with the observability pack, and nothing shows the mistake |
+| `constraintsHaveAValidator` | the eval's trap never reached it; the text search's hits were false | One more eval, with a prompt that asks for Bean Validation; demote if no agent makes it |
+
+The three rules that moved to Keep on spring-petclinic-rest have the thinnest evidence of any Keep, one app written by people, and none has a fix that kept the app's tests passing. spring-petclinic-rest is small enough to try: fix its eight findings and run its tests.
+
 ## Limits
 
 - Three codebases, one commit each, two of them written by agents under their own `AGENTS.md`. A rule that agents under guidance already avoid reads as "found nothing" here and still catches the mistake without that guidance.
 - Rule matches, not reviewed findings: no finding's code was read for this note.
 - Eligibility is a text search by annotation or type, not the rule's logic.
 - The eval ran each prompt once per model, on a fixture whose own code already showed constructor injection and SLF4J logging. A messier codebase may lead an agent into a mistake a clean one doesn't.
+- The sample apps were found by text search, which misses what the rules' bytecode checks see and matched false hits; only `assess.py` counts are rule results.
 - The origin is the first commit's message. A rule added with others shares their citation, so a rule may have more evidence behind it than its commit says.
