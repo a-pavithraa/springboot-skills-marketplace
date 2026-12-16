@@ -53,7 +53,8 @@ MODULITH_STORE = "src/test/resources/modulith_store"
 ARCHUNIT_STORE = "src/test/resources/archunit_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
-from apply_harness import AREAS as INSTALLABLE, RULE_METHOD, RULE_TEST_FILES, always_installed, rule_area  # noqa: E402
+from apply_harness import (AREAS as INSTALLABLE, RULE_METHOD, RULE_TEST_FILES, always_installed,  # noqa: E402
+                           installed_rule_areas, rule_area)
 import jev  # noqa: E402
 from baseline import NEVER_RECORDED, nullaway_only  # noqa: E402
 
@@ -2379,6 +2380,14 @@ document.documentElement.classList.add('js');
     }).catch(() => getSelection().selectAllChildren(source));
   }));
   const boxes = [...document.querySelectorAll('input.area')];
+  // What --replace-areas does to each unticked part: the installer keeps an installed observability pack.
+  function removal(left) {
+    const pack = APPLY.pack && left.includes('observability');
+    const rules = left.filter(area => area !== 'null-safety' && !(pack && area === 'observability'));
+    return (rules.length ? ' Removed where installed: ' + rules.join(', ') + '.' : '')
+      + (left.includes('null-safety') ? ' NullAway then checks only @NullMarked packages.' : '')
+      + (pack ? ' The observability pack stays installed; remove its dependencies and files by hand.' : '');
+  }
   function choose() {
     const chosen = boxes.filter(box => box.checked).map(box => box.value);
     const left = boxes.filter(box => !box.checked).map(box => box.value);
@@ -2396,11 +2405,16 @@ document.documentElement.classList.add('js');
         + (chosen.includes('null-safety') ? ' and marks the failing methods of ' + marked + ' classes @NullUnmarked' : '')
         + ', across ' + modules.size + ' modules. '
         + (fix ? fix + (fix === 1 ? ' finding has' : ' findings have') + ' no record, so the build fails until '
-                 + (fix === 1 ? 'it is' : 'they are') + ' fixed: see Findings.'
-               : 'The build still passes; only new violations fail it.')
-        + (left.length ? ' Left out: ' + left.join(', ') + '.' : '');
+                 + (fix === 1 ? 'it is' : 'they are') + ' fixed: listed below.'
+               : APPLY.built ? 'The build still passes; only new violations fail it.'
+               : 'The build didn’t run, so whether it passes is unknown.')
+        + (APPLY.replace ? removal(left) : left.length ? ' Left out: ' + left.join(', ') + '.' : '');
+    document.querySelectorAll('#fix-first li').forEach(item =>
+      item.hidden = !item.hasAttribute('data-kept') && !chosen.includes(item.dataset.area));
+    if ($('fix-first')) $('fix-first').hidden = !chosen.length || !fix;
     $('apply-command').textContent = chosen.length
-      ? APPLY.apply + ' --areas ' + chosen.join(',') + ' && ' + APPLY.baseline : '';
+      ? APPLY.apply + ' --areas ' + chosen.join(',') + (APPLY.replace && left.length ? ' --replace-areas' : '')
+        + ' && ' + APPLY.baseline : '';
     $('apply-copy').disabled = !chosen.length;
   }
   boxes.forEach(box => box.addEventListener('change', () => { choose(); remember('apply', true); }));
@@ -3178,7 +3192,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             unassessed.append((area, effect(area, 0, 0, False)))
         # The observability pack changes what the app does at runtime, so the team opts into it.
         box = ("" if area == "comments" else
-               f'<input type="checkbox" class="area" value="{area}"{"" if area == "observability" else " checked"}'
+               f'<input type="checkbox" class="area" value="{area}"'
+               f'{"" if area == "observability" and not report.get("observability_installed") else " checked"}'
                f' aria-label="Apply {area}">')
         where = (", ".join(modules[:4]) + (f" and {len(modules) - 4} more" if len(modules) > 4 else "")) or "none"
         area_rows.append(
@@ -3189,7 +3204,10 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     scripts = Path(report.get("assess_script", SCRIPTS / "assess.py")).parent
     project_path = report.get("project_path", ".")
     apply_commands = {"apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
-                      "baseline": f'python3 "{scripts / "baseline.py"}" "{project_path}"'}
+                      "baseline": f'python3 "{scripts / "baseline.py"}" "{project_path}"',
+                      # On a harnessed project --areas adds to what is installed, so the ticks name the whole set.
+                      "replace": bool(report.get("harnessed")), "built": built,
+                      "pack": bool(report.get("observability_installed"))}
 
     churned = {row["module"]: row["churn"] for row in rows}
     ranked_rows = [row for row in rows if row["module"] not in PROJECT_ROWS and any(row["areas"].values())]
@@ -3493,12 +3511,24 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     modules_body = (f'<p class="lead">The rank weighs recent changes (commits in the last {report["days"]} days) by '
                     f'build-rule findings: a fix pays most where a module changes often and breaks many rules.'
                     f'{ask_why(start_here)}</p>{insight}{legend}{grid}')
+    # Each finding the record can't hold, with where it is, so the reader knows what to fix before the build passes.
+    must = [finding for finding in report["findings"] if finding["kind"] == "gate" and fails_until_fixed(finding)]
+    card_of_finding = {name: entry["id"] for entry in grouped for name in entry["findings"]}
+
+    def blocker(finding: dict) -> str:
+        problem, card = catalog.get(finding["rule"], {}).get("problem", finding["rule"]), card_of_finding[finding["id"]]
+        return (f'<li data-area="{finding["area"]}"{" data-kept" if installed_whatever_is_chosen(finding) else ""} '
+                f'{about(card, f"{problem}: {finding["detail"]}", problem)}>{html.escape(problem)}: '
+                f'<code>{html.escape(finding["detail"])}</code> <a href="#{card}">Open in Findings</a>{agent_acts()}</li>')
+    fix_first = (f'<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3><ul>'
+                 + "".join(map(blocker, must)) + '</ul></div>' if must else "")
     apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
-                  'Applying never breaks today\'s build: what fails today is recorded, and only new violations fail.</p>'
+                  'What fails today is recorded and only new violations fail, except what the record can\'t hold, '
+                  'which is listed under the table.</p>'
                   '<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part'
                   '</th><th scope="col">Findings today</th><th scope="col">Modules</th><th scope="col">When applied</th>'
                   f'</tr></thead>{"".join(area_rows)}</table></div><p class="impact" id="impact" aria-live="polite"></p>'
-                  '<div class="cmd"><code id="apply-command"></code><button class="primary" type="button" '
+                  f'{fix_first}<div class="cmd"><code id="apply-command"></code><button class="primary" type="button" '
                   'data-copy="apply-command" id="apply-copy">Copy command</button></div>')
     limits = ((f'<div class="limits"><h3>Not checked in this run</h3><ul>'
                + "".join(f"<li>{inline(line)}</li>" for line in skipped) + "</ul></div>" if skipped else "")
@@ -3624,7 +3654,9 @@ def main():
         facts = {"boot_version": boot_version(source), "test_contexts": test_contexts(source),
                  "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
                      "*.java")), "tests": test_counts(source, base),
-                 "module_api_declared": module_api_declared(source)}
+                 "module_api_declared": module_api_declared(source),
+                 "harnessed": installed_rule_areas(source / "src" / "test" / "java" / Path(*base.split("."))) is not None,
+                 "observability_installed": (source / "docs" / "observability.md").exists()}
         # The gates change the checkout, so they run after everything else has read it.
         findings, note, warning = ([], "The build was skipped (--no-build), so there are no gate findings.", "")             if args.no_build else assess_gates(source, base, out / "build.log")
         if args.measure_contexts and not args.no_build:
@@ -3657,6 +3689,7 @@ def main():
               "days": args.days, "build_note": note, "build_warning": warning, "detectors": detectors,
               "boot_version": facts["boot_version"], "test_contexts": facts["test_contexts"],
               "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
+              "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],
               "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
               "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview}
 
