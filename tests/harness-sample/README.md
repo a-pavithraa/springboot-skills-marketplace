@@ -28,6 +28,12 @@ tests/harness-sample/check.sh all      # or: marked
 tests/harness-sample/check-gradle.sh groovy      # or: kotlin
 ```
 
+`check-java17.sh`, run on JDK 17, sets the sample to Java 17 and checks that the install leaves NullAway and Error Prone out and says why, CI and `AGENTS.md` name JDK 17, `verify` passes, a rerun changes nothing, `baseline.py` runs, and `CodeRulesTests` still fails on `System.out`.
+
+```bash
+tests/harness-sample/check-java17.sh
+```
+
 It needs JDK 25, Gradle 9 and Python 3; on Windows, run `tests/harness-sample/check-gradle-in-docker.sh groovy`.
 
 `check-test-isolation.sh` applies the harness to a copy with Postgres and Flyway migrations, so it seeds `@IntegrationTest` and `reset.sql`, and runs integration tests that would fail if one test's committed rows reached the next: the same unique order key placed by two classes, a stock update and a delete followed by tests that read the fixture, an `@Async` receipt awaited and gone in the next test, migration history and a reference table kept, and `reset.sql` refused on a database not named `test`. It runs them in the default order, in two random class orders, and one class alone, and then without the reset, where a leaked row must fail a test. The tests start a Postgres container, so it runs on the host with Docker, JDK 25 and Maven (`MVN=mvn PYTHON=python tests/harness-sample/check-test-isolation.sh` in Git Bash), not inside `check-in-docker.sh`.
