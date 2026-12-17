@@ -2872,12 +2872,15 @@ def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
         first = []
     findings = {f["id"] for f in report["findings"]}
     for number, entry in enumerate(first, 1):
-        if (not isinstance(entry, dict) or not str(entry.get("why", "")).strip()
-                or (entry.get("item") not in items | findings
-                    and not source_file(report, re.sub(r":\d+$", "", str(entry.get("item")))))):
-            problems.append(f"first {number}: needs a cause, a work item, a finding id or a file of the project, and "
-                            "a why")
+        if not isinstance(entry, dict):
+            problems.append(f"first {number}: must be an object {{item, why, title}}")
             continue
+        item = entry.get("item")
+        if item not in items | findings and not source_file(report, re.sub(r":\d+$", "", str(item))):
+            problems.append(f"first {number}: item {item} is not a cause, a work item, a finding id or a file of the "
+                            "project")
+        if not str(entry.get("why", "")).strip():
+            problems.append(f"first {number}: why is required: why this goes first")
         problems += [f"first {number}: unknown field {key}" for key in sorted(set(entry) - {"item", "why", "title"})]
         if "title" in entry and not (isinstance(entry["title"], str) and entry["title"].strip()):
             problems.append(f"first {number}: title, when given, is the action in a few words")

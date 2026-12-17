@@ -1365,13 +1365,14 @@ class ApplyPanelTests(unittest.TestCase):
                           '<a href="#causes?review=ruled-out">See the evidence</a>.</p>', page)
             (folder / "conclusions.json").write_text(json.dumps(
                 {**conclusions, "conclusions": [{**conclusions["conclusions"][0], "evidence": ["W-invented", "../outside.java"],
-                                                 "run": "x"}], "first": [{"item": "W-invented"}]}), encoding="utf-8")
+                                                 "run": "x"}], "first": [{"item": "W-invented"}, "W-invented"]}), encoding="utf-8")
             refused = subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], capture_output=True,
                                      text=True)
             self.assertEqual(1, refused.returncode)
             for problem in ("evidence W-invented is neither in report.json nor a file of the project",
                             "evidence ../outside.java is neither", "unknown field run",
-                            "first 1: needs a cause, a work item, a finding id or a file of the project, and a why"):
+                            "first 1: item W-invented is not a cause, a work item, a finding id or a file of the project",
+                            "first 1: why is required", "first 2: must be an object {item, why, title}"):
                 self.assertIn(problem, refused.stderr)
             self.assertIn("No fixes recommended: 1 ruled out.", (folder / "report.html").read_text(encoding="utf-8"))
         finally:
