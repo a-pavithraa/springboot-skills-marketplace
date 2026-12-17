@@ -2013,6 +2013,28 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertIn("single-project Gradle builds", result.stderr)
         self.assertFalse((root / "gradle/harness.gradle").exists())
 
+    def test_a_multi_project_build_without_an_application_class_gets_the_multi_project_error(self):
+        root = self.project(GROOVY_BUILD, extra={"settings.gradle": "rootProject.name = 'orders'\ninclude 'api'\n"})
+        (root / "src/main/java/com/acme/orders/OrdersApplication.java").unlink()
+        result = self.run_script(root, "--base-package", "com.acme.orders")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("single-project Gradle builds", result.stderr)
+
+    def test_without_an_application_class_base_package_needs_no_modules(self):
+        root = self.project(GROOVY_BUILD)
+        (root / "src/main/java/com/acme/orders/OrdersApplication.java").unlink()
+        unnamed = self.run_script(root)
+        self.assertNotEqual(unnamed.returncode, 0)
+        self.assertIn("pass --base-package with --no-modules", unnamed.stderr)
+        with_modules = self.run_script(root, "--base-package", "com.acme.orders")
+        self.assertNotEqual(with_modules.returncode, 0)
+        self.assertIn("rerun with --no-modules", with_modules.stderr)
+        self.assertFalse((root / "gradle/harness.gradle").exists())
+        result = self.run_script(root, "--base-package", "com.acme.orders", "--no-modules")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
+        self.assertIn("com.acme.orders", self.read(root, "gradle/harness.gradle"))
+
     def test_stops_when_the_build_already_applies_error_prone(self):
         build = GROOVY_BUILD.replace("plugins {\n", "plugins {\n    id 'net.ltgt.errorprone' version '5.2.0'\n")
         result = self.run_script(self.project(build))
