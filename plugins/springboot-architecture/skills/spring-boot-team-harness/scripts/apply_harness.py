@@ -46,7 +46,7 @@ TAG = re.compile(r"<!--.*?-->|<(/?)([\w.:-]+)[^>]*?(/?)>", re.S)
 ITEM = re.compile(r"^ *<(?P<kind>dependency|plugin)>.*?^ *</(?P=kind)>\n|^ *<(?P<property>[\w.-]+)>[^<]*</(?P=property)>\n",
                   re.S | re.M)
 MODULE_BLOCK = re.compile(r"<!-- modules:begin -->\n(.*?)<!-- modules:end -->\n", re.S)
-PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check|shared-tests|parallel-tests):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
+PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check|shared-tests|parallel-tests|nullaway):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
 BUILD_BLOCK = re.compile(r"<!-- (maven|gradle):begin -->\n(.*?)<!-- \1:end -->\n", re.S)
 GRADLE_BLOCK = re.compile(r"^ *// ([\w-]+):begin\n(.*?)^ *// \1:end\n", re.S | re.M)
 SKILL_DIRS = (".claude/skills", ".agents/skills")
@@ -347,7 +347,8 @@ def gradle_script(template: str, base_package: str, modules: bool, nullaway: str
     own_spotless = bool(GRADLE_SPOTLESS.search(declared))
     wanted = {"spotless": spotless and not own_spotless, "own-spotless": spotless and own_spotless, "modules": modules,
               "archunit": not ARCHUNIT.search(declared), "observability": observability,
-              "datasource-observation": observability and bool(USES_JDBC.search(declared))}
+              "datasource-observation": observability and bool(USES_JDBC.search(declared)),
+              "nullaway": nullaway != "off"}
     option, value = (("NullAway:OnlyNullMarked", "true") if nullaway == "marked"
                      else ("NullAway:AnnotatedPackages", base_package))
     script = GRADLE_BLOCK.sub(lambda block: block.group(2) if wanted[block.group(1)] else "", template)
@@ -456,8 +457,8 @@ def classpath_processors(pom: str) -> str:
 
 def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all", observability: bool = True,
               pins: dict[str, str] | None = None) -> str:
-    processors = classpath_processors(pom)
-    if configures_compiler(pom):
+    processors = classpath_processors(pom) if nullaway != "off" else ""
+    if nullaway != "off" and configures_compiler(pom):
         pom = compiler_plugin_managed(pom)
     declared = declared_part(pom)
     # A rerun with another --nullaway switches the scope in place, in the harness's own plugins block only;
@@ -471,6 +472,11 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
                               "rules-dependencies", "observability-dependencies")}
     if not modules:
         fragments["properties"] = re.sub(r".*spring-modulith\.version.*\n", "", fragments["properties"])
+    if nullaway == "off":
+        fragments["plugins"] = re.sub(r" *<plugin>\n *<groupId>org\.apache\.maven\.plugins</groupId>\n"
+                                      r" *<artifactId>maven-compiler-plugin</artifactId>.*?</plugin>\n", "",
+                                      fragments["plugins"], flags=re.S)
+        fragments["properties"] = re.sub(r".*(error-prone|nullaway)\.version.*\n", "", fragments["properties"])
     for name, version in (pins or {}).items():
         fragments["properties"] = re.sub(rf"(<{re.escape(name)}>)[^<]+(</{re.escape(name)}>)", rf"\g<1>{version}\g<2>",
                                          fragments["properties"])
@@ -636,6 +642,102 @@ def pom_value(pom: str, pattern: str, default: str) -> str:
 
 # Error Prone needs JDK 21.0.8 or later, whatever release the sources target.
 BUILD_JDK = 25
+MIN_ERROR_PRONE_JDK = 21
+
+
+def local_jdk() -> tuple[int, ...] | None:
+    """The JDK a build started here compiles on, found as the Maven and Gradle wrappers find it: JAVA_HOME, else java on
+    the PATH. None when there is none to ask."""
+    home = os.environ.get("JAVA_HOME")
+    if home and (Path(home) / "release").is_file():
+        text = (Path(home) / "release").read_text(encoding="utf-8", errors="replace")
+    elif java := shutil.which("java"):
+        try:
+            text = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=60).stderr
+        except (OSError, subprocess.SubprocessError):
+            return None
+    else:
+        return None
+    found = re.search(r'(?:JAVA_VERSION=|version )"(\d+(?:\.\d+)*)', text)
+    return tuple(int(part) for part in found.group(1).split(".")) if found else None
+
+
+# The files a JDK manager reads the team's JDK from, each with the pattern of its java entry.
+JDK_FILES = ((".sdkmanrc", r"^\s*java\s*=\s*([^\s#]+)"),
+             ("mise.toml", r'^\s*java\s*=\s*(?:\{[^}]*?version\s*=\s*)?"([^"]+)"'),
+             (".mise.toml", r'^\s*java\s*=\s*(?:\{[^}]*?version\s*=\s*)?"([^"]+)"'),
+             (".tool-versions", r"^\s*java\s+(\S+)"),
+             (".java-version", r"^\s*(\S+)"))
+
+
+def committed_jdk(project: Path) -> tuple[str, str, tuple[int, ...]] | None:
+    """The JDK the repository asks SDKMAN, mise, asdf or jenv for: the file, its entry, and the version in it. The
+    project's folder first, then the repository root; None when no file names a version."""
+    for folder in dict.fromkeys((project, repository_root(project))):
+        for name, pattern in JDK_FILES:
+            path = folder / name
+            entry = re.search(pattern, path.read_text(encoding="utf-8", errors="replace"), re.M) \
+                if path.is_file() else None
+            # A number glued to letters is part of a name, such as the 64 of temurin64-21.0.8.
+            version = re.search(r"(?<![A-Za-z\d.])(\d+(?:\.\d+)*)", entry.group(1)) if entry else None
+            if version:
+                return name, entry.group(1), tuple(int(part) for part in version.group(1).split("."))
+    return None
+
+
+def java_target(declared: str, gradle: bool) -> str:
+    """The Java release the build itself sets; empty when it sets none, such as one taken from Spring Boot's parent."""
+    if gradle:
+        target = gradle_value(declared, (r"JavaLanguageVersion\.of\(\s*(\d+)\s*\)",
+                                         r"sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?[\"']?(\d+)"), "")
+        return target if target.isdigit() else ""
+    bare = re.sub(r"<!--.*?-->", "", declared, flags=re.S)
+    return next((value for value in (pom_value(bare, rf"<{name}>([^<]+)</{name}>", "")
+                                     for name in ("java.version", "maven.compiler.release", "release"))
+                 if value.isdigit()), "")
+
+
+def last_install_options(project: Path) -> dict:
+    """The options the last install recorded in the lock for this project."""
+    root = repository_root(project)
+    lock = root / LOCK
+    folder = project.relative_to(root).as_posix() if root != project else ""
+    try:
+        recorded = json.loads(lock.read_text(encoding="utf-8")) if lock.exists() else {}
+    except json.JSONDecodeError:
+        return {}
+    return recorded.get(f"options:{folder}" if folder else "options", {})
+
+
+def nullaway_stays_out(project: Path, last: dict) -> str:
+    """Why a plain install leaves NullAway out of this build, or empty when it goes in. Error Prone compiles only on JDK
+    21.0.8 or later: out on a build that targets an older Java; and on one with no target of its own, out where the
+    repository's SDKMAN, mise, asdf or jenv file asks for an older JDK, or else where the last install left it out, so
+    one developer's newer JDK doesn't change the team's build, or else where this machine's JDK is older. A build that
+    already runs NullAway keeps it."""
+    tool, build_file = build_of(project)
+    gradle = tool == "gradle"
+    if gradle:
+        script = project / GRADLE_SCRIPT
+        if script.exists() and "NullAway" in script.read_text(encoding="utf-8"):
+            return ""
+        declared = gradle_declared(project, build_file)
+    else:
+        declared = build_file.read_text(encoding="utf-8")
+        if NULLAWAY_OPTION.search(declared):
+            return ""
+    target = java_target(declared, gradle)
+    if target:
+        return f"the build targets Java {target}" if int(target) < MIN_ERROR_PRONE_JDK else ""
+    if committed := committed_jdk(project):
+        name, entry, version = committed
+        # A major alone, such as temurin-21, installs that major's latest release.
+        return (f"{name} asks for JDK {entry}" if (version if len(version) > 1 else (version[0], 99))
+                < (MIN_ERROR_PRONE_JDK, 0, 8) else "")
+    if last.get("nullaway") is False:
+        return "the last install left it out, and the build sets no Java target of its own"
+    jdk = local_jdk()
+    return f"the build runs on JDK {'.'.join(map(str, jdk))}" if jdk and jdk < (MIN_ERROR_PRONE_JDK, 0, 8) else ""
 
 
 def build_jdk(release: str) -> str:
@@ -1192,6 +1294,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                  "--no-modules.")
     base_package = base_package or app_package
     script_path = project / GRADLE_SCRIPT
+    # Spring Boot's parent sets Java 17 when the pom doesn't.
+    java_version = java_target(declared, gradle) or ("17" if not gradle and "spring-boot-starter-parent" in pom
+                                                     else "25")
     boot_version = boot_version_of(declared, gradle)
     pins = PINS_FOR_BOOT.get(tuple(version_key(boot_version)[:2]), {})
     # CI, Claude Code settings and hooks only work at the repository root, which can be above the build's folder.
@@ -1201,6 +1306,11 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     # from before that, read from the module files it owns and the pack's docs.
     folder = project.relative_to(root).as_posix() if root != project else ""
     options = f"options:{folder}" if folder else "options"
+    # Asked for, with --nullaway or by naming null-safety in --areas, NullAway goes in: the team builds on a newer JDK.
+    asked_for_nullaway = nullaway is not None or (areas is not None and "null-safety" in areas)
+    without_nullaway_why = "" if asked_for_nullaway else nullaway_stays_out(project, changes.lock.get(options, {}))
+    if without_nullaway_why:
+        nullaway = "off"
     # On a rerun --areas adds to the rule areas installed, so asking for one part never drops another; --replace-areas
     # names the whole set. Only a part it names switches modules, observability or the NullAway mode.
     added_to = []
@@ -1250,14 +1360,15 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if parallel:
         check_parallel_keys(build_file)
     changes.locked[options] = {"modules": modules, "observability": observability, "parallel-tests": parallel,
-                               "boot3": boot3}
+                               "boot3": boot3, "nullaway": nullaway != "off"}
     # A rerun with --no-observability leaves an installed pack in place, so its dependencies and docs stay.
     has_pack = observability or (project / "docs" / "observability.md").exists()
     if gradle:
         nullaway = nullaway or gradle_nullaway_mode(script_path.read_text(encoding="utf-8")
                                                     if script_path.exists() else "")
     else:
-        check_pom(pom)
+        if nullaway != "off":
+            check_pom(pom)
         nullaway = nullaway or nullaway_mode(pom)
     if added_to:
         changes.lines.append(f"{'note':8} kept the installed {', '.join(added_to)} rules beside --areas; pass "
@@ -1314,7 +1425,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         if raised:
             changes.lines.append(f"{'note':8} raised {', '.join(raised)}; run ./mvnw verify, since a newer checker "
                                  "can find new errors")
-        if configures_compiler(pom):
+        if nullaway != "off" and configures_compiler(pom):
             changes.lines.append(f"{'note':8} moved your maven-compiler-plugin to <pluginManagement>; the harness's "
                                  "plugin block appends Error Prone and NullAway to its arguments and processor paths. "
                                  "Test compiles run without compilerArgs, yours included: add any a test needs to the "
@@ -1329,6 +1440,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if format_name == "Spotless" and "spotless" not in declared and CHECKSTYLE.search(declared):
         changes.lines.append(f"{'note':8} the build runs Checkstyle: check its rules agree with palantir-java-format "
                              "(4-space indent, 120 columns), or Spotless and Checkstyle fail each other's output")
+    if nullaway == "off":
+        changes.lines.append(f"{'note':8} left NullAway out: {without_nullaway_why}, and Error Prone compiles only on "
+                             "JDK 21.0.8 or later. Building on JDK 21.0.8 or later already? Rerun with --nullaway all, "
+                             "or --nullaway marked")
     if nullaway == "marked":
         marked, total = null_marked_packages(project, base_package)
         changes.lines.append(f"{'note':8} NullAway checks only @NullMarked packages: {marked} of {total} under "
@@ -1343,16 +1458,13 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         settings = "\n".join((project / name).read_text(encoding="utf-8")
                              for name in ("settings.gradle.kts", "settings.gradle") if (project / name).exists())
         project_name = gradle_value(settings, (r"rootProject\.name\s*=\s*[\"']([^\"']+)",), project.name)
-        java_version = gradle_value(declared, (r"JavaLanguageVersion\.of\(\s*(\d+)\s*\)",
-                                               r"sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?[\"']?(\d+)"), "25")
     else:
         project_name = pom_value(pom, r"</parent>.*?<artifactId>([^<]+)</artifactId>", project.name)
-        java_version = pom_value(pom, r"<java.version>([^<]+)</java.version>", "25")
     values = {
         "{{PROJECT_NAME}}": project_name,
         "{{BOOT_VERSION}}": boot_version or ("3" if boot3 else "4"),
         "{{JAVA_VERSION}}": java_version,
-        "{{BUILD_JDK}}": build_jdk(java_version),
+        "{{BUILD_JDK}}": build_jdk(java_version) if nullaway != "off" else java_version,
         "{{BASE_PACKAGE}}": base_package,
         "{{TEST_PACKAGE}}": base_package,
         "{{APP_CLASS}}": f"{app_package}.{app_class}",
@@ -1373,7 +1485,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     }
     other_mode = nullaway_checked("all" if nullaway == "marked" else "marked", base_package)
     installed = {"observability": has_pack, "failure-filter": bool(has_pack and USES_TOMCAT.search(declared)),
-                 "leak-check": True, "shared-tests": tests_chosen, "parallel-tests": parallel}
+                 "leak-check": True, "shared-tests": tests_chosen, "parallel-tests": parallel,
+                 "nullaway": nullaway != "off"}
 
     def render(text: str, with_modules: bool = modules) -> str:
         text = MODULE_BLOCK.sub(lambda match: match.group(1) if with_modules else "", text)
@@ -1391,6 +1504,14 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         # The NullAway row of a rerun with another --nullaway still names the old scope.
         updated = render(current).replace(f"| NullAway, at compile | {other_mode} ",
                                           f"| NullAway, at compile | {nullaway_checked(nullaway, base_package)} ")
+        # The line naming the Java and the JDK, and the NullAway row, follow the build: NullAway added on a rerun after
+        # an install without it.
+        header = re.compile(r"^Spring Boot .+ on Java .+, built on JDK .+\. Base package: .+$", re.M)
+        updated = header.sub(lambda _: header.search(agents_template).group(0), updated, count=1)
+        row = next((line for line in agents_template.splitlines() if line.startswith("| NullAway, at compile |")), "")
+        table = "| Gate | Fails when | Fix |\n| --- | --- | --- |\n"
+        if row and "| NullAway, at compile |" not in updated:
+            updated = updated.replace(table, table + row + "\n", 1)
         # A harness from before November 2026 skipped its boundary test when the project had one, and named that one.
         if modules and existing_boundary_test:
             updated = updated.replace(f"| `{existing_boundary_test.stem}` |", "| `ModuleBoundariesTests` |")
@@ -1476,7 +1597,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         changes.write("CLAUDE.md", "@AGENTS.md\n\n" + claude_md.read_text(encoding="utf-8"), "patched")
 
     # Gradle's Error Prone plugin forks the compiler with these flags itself.
-    if not gradle:
+    if not gradle and nullaway != "off":
         jvm_config = project / ".mvn" / "jvm.config"
         wanted = (ASSETS / "project" / ".mvn" / "jvm.config").read_text(encoding="utf-8").splitlines()
         present = jvm_config.read_text(encoding="utf-8").splitlines() if jvm_config.exists() else []
@@ -1544,7 +1665,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         changes.own(at_root(ours), render((ASSETS / "project" / WORKFLOW).read_text(encoding="utf-8")),
                     ASSETS / "project" / WORKFLOW)
     elif runs_build:
-        old = old_jdks(runs_build.read_text(encoding="utf-8", errors="replace"))
+        old = old_jdks(runs_build.read_text(encoding="utf-8", errors="replace")) if nullaway != "off" else []
         changes.keep(at_root(runs_build.relative_to(root)), f"already runs {tool.capitalize()} in CI" + (
             f", but on JDK {', '.join(old)}; Error Prone needs 21.0.8 or later, so set java-version to {BUILD_JDK}"
             if old else ""))
@@ -1627,7 +1748,9 @@ def main():
         print(f"\nWARNING: no {tool.capitalize()} wrapper here, and AGENTS.md, the Stop hook and CI all call {wrapper}. "
               f"Add it with: {add_wrapper}")
     if not args.dry_run:
-        print(f"\nNext: {wrapper} {goal}, then {verify}, and fix what NullAway reports.")
+        built = (project / GRADLE_SCRIPT if tool == "gradle" else build_file).read_text(encoding="utf-8")
+        print(f"\nNext: {wrapper} {goal}, then {verify}"
+              + (", and fix what NullAway reports." if "NullAway" in built else "."))
 
 
 if __name__ == "__main__":

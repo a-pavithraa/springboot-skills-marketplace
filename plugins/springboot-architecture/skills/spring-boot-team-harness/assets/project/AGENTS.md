@@ -1,6 +1,6 @@
 # {{PROJECT_NAME}}
 
-Spring Boot {{BOOT_VERSION}} on Java {{JAVA_VERSION}}, built on JDK {{BUILD_JDK}} (Error Prone needs 21.0.8 or later). Base package: `{{BASE_PACKAGE}}`.
+Spring Boot {{BOOT_VERSION}} on Java {{JAVA_VERSION}}, built on JDK {{BUILD_JDK}}<!-- nullaway:begin --> (Error Prone needs 21.0.8 or later)<!-- nullaway:end -->. Base package: `{{BASE_PACKAGE}}`.
 
 ## Done means verify passes
 
@@ -8,7 +8,9 @@ Run `{{VERIFY}}` (`{{VERIFY_WINDOWS}}` on Windows) before you say a change is fi
 
 | Gate | Fails when | Fix |
 | --- | --- | --- |
+<!-- nullaway:begin -->
 | NullAway, at compile | {{NULLAWAY_CHECKED}} can pass or return `null` where the type doesn't allow it | Annotate with `org.jspecify.annotations.Nullable` and handle the null. Don't add `@SuppressWarnings("NullAway")`, and don't add `@NullUnmarked`: methods and classes that have it are legacy code waiting to be fixed. NullAway skips all of such a method or class, your changes included, so when you change one, remove the mark and fix what NullAway reports; if that grows past the change, put the mark back and say the code is still unchecked. The one exception: the no-arg constructor a JPA entity needs leaves its fields null until Hibernate fills them, so give that constructor `@SuppressWarnings("NullAway.Init")` |
+<!-- nullaway:end -->
 <!-- modules:begin -->
 | `ModuleBoundariesTests` | A module uses another module's internal type (outside its top-level package and named interfaces), modules depend on each other in a cycle, a module depends on one its `allowedDependencies` leave out or lists one it doesn't use; an `OPEN` module holds a controller, repository, entity or job or depends on a closed module; a named interface is named after a layer; `allowedDependencies` uses `::*` or lists more than two interfaces of one module; a module publishes most of its types | Call the other module through a type in its top-level package, or publish an event. Don't change `allowedDependencies`, make a module `OPEN`, or add a named interface to get through: ask the user. Violations in the violation record `src/test/resources/modulith_store` are older than the harness and tolerated; never edit it. When you change a module, fix its recorded violations one module per change |
 <!-- modules:end -->

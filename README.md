@@ -262,7 +262,7 @@ python3 -m unittest discover -s tests/scripts -v  # one by one
 | --- | --- |
 | Claude Code or Codex | — |
 | Python | 3.10+ (macOS ships 3.9) |
-| Java | 17+; 25 for new projects; JDK 21.0.8+ with the harness (Error Prone needs it) |
+| Java | 17+; 25 for new projects. The harness's NullAway needs JDK 21.0.8+ (Error Prone); on Java 17 to 20 the harness installs without it |
 | Build | Maven or Gradle |
 | Docker | for the local Grafana stack |
 
