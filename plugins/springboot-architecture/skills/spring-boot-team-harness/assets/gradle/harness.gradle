@@ -5,19 +5,25 @@ buildscript {
         gradlePluginPortal()
     }
     dependencies {
+        // nullaway:begin
         classpath "net.ltgt.gradle:gradle-errorprone-plugin:5.2.0"
+        // nullaway:end
         // spotless:begin
         classpath "com.diffplug.spotless:spotless-plugin-gradle:8.11.0"
         // spotless:end
     }
 }
 
+// nullaway:begin
 apply plugin: net.ltgt.gradle.errorprone.ErrorPronePlugin
+// nullaway:end
 
 dependencies {
     implementation "org.jspecify:jspecify:1.0.1"
+    // nullaway:begin
     errorprone "com.google.errorprone:error_prone_core:2.51.0"
     errorprone "com.uber.nullaway:nullaway:0.14.3"
+    // nullaway:end
     // modules:begin
     testImplementation platform("org.springframework.modulith:spring-modulith-bom:2.2.0")
     testImplementation "org.springframework.modulith:spring-modulith-starter-test"
@@ -35,6 +41,7 @@ dependencies {
     // datasource-observation:end
 }
 
+// nullaway:begin
 tasks.named("compileJava") {
     // Error Prone needs it on JDK 21 (21.0.8 or later); JDK 25 does this by default.
     options.compilerArgs += ["-XDaddTypeAnnotationsToSymbol=true"]
@@ -51,6 +58,7 @@ tasks.named("compileJava") {
 tasks.named("compileTestJava") {
     options.errorprone.enabled = false
 }
+// nullaway:end
 
 // The Stop hook formats only the session's files: -PharnessFiles=a.java,b.java.
 def harnessFiles = providers.gradleProperty("harnessFiles").orNull

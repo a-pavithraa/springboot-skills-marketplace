@@ -7,7 +7,9 @@ Run from the repository root:
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,28 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[2] / "plugins/springboot-architecture/skills/spring-boot-team-harness"
 SCRIPT = SKILL / "scripts/apply_harness.py"
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
+
+
+def fake_jdk(version: str) -> str:
+    """A JAVA_HOME whose release file names this version, for the installer's look at the machine's JDK."""
+    home = Path(tempfile.mkdtemp())
+    (home / "release").write_text(f'JAVA_VERSION="{version}"\n', encoding="utf-8")
+    return str(home)
+
+
+def setUpModule():
+    # A pom with no Java target of its own falls back to the machine's JDK: pin it, whatever this machine has.
+    global SAVED_JAVA_HOME
+    SAVED_JAVA_HOME = os.environ.get("JAVA_HOME")
+    os.environ["JAVA_HOME"] = fake_jdk("25.0.1")
+
+
+def tearDownModule():
+    shutil.rmtree(os.environ["JAVA_HOME"], ignore_errors=True)
+    if SAVED_JAVA_HOME is None:
+        del os.environ["JAVA_HOME"]
+    else:
+        os.environ["JAVA_HOME"] = SAVED_JAVA_HOME
 
 
 def pom(body: str) -> str:
@@ -1375,18 +1399,106 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_ci_builds_on_a_jdk_error_prone_runs_on_when_sources_target_an_older_release(self):
         java17 = STANDARD.replace("<java.version>25</java.version>", "<java.version>17</java.version>")
         root = self.project(java17)
-        self.run_script(root)
+        self.run_script(root, "--nullaway", "all")
         self.assertIn('java-version: "25"', (root / ".github/workflows/verify.yml").read_text(encoding="utf-8"))
         self.assertIn("on Java 17, built on JDK 25", (root / "AGENTS.md").read_text(encoding="utf-8"))
 
         matrix = "on: pull_request\nstrategy:\n  matrix:\n    java: [ '17' ]\nsteps:\n  - uses: actions/setup-java@v4\n" \
                  "    with:\n      java-version: ${{matrix.java}}\n  - run: ./mvnw -B verify\n"
         root = self.project(java17, {".github/workflows/maven-build.yml": matrix})
-        result = self.run_script(root)
+        result = self.run_script(root, "--nullaway", "all")
         self.assertIn("but on JDK 17; Error Prone needs 21.0.8 or later, so set java-version to 25", result.stdout)
 
         root = self.project(java17, {".github/workflows/ci.yml": "on: pull_request\njava-version: '21.0.8'\nrun: ./mvnw verify\n"})
-        self.assertNotIn("Error Prone needs", self.run_script(root).stdout)
+        self.assertNotIn("Error Prone needs", self.run_script(root, "--nullaway", "all").stdout)
+
+    def test_a_java_17_build_gets_the_harness_without_nullaway_until_asked(self):
+        java17 = STANDARD.replace("<java.version>25</java.version>", "<java.version>17</java.version>")
+        root = self.project(java17)
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("left NullAway out: the build targets Java 17", result.stdout)
+        self.assertTrue(result.stdout.rstrip().endswith("then ./mvnw verify."), result.stdout)
+        pom = (root / "pom.xml").read_text(encoding="utf-8")
+        for absent in ("ErrorProne", "NullAway", "error-prone.version", "nullaway.version", "maven-compiler-plugin"):
+            self.assertNotIn(absent, pom)
+        self.assertIn("spotless-maven-plugin", pom)
+        self.assertFalse((root / ".mvn/jvm.config").exists())
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("on Java 17, built on JDK 17. Base package", agents)
+        self.assertNotIn("NullAway", agents)
+        self.assertNotIn("NullAway", (root / "REVIEW.md").read_text(encoding="utf-8"))
+        self.assertIn('java-version: "17"', (root / ".github/workflows/verify.yml").read_text(encoding="utf-8"))
+        self.assertTrue((root / "src/test/java/com/acme/orders/CodeRulesTests.java").exists())
+        self.assertNotIn("patched", self.run_script(root).stdout)
+        # Asked for, NullAway goes in, and a plain rerun keeps it.
+        self.run_script(root, "--nullaway", "all")
+        self.assertIn("-Xep:NullAway:ERROR", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertNotIn("left NullAway out", self.run_script(root).stdout)
+        self.assertIn("-Xep:NullAway:ERROR", (root / "pom.xml").read_text(encoding="utf-8"))
+        root = self.project(java17)
+        self.run_script(root, "--areas", "null-safety,tests")
+        self.assertIn("-Xep:NullAway:ERROR", (root / "pom.xml").read_text(encoding="utf-8"))
+        # The command the assessment's Set up tab builds there leaves null-safety unticked.
+        root = self.project(java17)
+        self.run_script(root, "--areas", "modules,design,correctness,tests,determinism")
+        self.assertNotIn("NullAway", (root / "pom.xml").read_text(encoding="utf-8"))
+
+    def test_nullaway_added_later_brings_its_agents_md_row_and_jdk(self):
+        root = self.project(STANDARD.replace("<java.version>25</java.version>", "<java.version>17</java.version>"))
+        self.run_script(root)
+        self.run_script(root, "--nullaway", "all")
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("on Java 17, built on JDK 25 (Error Prone needs 21.0.8 or later). Base package", agents)
+        self.assertEqual(1, agents.count("| NullAway, at compile | Code under `com.acme.orders` can pass or return"))
+        self.assertIn("| --- | --- | --- |\n| NullAway, at compile |", agents)
+        self.assertIn('java-version: "25"', (root / ".github/workflows/verify.yml").read_text(encoding="utf-8"))
+        self.assertNotIn("AGENTS.md", self.run_script(root).stdout.split("kept")[0])
+
+    def test_another_developers_newer_jdk_keeps_the_teams_choice(self):
+        root = self.project(STANDARD.replace("  <java.version>25</java.version>\n", ""))
+
+        def run(version: str, *args: str) -> str:
+            home = fake_jdk(version)
+            self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+            return subprocess.run([sys.executable, str(SCRIPT), str(root), *args], capture_output=True, text=True,
+                                  encoding="utf-8", env={**os.environ, "JAVA_HOME": home}).stdout
+
+        def pom() -> str:
+            return (root / "pom.xml").read_text(encoding="utf-8")
+
+        self.assertIn("left NullAway out: the build runs on JDK 17.0.12", run("17.0.12"))
+        self.assertIn("left NullAway out: the last install left it out", run("25.0.1"))
+        self.assertNotIn("NullAway", pom())
+        run("25.0.1", "--areas", "modules,design,correctness,tests,determinism")
+        self.assertNotIn("NullAway", pom())
+        self.assertIn('java-version: "17"', (root / ".github/workflows/verify.yml").read_text(encoding="utf-8"))
+        # Asking decides it, and so does a Java target the build declares.
+        run("25.0.1", "--nullaway", "all")
+        self.assertIn("-Xep:NullAway:ERROR", pom())
+        self.assertNotIn("left NullAway out", run("17.0.12"))
+        root = self.project(STANDARD.replace("  <java.version>25</java.version>\n", ""))
+        run("17.0.12")
+        (root / "pom.xml").write_text(pom().replace("<properties>", "<properties>\n    <java.version>21</java.version>", 1),
+                                      encoding="utf-8")
+        run("17.0.12")
+        self.assertIn("-Xep:NullAway:ERROR", pom())
+
+    def test_a_java_target_comes_from_the_compiler_release_or_else_the_machines_jdk(self):
+        release17 = STANDARD.replace("<java.version>25</java.version>",
+                                     "<maven.compiler.release>17</maven.compiler.release>")
+        self.assertIn("left NullAway out: the build targets Java 17", self.run_script(self.project(release17)).stdout)
+        inherited = STANDARD.replace("  <java.version>25</java.version>\n", "")
+        self.assertNotIn("java.version", inherited)
+        for version, left_out in (("17.0.12", True), ("21.0.5", True), ("21.0.8", False), ("25.0.1", False)):
+            root = self.project(inherited)
+            result = subprocess.run([sys.executable, str(SCRIPT), str(root)], capture_output=True, text=True,
+                                    encoding="utf-8", env={**os.environ, "JAVA_HOME": (home := fake_jdk(version))})
+            shutil.rmtree(home)
+            self.assertEqual(left_out, f"left NullAway out: the build runs on JDK {version}," in result.stdout,
+                             result.stdout)
+            self.assertEqual(not left_out, "-Xep:NullAway:ERROR" in (root / "pom.xml").read_text(encoding="utf-8"))
+            self.assertIn("Spring Boot 4.1.1 on Java 17, built on JDK", (root / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_archunit_freeze_store_is_configured_without_dropping_existing_properties(self):
         root = self.project(STANDARD)
@@ -2005,6 +2117,18 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertNotIn("spotless", script.lower())
         self.assertNotIn("com.tngtech.archunit:archunit:", script)
         self.assertIn("Next: ./gradlew format", result.stdout)
+
+    def test_a_java_17_toolchain_gets_the_script_without_error_prone(self):
+        root = self.project(GROOVY_BUILD.replace("JavaLanguageVersion.of(25)", "JavaLanguageVersion.of(17)"))
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("left NullAway out: the build targets Java 17", result.stdout)
+        script = self.read(root, "gradle/harness.gradle")
+        self.assertNotIn("errorprone", script.lower())
+        self.assertNotIn("NullAway", script)
+        self.assertIn("org.jspecify:jspecify", script)
+        self.assertIn("spotless", script)
+        self.assertNotIn("patched", self.run_script(root).stdout)
 
     def test_stops_on_a_multi_project_build(self):
         root = self.project(GROOVY_BUILD, extra={"settings.gradle": "rootProject.name = 'orders'\ninclude 'api'\n"})

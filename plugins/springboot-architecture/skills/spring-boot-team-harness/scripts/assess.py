@@ -54,7 +54,8 @@ ARCHUNIT_STORE = "src/test/resources/archunit_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import (AREAS as INSTALLABLE, GRADLE_BUILD_FILES, RULE_METHOD, RULE_TEST_FILES,  # noqa: E402
-                           always_installed, boot_version_of, gradle_declared, installed_rule_areas, rule_area)
+                           always_installed, boot_version_of, gradle_declared, installed_rule_areas,
+                           last_install_options, nullaway_stays_out, rule_area)
 import jev  # noqa: E402
 from baseline import NEVER_RECORDED, nullaway_only  # noqa: E402
 
@@ -2405,7 +2406,7 @@ document.documentElement.classList.add('js');
     const pack = APPLY.pack && left.includes('observability');
     const rules = left.filter(area => area !== 'null-safety' && !(pack && area === 'observability'));
     return (rules.length ? ' Removed where installed: ' + rules.join(', ') + '.' : '')
-      + (left.includes('null-safety') ? ' NullAway then checks only @NullMarked packages.' : '')
+      + (left.includes('null-safety') && APPLY.nullaway ? ' NullAway then checks only @NullMarked packages.' : '')
       + (pack ? ' The observability pack stays installed; remove its dependencies and files by hand.' : '');
   }
   function choose() {
@@ -2695,6 +2696,7 @@ def plain_limits(warning: str) -> tuple[list[str], list[str], list[str]]:
         boot = re.match(r"Spring Boot ([\d.]+): assessed without the parts that need Boot 4 \((.*)\), on Spring Modulith",
                         sentence)
         modules = re.match(r"Spring Modulith checked each package under (\S+) as a module", sentence)
+        old_java = re.match(r"Assessed without NullAway: (.+?), and it compiles", sentence)
         if tool:
             wrapper = "mvnw" if tool.group(1) == "mvn" else "gradlew"
             todo.append(f"Commit a build wrapper ({wrapper}): the harness builds through it. This run used the "
@@ -2704,6 +2706,10 @@ def plain_limits(warning: str) -> tuple[list[str], list[str], list[str]]:
                            f"{boot.group(1)}, so their findings are missing here, not zero.")
             todo.append("Upgrade to Spring Boot 4 (the springboot-migration skill does it), then assess again for the "
                         "skipped checks.")
+        elif old_java:
+            skipped.append(f"NullAway: {old_java.group(1)}, and NullAway compiles only on JDK 21.0.8 or later, so "
+                           "null-safety findings are missing here, not zero. Applied, the harness leaves it out too; "
+                           "once the build runs on JDK 21.0.8 or later, apply with null-safety ticked.")
         elif modules:
             todo.append(f"Set spring.modulith.detection-strategy, so the module checks treat each package under "
                         f"{modules.group(1)} as its own module. This run did that in a temporary copy; without it the "
@@ -2903,11 +2909,19 @@ def installed_whatever_is_chosen(finding: dict) -> bool:
     return always_installed(test_class, rule)
 
 
-def effect(area: str, found: int, rules: int, assessed: bool = True, fix: int = 0) -> str:
+def without_nullaway(report: dict) -> bool:
+    """Whether the run left NullAway out, for a project on a Java older than Error Prone compiles on."""
+    return "Assessed without NullAway:" in report.get("build_warning", "")
+
+
+def effect(area: str, found: int, rules: int, assessed: bool = True, fix: int = 0, built: bool = True) -> str:
     """What applying one part of the harness does to the project, in the reader's words."""
     if not assessed:
         return ("Not assessed: this part needs Spring Boot 4, so nothing is recorded for it yet."
-                if area == "observability" else "Not assessed: the build didn't run.")
+                if area == "observability" else
+                "Not assessed: NullAway compiles only on JDK 21.0.8 or later, which this build doesn't run on. Left "
+                "unticked; tick it only once the build runs on JDK 21.0.8 or later."
+                if area == "null-safety" and built else "Not assessed: the build didn't run.")
     if area == "modules":
         return (f"Adds a test of the module boundaries (ModuleBoundariesTests) and Spring Modulith's test starter. "
                 f"Today's {violations(found)} saved as a baseline, so only a new one fails the build (the baseline is "
@@ -3188,7 +3202,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     built = not report["build_note"]
     bars = [("Modules with no rule violations", clean_modules, len(code_rows)),
             ("ArchUnit rules nothing breaks", len(archunit) - len(broken), len(archunit))]
-    if classes:
+    if classes and not without_nullaway(report):
         bars.append(("Classes NullAway accepts", classes - rejected, classes))
     # A build that didn't run found nothing; "7 of 7" there would read as a clean pass.
     bar_html = "".join(
@@ -3231,6 +3245,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             + '</dl>')
 
     skipped = {"observability"} if re.match(r"[0-3]\.", report.get("boot_version", "")) else set()
+    if without_nullaway(report):
+        skipped.add("null-safety")
     area_data, area_rows, unassessed = {}, [], []
     def shown_under(area: str) -> str:
         """The harm groups this part's causes are drawn in, with their findings when there is more than one."""
@@ -3253,11 +3269,14 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         kept = sum(map(installed_whatever_is_chosen, fix))
         area_data[area] = {"findings": len(mine), "fix": len(fix) - kept, "kept": kept, "modules": modules}
         if not assessed:
-            unassessed.append((area, effect(area, 0, 0, False)))
-        # The observability pack changes what the app does at runtime, so the team opts into it.
+            unassessed.append((area, effect(area, 0, 0, False, built=built)))
+        # The observability pack changes what the app does at runtime, so the team opts into it. NullAway is ticked
+        # only where it ran: asked for, the installer adds it even where the JDK can't compile with it.
+        unticked = (area == "observability" and not report.get("observability_installed")
+                    or area == "null-safety" and without_nullaway(report))
         box = ("" if area == "comments" else
                f'<input type="checkbox" class="area" value="{area}"'
-               f'{"" if area == "observability" and not report.get("observability_installed") else " checked"}'
+               f'{"" if unticked else " checked"}'
                f' aria-label="Apply {area}">')
         count = (f'<a href="#causes?part={area}">{len(mine)}</a>' if mine else "0") if assessed else "not run"
         where = (", ".join(modules[:4]) + (f" and {len(modules) - 4} more" if len(modules) > 4 else "")) or "none"
@@ -3267,14 +3286,14 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             f'<td class="num" data-label="Findings today">'
             f'{count}</td>'
             f'<td class="where" data-label="Modules">{html.escape(where)}</td>'
-            f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed, len(fix)))}</td></tr>')
+            f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed, len(fix), built))}</td></tr>')
     scripts = Path(report.get("assess_script", SCRIPTS / "assess.py")).parent
     project_path = report.get("project_path", ".")
     apply_commands = {"apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
                       "baseline": f'python3 "{scripts / "baseline.py"}" "{project_path}"',
                       # On a harnessed project --areas adds to what is installed, so the ticks name the whole set.
                       "replace": bool(report.get("harnessed")), "built": built,
-                      "pack": bool(report.get("observability_installed"))}
+                      "pack": bool(report.get("observability_installed")), "nullaway": not without_nullaway(report)}
 
     churned = {row["module"]: row["churn"] for row in rows}
     ranked_rows = [row for row in rows if row["module"] not in PROJECT_ROWS and any(row["areas"].values())]
@@ -3741,8 +3760,15 @@ def main():
                  "module_api_declared": module_api_declared(source),
                  "harnessed": installed_rule_areas(source / "src" / "test" / "java" / Path(*base.split("."))) is not None,
                  "observability_installed": (source / "docs" / "observability.md").exists()}
+        # Read before the gates change the checkout: the build, its lock and this machine's JDK decide it, with or
+        # without --no-build, as they do for the installer.
+        left_out = (nullaway_stays_out(source, last_install_options(source))
+                    if any((source / name).exists() for name in ("pom.xml", *GRADLE_BUILD_FILES)) else "")
         # The gates change the checkout, so they run after everything else has read it.
         findings, note, warning = ([], "The build was skipped (--no-build), so there are no gate findings.", "")             if args.no_build else assess_gates(source, base, out / "build.log")
+        if left_out:
+            warning = " ".join(filter(None, (warning, (
+                f"Assessed without NullAway: {left_out}, and it compiles only on JDK 21.0.8 or later."))))
         if args.measure_contexts and not args.no_build:
             facts["test_contexts"]["measured"] = (
                 {"not_run": "the gate build didn't finish"} if note else measure_contexts(source))

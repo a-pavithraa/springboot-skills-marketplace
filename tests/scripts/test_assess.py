@@ -1170,11 +1170,11 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('class="area" value="observability" aria-label', page)
             self.assertIn("APPLY.apply + ' --areas ' + chosen.join(',')", page)
             self.assertIn("$('apply-copy').disabled = !chosen.length;", page)
-            self.assertIn('"replace": false, "built": true, "pack": false}', page)
+            self.assertIn('"replace": false, "built": true, "pack": false, "nullaway": true}', page)
             self.assertIn("APPLY.replace && left.length ? ' --replace-areas' : ''", page)
             # On a project the harness is installed in, the ticks name the whole set, as the installed pack is ticked.
             harnessed = assess.render({**report, "harnessed": True, "observability_installed": True})
-            self.assertIn('"replace": true, "built": true, "pack": true}', harnessed)
+            self.assertIn('"replace": true, "built": true, "pack": true, "nullaway": true}', harnessed)
             self.assertIn('class="area" value="observability" checked', harnessed)
             self.assertIn('"determinism": {"findings": 1, "fix": 0, "kept": 0,', page)
             # Each part's count opens the causes applying it covers, and names where Findings files them.
@@ -1224,12 +1224,23 @@ class ApplyPanelTests(unittest.TestCase):
             unbuilt = assess.render({**report, "build_note": "no build wrapper", "build_warning": ""})
             self.assertNotIn("<b>0 of 1</b>", unbuilt)
             self.assertIn("<b>not run</b>", unbuilt)
-            self.assertIn('"replace": false, "built": false, "pack": false}', unbuilt)
+            self.assertIn('"replace": false, "built": false, "pack": false, "nullaway": true}', unbuilt)
             self.assertIn("whether it passes is unknown", unbuilt)
             self.assertIn("Not assessed: the build didn&#x27;t run.", unbuilt)
             self.assertNotIn("the baseline is archunit_store", unbuilt)
             boot3 = assess.render({**report, "boot_version": "3.5.0"})
             self.assertIn("Not assessed: this part needs Spring Boot 4", boot3)
+            java17 = assess.render({**report, "main_classes": 3, "build_warning": (
+                "Assessed without NullAway: the build targets Java 17, and it compiles only on JDK 21.0.8 or later.")})
+            self.assertIn("Not assessed: NullAway compiles only on JDK 21.0.8 or later", java17)
+            self.assertIn("null-safety findings are missing here, not zero", java17)
+            self.assertNotIn("Classes NullAway accepts", java17)
+            # The command the Set up tab builds leaves null-safety out, so the installer leaves NullAway out too.
+            self.assertIn('<input type="checkbox" class="area" value="null-safety" aria-label', java17)
+            self.assertIn('"nullaway": false}', java17)
+            self.assertIn('<input type="checkbox" class="area" value="null-safety" checked',
+                          assess.render({**report, "main_classes": 3}))
+            self.assertIn("Classes NullAway accepts", assess.render({**report, "main_classes": 3}))
             warned = assess.render({**report, "build_warning": "No build wrapper in this commit; audited with mvn."})
             self.assertIn("<b>0 of 1</b>", warned)
             self.assertIn("audited with mvn.", warned)
@@ -1854,6 +1865,29 @@ class ReportTests(unittest.TestCase):
         self.assertIn("write " + str(out.resolve() / "conclusions.json") + " with a verdict for each", result.stdout)
         status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout
         self.assertEqual(before, status)
+
+
+    def test_no_build_on_java_17_leaves_null_safety_out_of_the_command(self):
+        root = Path(tempfile.mkdtemp())
+        write(root, {"pom.xml": "<project><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.5.0"
+                                "</version></parent><properties><java.version>17</java.version></properties></project>\n",
+                     "src/main/java/com/acme/shop/ShopApplication.java":
+                     "package com.acme.shop;\n\n@SpringBootApplication\nclass ShopApplication {}\n"})
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"],
+                       cwd=root, check=True)
+        out = root.parent / (root.name + "-out")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        result = subprocess.run([sys.executable, str(SCRIPT), str(root), "--no-build", "--out", str(out)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertIn("Assessed without NullAway: the build targets Java 17", report["build_warning"])
+        page = assess.render(report)
+        self.assertIn('<input type="checkbox" class="area" value="null-safety" aria-label', page)
+        self.assertIn('"nullaway": false}', page)
 
 
 class FindingBriefTests(unittest.TestCase):

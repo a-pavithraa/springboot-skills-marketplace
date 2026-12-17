@@ -43,7 +43,7 @@ git log -i -E --grep='fix|bug|revert|regression' --format= --name-only | grep 's
 ## Don't report
 
 - Formatting and import order: {{FORMATTER}} checks them.
-- What the build already fails on: NullAway, `CodeRulesTests` and the other rule tests.
+- What the build already fails on: <!-- nullaway:begin -->NullAway, <!-- nullaway:end -->`CodeRulesTests` and the other rule tests.
 - Naming and comment style, unless they hide a bug.
 - A situation no supported entry point reaches.
 - A choice one of the project's decision records documents. Read the record before calling the choice a bug.
