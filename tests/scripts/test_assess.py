@@ -94,6 +94,21 @@ class GateFindingTests(unittest.TestCase):
         self.assertEqual({finding["area"] for finding in sleeps}, {"tests"})
         self.assertEqual(sleeps[1]["detail"], "Method <com.acme.shop.catalog.CatalogTests.waits()> calls")
 
+    def test_a_finding_keeps_its_id_when_formatting_moves_its_line(self):
+        def ids(first: int, second: int) -> list[str]:
+            write(self.root, {"src/test/resources/archunit_store/3f2a":
+                              f"Method <com.acme.shop.orders.OrderTests.waits()> calls method "
+                              f"<java.lang.Thread.sleep(long)> in (OrderTests.java:{first})\n"
+                              f"Method <com.acme.shop.orders.OrderTests.waits()> calls method "
+                              f"<java.lang.Thread.sleep(long)> in (OrderTests.java:{second})\n"})
+            return [f["id"] for f in assess.gate_findings(self.root, BASE, "")
+                    if f["rule"] == "CodeRulesTests.testsWaitForWhatTheyNeed"]
+
+        # The report made before the harness's formatting commit names the same findings after it; two calls in one
+        # method still get one id each.
+        self.assertEqual(ids(12, 15), ids(14, 18))
+        self.assertEqual(2, len(set(ids(12, 15))))
+
     def test_a_rule_the_tests_dont_name_keeps_its_description(self):
         odd = [finding for finding in self.findings if finding["detail"].startswith("Class <com.acme.shop.Odd>")]
         self.assertEqual(odd[0]["rule"], "ArchUnit.classes should be strange")

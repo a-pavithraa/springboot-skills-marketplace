@@ -488,8 +488,21 @@ def modulith_module(rest: str, base: str) -> str:
     return module_of_class(subject, base) if subject else module_in(rest.split("|")[0].split(",")[0].split("."))
 
 
+# ArchUnit ends a violation with the line, "(Owner.java:126)", which the harness's formatting commit moves.
+LINE_NUMBER = re.compile(r"\((\w+\.java):\d+\)")
+
+
 def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]:
     findings = []
+    seen = Counter()
+
+    def gate_id(test_class: str, rule: str, violation: str) -> str:
+        """Ids leave the line out, as ArchUnit's freeze store does, so a report made before the harness's formatting
+        commit still names the same findings after it; the nth repeat in one method gets its own."""
+        key = finding_id(test_class, rule, LINE_NUMBER.sub(r"(\1)", violation))
+        seen[key] += 1
+        return key if seen[key] == 1 else finding_id(key, str(seen[key]))
+
     names = rule_names([path for name in RULE_TESTS for path in (worktree / "src" / "test").rglob(name + ".java")])
     for description, violations in read_archunit_store(worktree / ARCHUNIT_STORE).items():
         test_class, rule = name_rule(description, names)
@@ -497,7 +510,7 @@ def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]
         for violation in violations:
             named = first_class(violation, base)
             module = module_of_class(named, base) if named else "(root)"
-            findings.append({"id": finding_id(test_class, rule, violation), "kind": "gate", "area": area,
+            findings.append({"id": gate_id(test_class, rule, violation), "kind": "gate", "area": area,
                              "module": module, "rule": f"{test_class}.{rule}", "detail": violation.splitlines()[0]})
     store = worktree / MODULITH_STORE
     for key in store.read_text(encoding="utf-8").splitlines() if store.is_file() else []:
@@ -512,7 +525,7 @@ def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]
         if named:
             test_class, rule, violation = named.groups()
             subject = first_class(violation, base)
-            findings.append({"id": finding_id(test_class, rule, violation), "kind": "gate",
+            findings.append({"id": gate_id(test_class, rule, violation), "kind": "gate",
                              "area": rule_area(test_class, rule), "module": module_of_class(subject, base) if subject
                              else "(root)", "rule": f"{test_class}.{rule}", "detail": violation})
     # "  path (class)" or "  path: method, method" per file baseline.py marked.
