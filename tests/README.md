@@ -30,7 +30,7 @@ node tests/assess-page/check-page.cjs <folder>/report.html
 
 ## Script tests
 
-`tests/scripts/` holds `unittest` tests for the bundled scripts. They use the standard library only, and need no network or Docker:
+`tests/scripts/` holds `unittest` tests for the bundled scripts. They use the standard library only, and need no network or Docker. CI runs them on Python 3.12 on Linux and Windows, and on 3.10, the oldest the README promises, on Linux:
 
 - `test_scan_migration_issues.py`: Maven dependency boundaries, exclusions and namespaces, Modulith schema detection in properties and YAML, SQL comments, the client starter check, which reports the main-code line that uses `RestClient` and ignores tests and string literals, the Gradle projects `settings.gradle` includes scanned in both DSLs while a nested build it doesn't include is not, and `--check` incomplete (exit 2) for an empty folder or a computed include, and the report putting mechanical renames before the findings that need a test, ending with the first critical finding and the recheck command.
 - `test_check_new_project.py`: the new-project checks, ArchUnit counted when the harness's Gradle script declares it (only while the build applies the script) or a version catalog does.
