@@ -53,8 +53,8 @@ MODULITH_STORE = "src/test/resources/modulith_store"
 ARCHUNIT_STORE = "src/test/resources/archunit_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
-from apply_harness import (AREAS as INSTALLABLE, RULE_METHOD, RULE_TEST_FILES, always_installed,  # noqa: E402
-                           installed_rule_areas, rule_area)
+from apply_harness import (AREAS as INSTALLABLE, GRADLE_BUILD_FILES, RULE_METHOD, RULE_TEST_FILES,  # noqa: E402
+                           always_installed, boot_version_of, gradle_declared, installed_rule_areas, rule_area)
 import jev  # noqa: E402
 from baseline import NEVER_RECORDED, nullaway_only  # noqa: E402
 
@@ -810,15 +810,12 @@ def error_prone_findings(target: Path, base: str, output: str) -> list[dict]:
 
 
 def boot_version(project: Path) -> str:
-    """The Spring Boot version the build names, from the Maven parent or the Gradle plugin, or "" when it names none."""
-    for name, pattern in (("pom.xml", r"<parent>\s*<groupId>org\.springframework\.boot</groupId>.*?<version>([^<]+)"),
-                          ("build.gradle.kts", r"id\(\"org\.springframework\.boot\"\)\s+version\s+\"([^\"]+)"),
-                          ("build.gradle", r"id\s*\(?['\"]org\.springframework\.boot['\"]\)?\s+version\s+['\"]([^'\"]+)")):
-        found = re.search(pattern, (project / name).read_text(encoding="utf-8"), re.S) \
-            if (project / name).is_file() else None
-        if found:
-            return found.group(1).strip()
-    return ""
+    """The Spring Boot version the build declares, read as the installer reads it, or "" when it names none."""
+    pom = project / "pom.xml"
+    gradle = next((project / name for name in GRADLE_BUILD_FILES if (project / name).is_file()), None)
+    if pom.is_file():
+        return boot_version_of(pom.read_text(encoding="utf-8"), False)
+    return boot_version_of(gradle_declared(project, gradle), True) if gradle else ""
 
 
 def container_package(project: Path, base: str) -> str:
