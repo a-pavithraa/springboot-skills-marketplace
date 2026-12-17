@@ -1106,6 +1106,83 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("opentelemetry", patched)
         self.assertFalse((root / "compose.observability.yml").exists())
 
+    def test_a_boot3_build_gets_boot3_mode_without_the_flag(self):
+        root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>3.5.6</version>"))
+        self.assertEqual(self.run_script(root, "--boot3").returncode, 0)
+        # A plain rerun, as an agent adding one check would run it, keeps Boot 3's versions and rules.
+        result = self.run_script(root, "--observability")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Spring Boot 3.5.6: Spring Modulith 1.4, no observability pack", result.stdout)
+        patched = (root / "pom.xml").read_text(encoding="utf-8")
+        self.assertIn("<spring-modulith.version>1.4.14</spring-modulith.version>", patched)
+        self.assertNotIn("opentelemetry", patched)
+        tests = root / "src/test/java/com/acme/orders"
+        self.assertNotIn("void jsonUsesJackson3()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+        self.assertNotIn("void flywayMigrationsRun()", (tests / "BuildSetupTests.java").read_text(encoding="utf-8"))
+        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(patched, (root / "pom.xml").read_text(encoding="utf-8"))
+        # A version the build stops showing keeps the mode the last install established.
+        (root / "pom.xml").write_text(patched.replace("<version>3.5.6</version>", "<version>${boot.version}</version>"),
+                                      encoding="utf-8")
+        result = self.run_script(root)
+        self.assertIn("no Spring Boot version in the build, so as the last install", result.stdout)
+        self.assertIn("<spring-modulith.version>1.4.14</spring-modulith.version>",
+                      (root / "pom.xml").read_text(encoding="utf-8"))
+        # On a first install, an unreadable version is Boot 4, and the note says how to ask for Boot 3.
+        unread = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>${boot.version}</version>"))
+        self.assertIn("no Spring Boot version in the build: installed for Boot 4", self.run_script(unread).stdout)
+
+    def test_boot_version_comes_only_from_spring_boots_own_declarations(self):
+        spec = importlib.util.spec_from_file_location("apply_harness", SCRIPT)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        boot = ("<groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId>"
+                "<version>{}</version>")
+        bom = ("<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-dependencies</artifactId>"
+               "<version>{}</version><type>pom</type><scope>import</scope></dependency>")
+        company = "<parent><groupId>org.example</groupId><artifactId>company-parent</artifactId><version>1.2.0</version></parent>"
+        for pom_text, expected in (
+                (f"<parent>{boot.format('3.5.6')}</parent>", "3.5.6"),
+                (company + bom.format("4.1.1"), "4.1.1"),
+                ("<properties><spring-boot.version>3.5.6</spring-boot.version></properties>"
+                 + bom.format("${spring-boot.version}"), "3.5.6"),
+                (f"<!-- <parent>{boot.format('3.5.0')}</parent> --><parent>{boot.format('4.1.1')}</parent>", "4.1.1"),
+                (company, ""),
+                (f"<parent>{boot.format('${boot.version}')}</parent>", "")):
+            self.assertEqual(expected, harness.boot_version_of(pom_text, False), pom_text)
+        catalog = 'plugins {{ alias(libs.plugins.spring.boot) }}\n[versions]\nother = "1.0"\n{}\n'
+        for build, expected in (
+                ('plugins { id("org.springframework.boot") version "3.5.6" }', "3.5.6"),
+                ("plugins { id 'org.springframework.boot' version '3.5.6' }", "3.5.6"),
+                (catalog.format('boot = "3.5.6"\nsb = { id = "org.springframework.boot", version.ref = "boot" }'), "3.5.6"),
+                (catalog.format('sb = { id = "org.springframework.boot", version = "4.1.1" }'), "4.1.1"),
+                (catalog.format('spring-cloud = "2025.0.0"'), "")):
+            self.assertEqual(expected, harness.boot_version_of(build, True), build)
+
+    def test_a_company_parent_doesnt_make_boot_4_look_like_boot_3(self):
+        company = STANDARD.replace(
+            "<groupId>org.springframework.boot</groupId>\n    <artifactId>spring-boot-starter-parent</artifactId>",
+            "<groupId>org.example</groupId>\n    <artifactId>company-parent</artifactId>").replace(
+            "<version>4.1.1</version>", "<version>1.2.0</version>").replace(
+            "<dependencies>\n", "<dependencyManagement><dependencies><dependency><groupId>org.springframework.boot"
+            "</groupId><artifactId>spring-boot-dependencies</artifactId><version>4.1.1</version><type>pom</type>"
+            "<scope>import</scope></dependency></dependencies></dependencyManagement>\n<dependencies>\n", 1)
+        self.assertIn("company-parent", company)
+        root = self.project(company)
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Spring Modulith 1.4", result.stdout)
+        self.assertIn("<spring-modulith.version>2.1.3</spring-modulith.version>",
+                      (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertIn("void jsonUsesJackson3()",
+                      (root / "src/test/java/com/acme/orders/CodeRulesTests.java").read_text(encoding="utf-8"))
+
+    def test_boot_2_isnt_taken_for_boot_3(self):
+        root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>2.7.18</version>"))
+        result = self.run_script(root)
+        self.assertIn("Spring Boot 2.7.18 isn't supported", result.stdout)
+        self.assertNotIn("1.4.14", (root / "pom.xml").read_text(encoding="utf-8"))
+
     def test_unmanaged_versions_follow_the_boot_line(self):
         root = self.project(STANDARD)
         self.run_script(root, "--observability")
@@ -1802,6 +1879,21 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertNotIn("com.tngtech.archunit:archunit:", script)
         self.assertIn("datasource-micrometer-spring-boot", script)
         self.assertIn("Spring Boot 4.1.1 on Java 21", self.read(root, "AGENTS.md"))
+
+    def test_a_boot3_version_catalog_keeps_boot3_mode_on_a_plain_rerun(self):
+        build = KOTLIN_BUILD.replace('id("org.springframework.boot") version "4.1.1"', "alias(libs.plugins.spring.boot)")
+        catalog = ('[versions]\nspring-boot = "3.5.6"\n\n[libraries]\nspring-boot-starter-data-jpa = { module = '
+                   '"org.springframework.boot:spring-boot-starter-data-jpa" }\n'
+                   'archunit = { module = "com.tngtech.archunit:archunit-junit5", version = "1.5.1" }\n\n[plugins]\n'
+                   'spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }\n')
+        root = self.project(build, "build.gradle.kts", {"gradle/libs.versions.toml": catalog})
+        self.assertEqual(self.run_script(root, "--boot3").returncode, 0)
+        script = self.read(root, "gradle/harness.gradle")
+        result = self.run_script(root)
+        self.assertIn("Spring Boot 3.5.6: Spring Modulith 1.4", result.stdout)
+        self.assertEqual(script, self.read(root, "gradle/harness.gradle"))
+        self.assertIn("spring-modulith-bom:1.4.14", script)
+        self.assertNotIn("void jsonUsesJackson3()", self.read(root, "src/test/java/com/acme/orders/CodeRulesTests.java"))
 
     def test_templates_name_the_gradle_commands(self):
         root = self.project(GROOVY_BUILD)
