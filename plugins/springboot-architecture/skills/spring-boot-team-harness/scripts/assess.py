@@ -53,8 +53,8 @@ MODULITH_STORE = "src/test/resources/modulith_store"
 ARCHUNIT_STORE = "src/test/resources/archunit_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
-from apply_harness import (AREAS as INSTALLABLE, RULE_METHOD, RULE_TEST_FILES, always_installed,  # noqa: E402
-                           installed_rule_areas, rule_area)
+from apply_harness import (AREAS as INSTALLABLE, GRADLE_BUILD_FILES, RULE_METHOD, RULE_TEST_FILES,  # noqa: E402
+                           always_installed, boot_version_of, gradle_declared, installed_rule_areas, rule_area)
 import jev  # noqa: E402
 from baseline import NEVER_RECORDED, nullaway_only  # noqa: E402
 
@@ -810,15 +810,12 @@ def error_prone_findings(target: Path, base: str, output: str) -> list[dict]:
 
 
 def boot_version(project: Path) -> str:
-    """The Spring Boot version the build names, from the Maven parent or the Gradle plugin, or "" when it names none."""
-    for name, pattern in (("pom.xml", r"<parent>\s*<groupId>org\.springframework\.boot</groupId>.*?<version>([^<]+)"),
-                          ("build.gradle.kts", r"id\(\"org\.springframework\.boot\"\)\s+version\s+\"([^\"]+)"),
-                          ("build.gradle", r"id\s*\(?['\"]org\.springframework\.boot['\"]\)?\s+version\s+['\"]([^'\"]+)")):
-        found = re.search(pattern, (project / name).read_text(encoding="utf-8"), re.S) \
-            if (project / name).is_file() else None
-        if found:
-            return found.group(1).strip()
-    return ""
+    """The Spring Boot version the build declares, read as the installer reads it, or "" when it names none."""
+    pom = project / "pom.xml"
+    gradle = next((project / name for name in GRADLE_BUILD_FILES if (project / name).is_file()), None)
+    if pom.is_file():
+        return boot_version_of(pom.read_text(encoding="utf-8"), False)
+    return boot_version_of(gradle_declared(project, gradle), True) if gradle else ""
 
 
 def container_package(project: Path, base: str) -> str:
@@ -1081,7 +1078,7 @@ def test_cases(target: Path) -> list[ElementTree.Element]:
 
 def failed_tests(target: Path) -> set[str]:
     """Each test method with a failure or an error in the last run's JUnit XML reports."""
-    return {f"{case.get('classname')}.{re.sub(r'[\[(].*$', '', case.get('name', ''))}" for case in test_cases(target)
+    return {f"{case.get('classname')}." + re.sub(r"[\[(].*$", "", case.get("name", "")) for case in test_cases(target)
             if case.find("failure") is not None or case.find("error") is not None}
 
 
@@ -2872,12 +2869,15 @@ def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
         first = []
     findings = {f["id"] for f in report["findings"]}
     for number, entry in enumerate(first, 1):
-        if (not isinstance(entry, dict) or not str(entry.get("why", "")).strip()
-                or (entry.get("item") not in items | findings
-                    and not source_file(report, re.sub(r":\d+$", "", str(entry.get("item")))))):
-            problems.append(f"first {number}: needs a cause, a work item, a finding id or a file of the project, and "
-                            "a why")
+        if not isinstance(entry, dict):
+            problems.append(f"first {number}: must be an object {{item, why, title}}")
             continue
+        item = entry.get("item")
+        if item not in items | findings and not source_file(report, re.sub(r":\d+$", "", str(item))):
+            problems.append(f"first {number}: item {item} is not a cause, a work item, a finding id or a file of the "
+                            "project")
+        if not str(entry.get("why", "")).strip():
+            problems.append(f"first {number}: why is required: why this goes first")
         problems += [f"first {number}: unknown field {key}" for key in sorted(set(entry) - {"item", "why", "title"})]
         if "title" in entry and not (isinstance(entry["title"], str) and entry["title"].strip()):
             problems.append(f"first {number}: title, when given, is the action in a few words")
@@ -3375,7 +3375,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'data-churn="{sum(churned.get(module, 0) for module in modules)}" '
                 f'data-modules="{html.escape(" ".join(f"{module}:{count}" for module, count in modules.items()))}" '
                 f'data-text="{html.escape(searched)}" '
-                f'{about(name, f"{named}: {entry["cause"]} ({entry["count"]} findings)", named)}>'
+                f'{about(name, "{}: {} ({} findings)".format(named, entry["cause"], entry["count"]), named)}>'
                 f'<summary><input type="checkbox" value="{name}" '
                 + ('disabled title="Ruled out: nothing to fix" ' if action == "record" else "")
                 + f'aria-label="Hand {name} to an agent">'
@@ -3597,7 +3597,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     def blocker(finding: dict) -> str:
         problem, card = catalog.get(finding["rule"], {}).get("problem", finding["rule"]), card_of_finding[finding["id"]]
         return (f'<li data-area="{finding["area"]}"{" data-kept" if installed_whatever_is_chosen(finding) else ""} '
-                f'{about(card, f"{problem}: {finding["detail"]}", problem)}>{html.escape(problem)}: '
+                f'{about(card, problem + ": " + finding["detail"], problem)}>{html.escape(problem)}: '
                 f'<code title="{html.escape(finding["detail"])}">{html.escape(finding_brief(shorten(finding["detail"])))}</code>'
                 f'{" (always installed)" if installed_whatever_is_chosen(finding) else ""} '
                 f'<a href="#{card}">Open in Findings</a>{agent_acts()}</li>')

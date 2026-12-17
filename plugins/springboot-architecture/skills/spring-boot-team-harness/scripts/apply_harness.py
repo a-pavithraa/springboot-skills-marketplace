@@ -82,8 +82,8 @@ AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", 
 # These check the build and its config, not the code: every install keeps their rules outside the tests area, whatever
 # --areas says.
 ALWAYS_INSTALLED = {"BuildSetupTests", "ConfigurationKeysTests"}
-# --boot3, for assess.py on a project not yet on Boot 4: rules that only hold on Boot 4, and the last Spring Modulith
-# that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
+# Boot 3 mode, for a build that declares Spring Boot 3 or with --boot3: no rules that only hold on Boot 4, and the last
+# Spring Modulith that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
 BOOT4_ONLY_RULES = frozenset({"jsonUsesJackson3", "flywayMigrationsRun"})
 BOOT3_MODULITH = "1.4.14"
 # Versions built for each Boot 4 line, which Boot itself doesn't manage (Maven Central, December 2026). Spring
@@ -529,10 +529,25 @@ VERSIONED = (("properties", re.compile(r"(<(?P<name>[\w.-]+\.version)>)(?P<versi
 
 
 def boot_version_of(declared: str, gradle: bool) -> str:
+    """The Spring Boot version the build declares, or "" when it can't be read from it. A parent or BOM that isn't
+    Spring Boot's says nothing about Boot's version."""
     if gradle:
-        return gradle_value(declared, (r"org\.springframework\.boot[\"')]*\s+version\s*\(?\s*[\"']([^\"']+)",
-                                       r"^\s*spring-?boot\s*=\s*\"([^\"]+)\""), "4")
-    return pom_value(declared, r"<parent>.*?<version>([^<]+)</version>", "4")
+        version = gradle_value(declared, (r"org\.springframework\.boot[\"')]*\s+version\s*\(?\s*[\"']([^\"']+)",
+                                          r"id\s*=\s*\"org\.springframework\.boot\"\s*,\s*version\s*=\s*\"([^\"]+)\""), "")
+        if not version and (ref := re.search(r"id\s*=\s*\"org\.springframework\.boot\"\s*,\s*version\.ref\s*=\s*"
+                                             r"\"([\w.-]+)\"", declared)):
+            version = gradle_value(declared, (rf"(?m)^\s*{re.escape(ref[1])}\s*=\s*\"([^\"]+)\"",), "")
+        version = version or gradle_value(declared, (r"(?m)^\s*spring-?[bB]oot\s*=\s*\"([^\"]+)\"",), "")
+        return "" if "$" in version else version
+    pom = re.sub(r"<!--.*?-->", "", declared, flags=re.S)
+    blocks = re.findall(r"<parent>(.*?)</parent>", pom, re.S) + re.findall(
+        r"<dependency>((?:(?!</dependency>).)*?<artifactId>spring-boot-dependencies</artifactId>.*?)</dependency>",
+        pom, re.S)
+    version = next((pom_value(block, r"<version>([^<]+)</version>", "") for block in blocks
+                    if "<groupId>org.springframework.boot</groupId>" in block), "")
+    if prop := re.fullmatch(r"\$\{([\w.-]+)\}", version):
+        version = pom_value(pom, rf"<{re.escape(prop[1])}>([^<$]+)</{re.escape(prop[1])}>", "")
+    return "" if "$" in version else version
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -1203,6 +1218,23 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         areas = areas | installed if keep else areas
     # The runtime pack changes what the app does, so a first install leaves it out until --observability asks.
     chosen = changes.lock.get(options, {}) if changes.lock else {"modules": True, "observability": False}
+    # Read on every run, so a rerun without --boot3 doesn't move a Boot 3 project onto Boot 4's versions and rules; a
+    # version the build doesn't show keeps the last install's mode.
+    major = version_key(boot_version)[:1]
+    detected = not boot3 and (major == (3,) or not major and chosen.get("boot3", False))
+    boot3 = boot3 or detected
+    if boot3:
+        observability = False
+    if detected:
+        changes.lines.append(f"{'note':8} " + (f"Spring Boot {boot_version}" if major else
+                                               "no Spring Boot version in the build, so as the last install")
+                             + ": Spring Modulith 1.4, no observability pack, and none of the rules that only hold on Boot 4")
+    elif major and major < (3,):
+        changes.lines.append(f"{'note':8} Spring Boot {boot_version} isn't supported: the harness targets Boot 4, and "
+                             "Boot 3 mode Boot 3. Migrate first; the springboot-migration skill can plan it")
+    elif not major and not boot3:
+        changes.lines.append(f"{'note':8} no Spring Boot version in the build: installed for Boot 4. On Boot 3, rerun "
+                             "with --boot3")
     kept = []
     if modules is None:
         modules = chosen.get("modules", any(key.startswith(f"{folder}/" if folder else "")
@@ -1217,14 +1249,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     parallel = parallel_tests if parallel_tests is not None else chosen.get("parallel-tests", False)
     if parallel:
         check_parallel_keys(build_file)
-    changes.locked[options] = {"modules": modules, "observability": observability, "parallel-tests": parallel}
+    changes.locked[options] = {"modules": modules, "observability": observability, "parallel-tests": parallel,
+                               "boot3": boot3}
     # A rerun with --no-observability leaves an installed pack in place, so its dependencies and docs stay.
     has_pack = observability or (project / "docs" / "observability.md").exists()
-    if gradle:
-        boot_version = gradle_value(declared, (r"org\.springframework\.boot[\"')]*\s+version\s*\(?\s*[\"']([^\"']+)",
-                                               r"^\s*spring-?boot\s*=\s*\"([^\"]+)\""), "4")
-    else:
-        boot_version = pom_value(pom, r"<parent>.*?<version>([^<]+)</version>", "4")
     if gradle:
         nullaway = nullaway or gradle_nullaway_mode(script_path.read_text(encoding="utf-8")
                                                     if script_path.exists() else "")
@@ -1322,7 +1350,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         java_version = pom_value(pom, r"<java.version>([^<]+)</java.version>", "25")
     values = {
         "{{PROJECT_NAME}}": project_name,
-        "{{BOOT_VERSION}}": boot_version,
+        "{{BOOT_VERSION}}": boot_version or ("3" if boot3 else "4"),
         "{{JAVA_VERSION}}": java_version,
         "{{BUILD_JDK}}": build_jdk(java_version),
         "{{BASE_PACKAGE}}": base_package,
@@ -1571,8 +1599,8 @@ def main():
                         help="With --areas on a rerun: install exactly the parts named, removing the rules of the "
                              "others, and switch off modules, observability and full NullAway unless named")
     parser.add_argument("--boot3", action="store_true",
-                        help="For assess.py on a Spring Boot 3 project: Spring Modulith 1.4, no observability pack, "
-                             "and none of the rules that only hold on Boot 4. Migrate to Boot 4 before applying")
+                        help="Spring Modulith 1.4, no observability pack, and none of the rules that only hold on Boot "
+                             "4; on by itself when the build declares Spring Boot 3")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     areas = None
