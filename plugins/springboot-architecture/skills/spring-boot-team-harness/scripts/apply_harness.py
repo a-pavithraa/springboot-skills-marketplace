@@ -611,8 +611,7 @@ def find_application(project: Path) -> tuple[str, str]:
             package = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.M)
             if package:
                 return package.group(1), source.stem
-    sys.exit("ERROR: no @SpringBootApplication class under src/main/java. Pass --base-package and add the "
-             "boundary test by hand.")
+    return "", ""
 
 
 def pom_value(pom: str, pattern: str, default: str) -> str:
@@ -1168,10 +1167,15 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
           boot3: bool = False, parallel_tests: bool | None = None, replace_areas: bool = False) -> list[str]:
     tool, build_file = build_of(project)
     gradle = tool == "gradle"
-    app_package, app_class = find_application(project)
-    base_package = base_package or app_package
     pom = "" if gradle else build_file.read_text(encoding="utf-8")
     declared = gradle_declared(project, build_file) if gradle else pom
+    if gradle:
+        check_gradle_build(project, declared)
+    app_package, app_class = find_application(project)
+    if not (base_package or app_package):
+        sys.exit("ERROR: no @SpringBootApplication class under src/main/java. Add one, or pass --base-package with "
+                 "--no-modules.")
+    base_package = base_package or app_package
     script_path = project / GRADLE_SCRIPT
     boot_version = boot_version_of(declared, gradle)
     pins = PINS_FOR_BOOT.get(tuple(version_key(boot_version)[:2]), {})
@@ -1205,6 +1209,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                             and key.endswith(("add-module/SKILL.md", "ModuleBoundariesTests.java"))
                                             for key in changes.lock))
         kept += [] if modules else ["--no-modules"]
+    if modules and not app_class:
+        sys.exit("ERROR: no @SpringBootApplication class under src/main/java, and the module boundary test starts "
+                 "from it. Add one, or rerun with --no-modules.")
     if observability is None:
         observability = chosen.get("observability", (project / "docs" / "observability.md").exists())
     parallel = parallel_tests if parallel_tests is not None else chosen.get("parallel-tests", False)
@@ -1219,7 +1226,6 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     else:
         boot_version = pom_value(pom, r"<parent>.*?<version>([^<]+)</version>", "4")
     if gradle:
-        check_gradle_build(project, declared)
         nullaway = nullaway or gradle_nullaway_mode(script_path.read_text(encoding="utf-8")
                                                     if script_path.exists() else "")
     else:
