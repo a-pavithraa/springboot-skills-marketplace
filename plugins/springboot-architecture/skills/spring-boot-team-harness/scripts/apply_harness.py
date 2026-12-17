@@ -662,6 +662,29 @@ def local_jdk() -> tuple[int, ...] | None:
     return tuple(int(part) for part in found.group(1).split(".")) if found else None
 
 
+# The files a JDK manager reads the team's JDK from, each with the pattern of its java entry.
+JDK_FILES = ((".sdkmanrc", r"^\s*java\s*=\s*([^\s#]+)"),
+             ("mise.toml", r'^\s*java\s*=\s*(?:\{[^}]*?version\s*=\s*)?"([^"]+)"'),
+             (".mise.toml", r'^\s*java\s*=\s*(?:\{[^}]*?version\s*=\s*)?"([^"]+)"'),
+             (".tool-versions", r"^\s*java\s+(\S+)"),
+             (".java-version", r"^\s*(\S+)"))
+
+
+def committed_jdk(project: Path) -> tuple[str, str, tuple[int, ...]] | None:
+    """The JDK the repository asks SDKMAN, mise, asdf or jenv for: the file, its entry, and the version in it. The
+    project's folder first, then the repository root; None when no file names a version."""
+    for folder in dict.fromkeys((project, repository_root(project))):
+        for name, pattern in JDK_FILES:
+            path = folder / name
+            entry = re.search(pattern, path.read_text(encoding="utf-8", errors="replace"), re.M) \
+                if path.is_file() else None
+            # A number glued to letters is part of a name, such as the 64 of temurin64-21.0.8.
+            version = re.search(r"(?<![A-Za-z\d.])(\d+(?:\.\d+)*)", entry.group(1)) if entry else None
+            if version:
+                return name, entry.group(1), tuple(int(part) for part in version.group(1).split("."))
+    return None
+
+
 def java_target(declared: str, gradle: bool) -> str:
     """The Java release the build itself sets; empty when it sets none, such as one taken from Spring Boot's parent."""
     if gradle:
@@ -688,9 +711,10 @@ def last_install_options(project: Path) -> dict:
 
 def nullaway_stays_out(project: Path, last: dict) -> str:
     """Why a plain install leaves NullAway out of this build, or empty when it goes in. Error Prone compiles only on JDK
-    21.0.8 or later: out on a build that targets an older Java; and on one with no target of its own, out where the last
-    install left it out, so one developer's newer JDK doesn't change the team's build, or else where this machine's JDK
-    is older. A build that already runs NullAway keeps it."""
+    21.0.8 or later: out on a build that targets an older Java; and on one with no target of its own, out where the
+    repository's SDKMAN, mise, asdf or jenv file asks for an older JDK, or else where the last install left it out, so
+    one developer's newer JDK doesn't change the team's build, or else where this machine's JDK is older. A build that
+    already runs NullAway keeps it."""
     tool, build_file = build_of(project)
     gradle = tool == "gradle"
     if gradle:
@@ -705,6 +729,11 @@ def nullaway_stays_out(project: Path, last: dict) -> str:
     target = java_target(declared, gradle)
     if target:
         return f"the build targets Java {target}" if int(target) < MIN_ERROR_PRONE_JDK else ""
+    if committed := committed_jdk(project):
+        name, entry, version = committed
+        # A major alone, such as temurin-21, installs that major's latest release.
+        return (f"{name} asks for JDK {entry}" if (version if len(version) > 1 else (version[0], 99))
+                < (MIN_ERROR_PRONE_JDK, 0, 8) else "")
     if last.get("nullaway") is False:
         return "the last install left it out, and the build sets no Java target of its own"
     jdk = local_jdk()

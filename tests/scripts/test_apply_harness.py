@@ -1484,6 +1484,38 @@ class ApplyHarnessTests(unittest.TestCase):
         run("17.0.12")
         self.assertIn("-Xep:NullAway:ERROR", pom())
 
+    def test_the_jdk_a_repository_asks_its_jdk_manager_for_is_read(self):
+        spec = importlib.util.spec_from_file_location("apply_harness", SCRIPT)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        for name, text, version in ((".sdkmanrc", "# team JDK\njava=17.0.12-tem\n", (17, 0, 12)),
+                                    ("mise.toml", '[tools]\nnode = "22"\njava = "temurin-21"\n', (21,)),
+                                    (".mise.toml", '[tools]\njava = { version = "21.0.5" }\n', (21, 0, 5)),
+                                    (".tool-versions", "nodejs 22.1.0\njava temurin-21.0.8+9\n", (21, 0, 8)),
+                                    (".java-version", "temurin64-17.0.9\n", (17, 0, 9)),
+                                    (".sdkmanrc", "java=8.0.392-tem\n", (8, 0, 392))):
+            root = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+            (root / name).write_text(text, encoding="utf-8")
+            self.assertEqual(version, harness.committed_jdk(root)[2], name)
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / ".tool-versions").write_text("java lts\n", encoding="utf-8")
+        self.assertIsNone(harness.committed_jdk(root))
+
+    def test_a_jdk_managers_file_decides_over_this_machines_jdk(self):
+        inherited = STANDARD.replace("  <java.version>25</java.version>\n", "")
+        for name, text, version, left_out in ((".sdkmanrc", "java=17.0.12-tem\n", "25.0.1", True),
+                                              ("mise.toml", '[tools]\njava = "temurin-21"\n', "17.0.12", False),
+                                              (".tool-versions", "java temurin-21.0.5\n", "25.0.1", True)):
+            root = self.project(inherited, {name: text})
+            home = fake_jdk(version)
+            self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+            result = subprocess.run([sys.executable, str(SCRIPT), str(root)], capture_output=True, text=True,
+                                    encoding="utf-8", env={**os.environ, "JAVA_HOME": home})
+            self.assertEqual(left_out, f"left NullAway out: {name} asks for JDK" in result.stdout, result.stdout)
+            self.assertEqual(not left_out, "-Xep:NullAway:ERROR" in (root / "pom.xml").read_text(encoding="utf-8"))
+
     def test_a_java_target_comes_from_the_compiler_release_or_else_the_machines_jdk(self):
         release17 = STANDARD.replace("<java.version>25</java.version>",
                                      "<maven.compiler.release>17</maven.compiler.release>")
