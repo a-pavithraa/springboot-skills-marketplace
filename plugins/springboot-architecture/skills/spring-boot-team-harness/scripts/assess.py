@@ -1081,7 +1081,7 @@ def test_cases(target: Path) -> list[ElementTree.Element]:
 
 def failed_tests(target: Path) -> set[str]:
     """Each test method with a failure or an error in the last run's JUnit XML reports."""
-    return {f"{case.get('classname')}.{re.sub(r'[\[(].*$', '', case.get('name', ''))}" for case in test_cases(target)
+    return {f"{case.get('classname')}." + re.sub(r"[\[(].*$", "", case.get("name", "")) for case in test_cases(target)
             if case.find("failure") is not None or case.find("error") is not None}
 
 
@@ -3375,7 +3375,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'data-churn="{sum(churned.get(module, 0) for module in modules)}" '
                 f'data-modules="{html.escape(" ".join(f"{module}:{count}" for module, count in modules.items()))}" '
                 f'data-text="{html.escape(searched)}" '
-                f'{about(name, f"{named}: {entry["cause"]} ({entry["count"]} findings)", named)}>'
+                f'{about(name, "{}: {} ({} findings)".format(named, entry["cause"], entry["count"]), named)}>'
                 f'<summary><input type="checkbox" value="{name}" '
                 + ('disabled title="Ruled out: nothing to fix" ' if action == "record" else "")
                 + f'aria-label="Hand {name} to an agent">'
@@ -3597,7 +3597,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     def blocker(finding: dict) -> str:
         problem, card = catalog.get(finding["rule"], {}).get("problem", finding["rule"]), card_of_finding[finding["id"]]
         return (f'<li data-area="{finding["area"]}"{" data-kept" if installed_whatever_is_chosen(finding) else ""} '
-                f'{about(card, f"{problem}: {finding["detail"]}", problem)}>{html.escape(problem)}: '
+                f'{about(card, problem + ": " + finding["detail"], problem)}>{html.escape(problem)}: '
                 f'<code title="{html.escape(finding["detail"])}">{html.escape(finding_brief(shorten(finding["detail"])))}</code>'
                 f'{" (always installed)" if installed_whatever_is_chosen(finding) else ""} '
                 f'<a href="#{card}">Open in Findings</a>{agent_acts()}</li>')
