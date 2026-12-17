@@ -234,6 +234,13 @@ class CodeRulesTests {
             "org.springframework.test.context.bean.override.mockito.MockitoBeans",
             MOCKITO_SPY_BEAN,
             "org.springframework.test.context.bean.override.mockito.MockitoSpyBeans");
+    // Boot 4 moved these out of spring-boot-test-autoconfigure; a Boot 3 build still has the old names.
+    private static final Set<String> AUTO_CONFIGURE_MOCK_MVC = Set.of(
+            "org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc",
+            "org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc");
+    private static final Set<String> WEB_MVC_TEST = Set.of(
+            "org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest",
+            "org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest");
     private static final Set<String> WEB_CLIENTS = Set.of("org.springframework.test.web.servlet.MockMvc",
             "org.springframework.test.web.servlet.assertj.MockMvcTester",
             "org.springframework.test.web.servlet.client.RestTestClient",
@@ -1323,7 +1330,7 @@ class CodeRulesTests {
             return false;
         }
         boolean callsTheWebLayer = selfAndAncestors(test).anyMatch(type ->
-                type.isMetaAnnotatedWith("org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc")
+                AUTO_CONFIGURE_MOCK_MVC.stream().anyMatch(type::isMetaAnnotatedWith)
                         || type.getFields().stream().anyMatch(field -> WEB_CLIENTS.contains(field.getRawType().getName())));
         return callsTheWebLayer && mockedTypes(test).anyMatch(type -> CONTROLLER_COLLABORATORS.contains(type.getName()));
     }
@@ -1351,8 +1358,8 @@ class CodeRulesTests {
             @Override
             public void check(JavaClass test, ConditionEvents events) {
                 if (SECURITY_CONFIGURATIONS.isEmpty() || test.getModifiers().contains(JavaModifier.ABSTRACT)
-                        || selfAndAncestors(test).noneMatch(type -> type.isMetaAnnotatedWith(
-                                "org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest"))) {
+                        || selfAndAncestors(test).noneMatch(type -> WEB_MVC_TEST.stream()
+                                .anyMatch(type::isMetaAnnotatedWith))) {
                     return;
                 }
                 boolean imports = selfAndAncestors(test)

@@ -1679,6 +1679,20 @@ class InheritedModuleTests extends ModuleBaseTests {
     java.time.Clock clock;
 }
 JAVA
+# Boot 3's names for the two slice annotations, as stand-ins: the rules must check a Boot 3 build's tests too.
+boot3=src/test/java/org/springframework/boot/test/autoconfigure/web/servlet
+mkdir -p "$boot3"
+stand_in() {  # annotation, line above it
+  printf 'package org.springframework.boot.test.autoconfigure.web.servlet;\n\n@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n%s\npublic @interface %s {\n    Class<?>[] value() default {};\n}\n' \
+    "$2" "$1" > "$boot3/$1.java"
+}
+# Boot 3's @WebMvcTest, like Boot 4's, is a Spring test through @BootstrapWith.
+stand_in WebMvcTest '@org.springframework.test.context.BootstrapWith(org.springframework.test.context.support.DefaultTestContextBootstrapper.class)'
+stand_in AutoConfigureMockMvc ''
+printf 'package com.acme.shop.orders;\n\n@org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest(OrderController.class)\nclass Boot3SliceTests {}\n' \
+  > "$t/Boot3SliceTests.java"
+printf 'package com.acme.shop.orders;\n\n@org.springframework.boot.test.context.SpringBootTest\n@org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc\nclass Boot3WebTests {\n    @org.springframework.test.context.bean.override.mockito.MockitoBean\n    Orders mocked;\n}\n' \
+  > "$t/Boot3WebTests.java"
 # test-writing block plants end
 "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
 for rule in CodeRulesTests.testsLeaveTheContextClean CodeRulesTests.springTestsTakeContainersFromTheContext \
@@ -1706,6 +1720,8 @@ for case in "Class <com.acme.shop.orders.DirtyTests> is annotated with @DirtiesC
     "WaitTests.joinsAForkJoinTask()> calls method <java.util.concurrent.ForkJoinTask.join()>" \
     "Class <com.acme.shop.orders.MockedWebTests> starts the whole application and mocks Orders, which a controller takes" \
     "Class <com.acme.shop.orders.UnsecuredSliceTests> is a @WebMvcTest that doesn't import SecurityConfig" \
+    "Class <com.acme.shop.orders.Boot3SliceTests> is a @WebMvcTest that doesn't import SecurityConfig" \
+    "Class <com.acme.shop.orders.Boot3WebTests> starts the whole application and mocks Orders, which a controller takes" \
     "Class <com.acme.shop.orders.OwnSettingsTests> declares @ActiveProfiles itself" \
     "Class <com.acme.shop.orders.OwnPropertiesTests> declares @SpringBootTest with its own attributes" \
     "Field <com.acme.shop.orders.OwnMockTests.clock> is a @MockitoBean of the test class itself" \
