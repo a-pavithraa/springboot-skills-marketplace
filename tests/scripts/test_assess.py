@@ -1272,6 +1272,8 @@ class ApplyPanelTests(unittest.TestCase):
             # The agent's verdict alone heads the page; the counts it replaces are in the tiles.
             self.assertIn('<p class="headline"><b>Time is read from the wall clock in <code>orders</code>.</b> ', page)
             self.assertNotIn('Largest:', page.split('<nav')[0])
+            # Ask why beside it quotes the verdict: the server refuses a question about an empty quote.
+            self.assertIn('data-quote="Time is read from the wall clock in `orders`."', page)
             self.assertNotIn('<p class="verdict">', page)
             self.assertIn("<dt>To check</dt>", page)
             self.assertNotIn("<dt>Not known</dt>", page)

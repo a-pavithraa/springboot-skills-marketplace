@@ -3669,7 +3669,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 <p class="where">{html.escape(report["project"])} · commit <code>{html.escape(report["commit"])}</code> · {classes} main
 classes in {len(code_rows)} modules · assessed {html.escape(report["generated"])}</p>
 {status}
-<p class="headline"><b>{title_html}</b> {html.escape(deck)}{ask_why(deck if conclusions.get("verdict") else claim + ". " + deck)}</p>
+<p class="headline"><b>{title_html}</b> {html.escape(deck)}{ask_why(conclusions.get("verdict") or claim + ". " + deck)}</p>
 {note}
 <nav class="tabs" role="tablist" aria-label="Report sections">{nav}</nav></div></header>
 <main class="wrap">
