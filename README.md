@@ -8,8 +8,6 @@ Each skill was trialled with and without it, and content that made no difference
 
 ![What the team harness adds on top of Spring Modulith: an assessment report, findings the agent proves live, a PreToolUse guard hook and a Stop hook](docs/images/harness-capabilities.png)
 
-https://github.com/user-attachments/assets/ba81a3ee-21d8-4ac9-a767-3bdf21892e82
-
 ## Quick start
 
 Claude Code:
@@ -53,6 +51,10 @@ A skill loads when a request matches its description. To force one, name it: `$c
 `creating-springboot-projects` and `code-reviewer` cover five architectures, simplest first: **Layered → Package-by-Module → Modular Monolith → Tomato → DDD+Hexagonal**. Start with the simplest that fits.
 
 ## The team harness
+
+One minute on a real Spring Boot app: assess, prove, guard, enforce (sped up).
+
+https://github.com/user-attachments/assets/ba81a3ee-21d8-4ac9-a767-3bdf21892e82
 
 `scripts/apply_harness.py` adds the harness to a Maven project or a single-project Gradle build (Groovy or Kotlin DSL). It adds only what's missing, so it works on existing services, on a project in a subfolder, and on top of Spotless or Spring Modulith. On Gradle the gates live in `gradle/harness.gradle`, applied with one line. Rerun it after updating the plugin.
 
