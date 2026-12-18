@@ -1,27 +1,40 @@
 # Spring Boot Skills Marketplace
 
-Claude Code and Codex skills for **Spring Boot 4 and Java 25**. The main one, `spring-boot-team-harness`, gives every developer on a team the same agent setup and makes `./mvnw verify` (or `./gradlew build`) fail on the mistakes agents make. The others create, migrate, test and review Spring Boot projects.
+**Spring Modulith checks your module boundaries. The team harness runs it as a gate, adds the Spring runtime, null-safety and test rules it doesn't cover, and uses hooks so coding agents can't get around them.**
+
+Claude Code and Codex skills for **Spring Boot 4 and Java 25**, on Maven or Gradle. The main one, `spring-boot-team-harness`, gives every developer on a team the same agent setup and makes `./mvnw verify` (or `./gradlew build`) fail on the mistakes agents make. It also installs on Spring Boot 3, without the rules that only hold on Boot 4. The others create, migrate, test and review Spring Boot projects.
 
 Each skill was trialled with and without it, and content that made no difference was cut ([results](#trial-results)).
 
+![What the team harness adds on top of Spring Modulith: an assessment report, findings the agent proves live, a PreToolUse guard hook and a Stop hook](docs/images/harness-capabilities.png)
+
 ## Quick start
+
+Claude Code:
+
+```bash
+/plugin marketplace add a-pavithraa/springboot-skills-marketplace
+/plugin install springboot-architecture@springboot-skills-marketplace
+```
+
+Codex, or Claude Code with auto-update:
 
 ```bash
 git clone https://github.com/a-pavithraa/springboot-skills-marketplace.git
 cd springboot-skills-marketplace
-python3 install.py            # Claude Code
 python3 install.py --codex    # Codex
+python3 install.py            # Claude Code, user scope with auto-update
 ```
 
 Then ask your agent:
 
 | Goal | Ask |
 | --- | --- |
+| Adopt the checks | "Assess this repo with the team harness and serve the report." |
 | Review a branch | "Review this diff for Spring proxy and transaction bugs. Trace one failure from the request to the data it persists. Leave files unchanged." |
 | Test a change | "Prove that a failed second write rolls back the first. Show the test failing before the fix." |
 | Upgrade | "Scan this service for Boot 4 blockers. List the builds checked and propose the smallest first change." |
 | Start a service | "Create a Boot 4 orders endpoint with a passing HTTP smoke test. Preview the team setup separately." |
-| Adopt the checks | "Assess the last commit in a temporary worktree. Show three verified problems and preview the smallest set of checks that covers them." |
 
 ## Skills
 
@@ -111,11 +124,16 @@ flowchart LR
     E --> F["fix-audit<br/>one branch per cause,<br/>assess.py --check proves it"]
 ```
 
-The assessment never changes the project. The page it draws has these tabs:
+The assessment never changes the project.
+
+- **Prove it before you adopt.** Doubt a finding? `serve.py` opens the report with an Agent panel: click **Prove it** on a card and the agent runs the relevant test in a throwaway worktree and replies with what it printed, for example `retryPending tasks registered = 0` when `@EnableScheduling` is missing.
+- **Green build on day one.** `baseline.py` records today's violations (NullAway `@NullUnmarked` marks, ArchUnit `FreezingArchRule`, Spring Modulith `modulith_store`), so `verify` passes before anything is fixed. Fixed violations drop out.
+
+The page it draws has these tabs:
 
 | Tab | Shows |
 | --- | --- |
-| **Fix first** | The agent's verdict, its first items with the code at each, a `/fix-audit` command per item, and every cause it checked by verdict |
+| **Fix first** | The agent's verdict, its first items with the code at each, a `/fix-audit` command and a **Prove it** button per item, and every cause it checked by verdict |
 | **Findings** | Causes grouped by harm, worst first: confirmed bugs, runtime misbehaviour, boundaries, null safety, tests, shape, comments. Filter by module, harm, action or search; tick cards to build one `/fix-audit` command |
 | **Tests** | Flagged test methods with their bodies, slow or flaky tests, Spring contexts |
 | **Modules** | Findings per module and part, beside churn; a click filters Findings |
@@ -126,7 +144,7 @@ The assessment never changes the project. The page it draws has these tabs:
 | --- | --- |
 | `apply_harness.py` | Adds the harness. `--areas` picks the parts, `--observability` adds the [observability pack](#observability), `--parallel-tests` (experimental) runs unit tests side by side and Spring tests one at a time |
 | `assess.py` | Records what the harness would find, by rule and module, with comment, test-context and churn signals. `--render` draws the page from the agent's `conclusions.json`; `--check` proves a cause fixed |
-| `serve.py` | Serves the page locally with an Agent panel: ask about a finding, a module or any selected text |
+| `serve.py` | Serves the page locally with an Agent panel: ask about a finding, click **Prove it**, or ask about a module or any selected text |
 | `baseline.py` | Makes `verify` pass on day one: marks methods NullAway rejects `@NullUnmarked`, freezes ArchUnit violations with `FreezingArchRule`, records Modulith violations in `modulith_store` by module and type, so the record survives edits. Fixed violations drop out |
 | `fix_nullaway.py` | Previews record components that may need `@Nullable` and groups findings with their call sites. `--apply` updates code and removes marks it no longer needs; `--mark-new` keeps fixes and re-marks newly failing code |
 
@@ -191,13 +209,6 @@ Nothing is provisioned on AWS, and none of this has run there yet. Each project 
 ## Install options
 
 `install.py` needs Python 3.10+ and is safe to rerun. For Claude Code it installs at user scope with auto-update; for Codex it copies the skills into `~/.codex/skills`.
-
-Without the script, in Claude Code:
-
-```bash
-/plugin marketplace add a-pavithraa/springboot-skills-marketplace
-/plugin install springboot-architecture@springboot-skills-marketplace
-```
 
 Or copy by hand: `cp -r plugins/springboot-architecture/skills/* ~/.claude/skills/` (or `~/.codex/skills/`).
 
