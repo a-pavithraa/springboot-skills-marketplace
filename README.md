@@ -8,6 +8,8 @@ Each skill was trialled with and without it, and content that made no difference
 
 ![What the team harness adds on top of Spring Modulith: an assessment report, findings the agent proves live, a PreToolUse guard hook and a Stop hook](docs/images/harness-capabilities.png)
 
+https://github.com/user-attachments/assets/ba81a3ee-21d8-4ac9-a767-3bdf21892e82
+
 ## Quick start
 
 Claude Code:
