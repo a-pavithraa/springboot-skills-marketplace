@@ -117,7 +117,7 @@ This repository's rule (`AGENTS.md`): a new harness check enters as an `assess.p
 
 | Candidate check | What it detects from source or config | False-positive risk | Evidence |
 |---|---|---|---|
-| Event registry on (JDBC/JPA/Mongo/Neo4j), event listeners present, and no non-zero `spring.modulith.events.staleness.*` | PUBLISHED or PROCESSING rows from a crashed pod never reach FAILED. | Medium. Single-instance apps are not at risk. Staleness can be set through env or profile files, which the check must read. | `StalenessMonitorConfiguration`; `events.adoc` staleness section |
+| Event registry on (JDBC/JPA/Mongo/Neo4j), event listeners present, and not all of `spring.modulith.events.staleness.published`, `.processing` and `.resubmitted` above zero | PUBLISHED, PROCESSING or RESUBMITTED rows from a crashed pod never reach FAILED. | Medium. Single-instance apps are not at risk. Staleness can be set through env or profile files, which the check must read. | `StalenessMonitorConfiguration`; `events.adoc` staleness section |
 | A call to `resubmitIncompletePublications(Predicate)`, `…OlderThan`, or `republish-outstanding-events-on-restart=true`, with replicas > 1 in deployment config | Reads PUBLISHED and PROCESSING rows another pod may be running. | Low for the predicate and duration calls. Higher if a lock wraps the call or the app runs one replica. | #1971, #926, appendix |
 | `FailedEventPublications.resubmit` or `resubmitIncompletePublications(ResubmissionOptions)` called from a scheduled method, with no lock | Cross-pod duplicates are possible through the PROCESSING gap. The FAILED path has it too: the read is a snapshot, and a row read as FAILED can be claimed again once another pod's listener has moved it to PROCESSING (not on MongoDB, which never sets PROCESSING). Run resubmission on one instance at a time. | Medium. Relevant only when the method is `@Scheduled` and replicas > 1. | `DefaultFailedEventPublications`; #1971 |
 | Spring Modulith 1.x in the build (below 2.0), with a resubmission call and no ShedLock or `@SchedulerLock` | No claim in the repository. Two pods invoke every listener. | Low. Single-instance or manual-only resubmission is the exception. | 1.4 tree `dd9ba975`; ShedLock README |
@@ -127,7 +127,7 @@ This repository's rule (`AGENTS.md`): a new harness check enters as an `assess.p
 | `ResubmissionOptions.withMaxInFlight` described as a cluster-wide limit | Misreads per-instance semantics. | High. Assess only. | `processFailedPublications` lines 265–285 |
 | No `abandon-after-attempts`, no `AbandonPolicy` bean, and a resubmission schedule | Failing publications retry forever. | Medium. Assess only. | appendix; `events.adoc` abandoning section |
 
-Two notes for the implementation. The signal reads `application*` files, profile files included, but not environment variables, so a setting kept in the deployment shows as a finding to rule out. Relaxed binding means `SPRING_MODULITH_EVENTS_STALENESS_PUBLISHED` also counts.
+Two notes for the implementation. The signal reads `application*` files, each profile with the base settings, but not environment variables, so a setting kept in the deployment shows as a finding to rule out. Relaxed binding means `SPRING_MODULITH_EVENTS_STALENESS_PUBLISHED` also counts.
 
 ## Open items
 

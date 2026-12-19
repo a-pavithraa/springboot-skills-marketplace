@@ -162,11 +162,13 @@ FIXED_RULES = {
                                           "thread or a schedule, and no test names its class. A test may still prove "
                                           "its outcome without naming it: look for one that waits for the effect "
                                           "before writing a new one."),
-    "failed-events-never-retried": ("Failed events never run again", "Spring Modulith stores each event publication "
+    "failed-events-never-retried": ("Event publication recovery may be incomplete",
+                                    "Spring Modulith stores each event publication "
                                     "in the database, and one whose listener failed, or whose instance died while "
                                     "it ran, stays there: the work it stands for never happens unless something "
                                     "resubmits it. On Spring Modulith 2, set spring.modulith.events.staleness."
-                                    "processing (longer than the slowest listener) and .published, so publications "
+                                    "processing (longer than the slowest listener), .published and .resubmitted, in "
+                                    "the configuration production runs with, so publications "
                                     "a crashed instance left are marked failed, and call "
                                     "FailedEventPublications.resubmit(...) from a scheduled job that runs on one "
                                     "instance at a time (ShedLock, or one designated instance): two instances "
@@ -1392,40 +1394,50 @@ EVENT_REGISTRY = re.compile(r"spring-modulith-(?:starter|events)-(?:jdbc|jpa|mon
 REGISTERED_LISTENER = re.compile(r"@(?:[\w.]+\.)?(?:ApplicationModuleListener|TransactionalEventListener)\b")
 RESUBMITTER = re.compile(r"\b(FailedEventPublications|IncompleteEventPublications)\b")
 RESUBMITS = re.compile(r"(?:\.|::)\s*resubmit\w*")
-# A crashed instance leaves events it hadn't started PUBLISHED and the ones it was running PROCESSING, so both are
-# needed; a zero duration leaves that status unwatched.
-STALENESS_ON = {"spring.modulith.events.staleness.published", "spring.modulith.events.staleness.processing"}
+# A crashed instance leaves events it hadn't started PUBLISHED, the ones it was running PROCESSING and the ones it was
+# retrying RESUBMITTED, so each is needed. Spring Modulith 2.0 and 2.1 also read "resubmission".
+STALENESS = (("published",), ("processing",), ("resubmitted", "resubmission"))
 ZERO_DURATION = re.compile(r"(?i)(?:PT)?0+(?:\.0+)?(?:ns|us|ms|s|m|h|d)?")
 # Spring Modulith 1.x reads the key without "events".
 REPUBLISH_ON_RESTART = {"spring.modulith.events.republishoutstandingeventsonrestart",
                         "spring.modulith.republishoutstandingeventsonrestart"}
+CONFIG_DOCUMENT = re.compile(r"^[#!]?---[ \t]*$", re.M)
+DEV_PROFILE = re.compile(r"(?i)dev|local|test|e2e|ci$")
 PLACEHOLDER_DEFAULT = re.compile(r"\$\{[^:}]*:([^}]*)\}")
 BUILD_COMMENT = {".xml": re.compile(r"<!--[\s\S]*?-->"), ".toml": re.compile(r"^[ \t]*#.*$", re.M)}
 # Only comments that start a line: "//" and "/*" also occur inside URLs and globs.
 GRADLE_COMMENT = re.compile(r"^[ \t]*(?://.*$|/\*[\s\S]*?\*/)", re.M)
 
 
-def main_config_values(project: Path) -> dict[str, str]:
-    """Every key the shipped application*.properties and .yml files set, in relaxed form (lower case, no - or _), with
-    its value."""
-    values = {}
+def main_configs(project: Path) -> list[dict[str, str]]:
+    """What the shipped application*.properties and .yml files set, in relaxed form (lower case, no - or _): the base
+    settings, then the base with each profile's own on top, for every profile but the development and test ones."""
+    base, profiles = {}, defaultdict(dict)
     for path in sorted((project / "src" / "main" / "resources").glob("application*")):
-        if not path.is_file():
+        if path.suffix not in (".properties", ".yml", ".yaml") or not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if path.suffix == ".properties":
-            pairs = re.findall(r"^[ \t]*([\w.\-\[\]]+)[ \t]*[=:][ \t]*(.*?)[ \t]*$", text, re.M)
-        elif path.suffix in (".yml", ".yaml"):
-            pairs, nesting = [], []
-            for line in YAML_KEY.finditer(YAML_COMMENT.sub("", text)):
-                while nesting and nesting[-1][0] >= len(line[1]):
-                    nesting.pop()
-                nesting.append((len(line[1]), line[2]))
-                pairs.append((".".join(key for _, key in nesting), line[3] or ""))
-        else:
-            continue
-        values.update((re.sub(r"[-_]", "", key.lower()), value.strip("\"'")) for key, value in pairs)
-    return values
+        for document in CONFIG_DOCUMENT.split(path.read_text(encoding="utf-8", errors="replace")):
+            if path.suffix == ".properties":
+                pairs = re.findall(r"^[ \t]*([\w.\-\[\]]+)[ \t]*[=:][ \t]*(.*?)[ \t]*$", document, re.M)
+            else:
+                pairs, nesting = [], []
+                for line in YAML_KEY.finditer(YAML_COMMENT.sub("", document)):
+                    while nesting and nesting[-1][0] >= len(line[1]):
+                        nesting.pop()
+                    nesting.append((len(line[1]), line[2]))
+                    pairs.append((".".join(key for _, key in nesting), line[3] or ""))
+            values = {re.sub(r"[-_]", "", key.lower()): value.strip("\"'") for key, value in pairs}
+            profile = values.get("spring.config.activate.onprofile") or path.stem.removeprefix("application").strip("-")
+            (profiles[profile] if profile else base).update(values)
+    return [base, *({**base, **values} for profile, values in profiles.items() if not DEV_PROFILE.match(profile))]
+
+
+def missing_staleness(config: dict[str, str]) -> list[str]:
+    """The staleness settings this configuration leaves unset or at zero."""
+    durations = {key: PLACEHOLDER_DEFAULT.sub(r"\1", value) for key, value in config.items()}
+    return [names[0] for names in STALENESS
+            if not any(value and not ZERO_DURATION.fullmatch(value) for value in
+                       (durations.get(f"spring.modulith.events.staleness.{name}") for name in names))]
 
 
 def build_text(path: Path) -> str:
@@ -1436,8 +1448,9 @@ def build_text(path: Path) -> str:
 
 def event_retry_signals(project: Path) -> list[dict]:
     """A finding when Spring Modulith stores event publications in a database and listeners use it, but nothing runs a
-    failed one again: no resubmission call and no republish on restart, or only FailedEventPublications without both
-    staleness settings, which leaves what a crashed instance held PUBLISHED or PROCESSING for good."""
+    failed one again: no resubmission call and no republish on restart, or only calls that read FAILED ones
+    (FailedEventPublications, or ResubmissionOptions) while no one configuration has every staleness setting, which
+    leaves some of what a crashed instance held unfinished for good."""
     declared = next(((path, match) for path in (project / name for name in ("pom.xml", *GRADLE_BUILD_FILES,
                                                                             "gradle/libs.versions.toml"))
                      if path.is_file()
@@ -1449,18 +1462,17 @@ def event_retry_signals(project: Path) -> list[dict]:
             for source in (project / "src" / "main" / "java").rglob("*.java")]
     if not any(REGISTERED_LISTENER.search(text) for text in code):
         return []
-    resubmitters = {name for text in code if RESUBMITS.search(text) for name in RESUBMITTER.findall(text)}
-    config = main_config_values(project)
-    if "IncompleteEventPublications" in resubmitters or any(config.get(key, "").lower() == "true"
-                                                            for key in REPUBLISH_ON_RESTART):
+    resubmitting = [text for text in code if RESUBMITTER.search(text) and RESUBMITS.search(text)]
+    configs = main_configs(project)
+    if (any(config.get(key, "").lower() == "true" for config in configs for key in REPUBLISH_ON_RESTART)
+            or any("resubmitIncompletePublicationsOlderThan" in text or "resubmitIncompletePublications" in text
+                   and "ResubmissionOptions" not in text for text in resubmitting)):
         return []
-    if "FailedEventPublications" in resubmitters:
-        durations = {key: PLACEHOLDER_DEFAULT.sub(r"\1", config.get(key, "")) for key in STALENESS_ON}
-        unset = sorted(key.rsplit(".", 1)[1] for key, value in durations.items() if not value or ZERO_DURATION.fullmatch(value))
+    if resubmitting:
+        unset = min(map(missing_staleness, configs), key=len)
         if not unset:
             return []
-        problem = ("events a crashed instance left never run again: set spring.modulith.events.staleness "
-                   f"{' and '.join(unset)}")
+        problem = f"events a crashed instance left may never rerun: set spring.modulith.events.staleness {', '.join(unset)}"
     else:
         problem = ("event publications are stored, but nothing resubmits one whose listener failed or whose instance "
                    "died")
