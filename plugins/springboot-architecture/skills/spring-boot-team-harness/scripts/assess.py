@@ -167,7 +167,9 @@ FIXED_RULES = {
                                     "in the database, and one whose listener failed, or whose instance died while "
                                     "it ran, stays there: the work it stands for never happens unless something "
                                     "resubmits it. On Spring Modulith 2, set spring.modulith.events.staleness."
-                                    "processing (longer than the slowest listener), .published and .resubmitted, in "
+                                    "processing (longer than the slowest listener), "
+                                    "spring.modulith.events.staleness.published and "
+                                    "spring.modulith.events.staleness.resubmitted, in "
                                     "the configuration production runs with, so publications "
                                     "a crashed instance left are marked failed, and call "
                                     "FailedEventPublications.resubmit(...) from a scheduled job that runs on one "
@@ -1397,26 +1399,35 @@ RESUBMITS = re.compile(r"(?:\.|::)\s*resubmit\w*")
 # A crashed instance leaves events it hadn't started PUBLISHED, the ones it was running PROCESSING and the ones it was
 # retrying RESUBMITTED, so each is needed. Spring Modulith 2.0 and 2.1 also read "resubmission".
 STALENESS = (("published",), ("processing",), ("resubmitted", "resubmission"))
-ZERO_DURATION = re.compile(r"(?i)(?:PT)?0+(?:\.0+)?(?:ns|us|ms|s|m|h|d)?")
+# No digit but 0, in Boot's simple form (0s) or ISO-8601 (PT0S, P0D).
+ZERO_DURATION = re.compile(r"(?i)[PT0.NUSMHD]+")
 # Spring Modulith 1.x reads the key without "events".
 REPUBLISH_ON_RESTART = {"spring.modulith.events.republishoutstandingeventsonrestart",
                         "spring.modulith.republishoutstandingeventsonrestart"}
 CONFIG_DOCUMENT = re.compile(r"^[#!]?---[ \t]*$", re.M)
-DEV_PROFILE = re.compile(r"(?i)dev|local|test|e2e|ci$")
+DEV_PROFILE = re.compile(r"(?i)(?<![a-z0-9])(?:dev|local|test|e2e|ci(?![a-z]))")
+NEGATED_PROFILE = re.compile(r"!\s*(?:\([^)]*\)|[\w.-]+)")
 PLACEHOLDER_DEFAULT = re.compile(r"\$\{[^:}]*:([^}]*)\}")
 BUILD_COMMENT = {".xml": re.compile(r"<!--[\s\S]*?-->"), ".toml": re.compile(r"^[ \t]*#.*$", re.M)}
 # Only comments that start a line: "//" and "/*" also occur inside URLs and globs.
 GRADLE_COMMENT = re.compile(r"^[ \t]*(?://.*$|/\*[\s\S]*?\*/)", re.M)
 
 
+def development_only(profile: str) -> bool:
+    """Whether every alternative of an on-profile expression, or the one profile named, needs a development or test
+    profile."""
+    return all(DEV_PROFILE.search(choice) for choice in re.split(r"[|,]", NEGATED_PROFILE.sub("", profile)))
+
+
 def main_configs(project: Path) -> list[dict[str, str]]:
     """What the shipped application*.properties and .yml files set, in relaxed form (lower case, no - or _): the base
-    settings, then the base with each profile's own on top, for every profile but the development and test ones."""
+    with each profile's own on top, for every profile but the development and test ones, or the base alone when there
+    is no such profile."""
     base, profiles = {}, defaultdict(dict)
     for path in sorted((project / "src" / "main" / "resources").glob("application*")):
         if path.suffix not in (".properties", ".yml", ".yaml") or not path.is_file():
             continue
-        for document in CONFIG_DOCUMENT.split(path.read_text(encoding="utf-8", errors="replace")):
+        for document in CONFIG_DOCUMENT.split(path.read_text(encoding="utf-8-sig", errors="replace")):
             if path.suffix == ".properties":
                 pairs = re.findall(r"^[ \t]*([\w.\-\[\]]+)[ \t]*[=:][ \t]*(.*?)[ \t]*$", document, re.M)
             else:
@@ -1429,7 +1440,7 @@ def main_configs(project: Path) -> list[dict[str, str]]:
             values = {re.sub(r"[-_]", "", key.lower()): value.strip("\"'") for key, value in pairs}
             profile = values.get("spring.config.activate.onprofile") or path.stem.removeprefix("application").strip("-")
             (profiles[profile] if profile else base).update(values)
-    return [base, *({**base, **values} for profile, values in profiles.items() if not DEV_PROFILE.match(profile))]
+    return [{**base, **values} for profile, values in profiles.items() if not development_only(profile)] or [base]
 
 
 def missing_staleness(config: dict[str, str]) -> list[str]:
@@ -1459,7 +1470,7 @@ def event_retry_signals(project: Path) -> list[dict]:
     if not declared:
         return []
     code = [JAVA_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
-            for source in (project / "src" / "main" / "java").rglob("*.java")]
+            for source in (project / "src" / "main" / "java").rglob("*.java") if source.is_file()]
     if not any(REGISTERED_LISTENER.search(text) for text in code):
         return []
     resubmitting = [text for text in code if RESUBMITTER.search(text) and RESUBMITS.search(text)]
@@ -1472,7 +1483,8 @@ def event_retry_signals(project: Path) -> list[dict]:
         unset = min(map(missing_staleness, configs), key=len)
         if not unset:
             return []
-        problem = f"events a crashed instance left may never rerun: set spring.modulith.events.staleness {', '.join(unset)}"
+        problem = ("events a crashed instance left may never rerun: set spring.modulith.events.staleness."
+                   + ", .".join(unset))
     else:
         problem = ("event publications are stored, but nothing resubmits one whose listener failed or whose instance "
                    "died")

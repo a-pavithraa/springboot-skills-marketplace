@@ -433,7 +433,7 @@ class SignalTests(unittest.TestCase):
     def test_failed_publications_resubmitted_without_staleness_leave_a_crashed_instances_events(self):
         write(self.root, {**self.REGISTRY, **self.LISTENER})
         self.resubmitter("FailedEventPublications")
-        missing = "spring.modulith.events.staleness published, processing, resubmitted"
+        missing = "spring.modulith.events.staleness.published, .processing, .resubmitted"
         self.assertTrue(self.retry_findings()[0].endswith(missing), self.retry_findings())
         self.resubmitter("IncompleteEventPublications",
                          "resubmitIncompletePublications(ResubmissionOptions.defaults())")
@@ -482,6 +482,42 @@ class SignalTests(unittest.TestCase):
                           f"{resources}-dev.properties":
                           "spring.modulith.events.republish-outstanding-events-on-restart=true\n"})
         self.assertEqual(len(self.retry_findings()), 1, "a development profile says nothing about production")
+
+    def test_a_profile_that_switches_a_base_setting_off_is_reported(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        self.resubmitter("FailedEventPublications")
+        staleness = "spring.modulith.events.staleness."
+        resources = "src/main/resources/application"
+        write(self.root, {f"{resources}.properties": "".join(f"{staleness}{name}=5m\n" for name in
+                                                             ("published", "processing", "resubmitted"))})
+        self.assertEqual(self.retry_findings(), [])
+        for zero in ("0", "0ms", "PT0S", "P0D", "P0DT0S"):
+            write(self.root, {f"{resources}-prod.properties": f"{staleness}resubmitted={zero}\n"})
+            self.assertTrue(self.retry_findings()[0].endswith("staleness.resubmitted"), zero)
+        for duration in ("10s", "PT10M", "P1D", "0.5h"):
+            write(self.root, {f"{resources}-prod.properties": f"{staleness}resubmitted={duration}\n"})
+            self.assertEqual(self.retry_findings(), [], duration)
+
+    def test_a_byte_order_mark_does_not_hide_the_first_setting(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        for name, text in (("properties", "spring.modulith.events.republish-outstanding-events-on-restart=true\n"),
+                           ("yml", "spring:\n  modulith:\n    events:\n"
+                                   "      republish-outstanding-events-on-restart: true\n")):
+            write(self.root, {f"src/main/resources/application.{name}": "\ufeff" + text})
+            self.assertEqual(self.retry_findings(), [], name)
+            (self.root / f"src/main/resources/application.{name}").unlink()
+
+    def test_a_profile_is_a_development_one_when_every_alternative_needs_one(self):
+        for profile in ("dev", "development", "localhost", "ci", "ci-test", "docker-dev", "dev | test", "dev & !cloud",
+                        "dev & eu"):
+            self.assertTrue(assess.development_only(profile), profile)
+        for profile in ("prod", "latest", "cicd-prod", "prod | dev", "!dev", "!(dev | test)", "prod & !local",
+                        "!dev | test", "!prod | dev"):
+            self.assertFalse(assess.development_only(profile), profile)
+
+    def test_a_folder_named_like_a_source_file_is_skipped(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER, "src/main/java/com/acme/shop/Old.java/readme.txt": ""})
+        self.assertEqual(len(self.retry_findings()), 1)
 
     def test_a_profile_document_inside_one_file_is_a_profile(self):
         write(self.root, {**self.REGISTRY, **self.LISTENER})
