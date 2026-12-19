@@ -54,8 +54,8 @@ ARCHUNIT_STORE = "src/test/resources/archunit_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import (AREAS as INSTALLABLE, GRADLE_BUILD_FILES, RULE_METHOD, RULE_TEST_FILES,  # noqa: E402
-                           always_installed, boot_version_of, gradle_declared, installed_rule_areas,
-                           last_install_options, nullaway_stays_out, rule_area)
+                           YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, gradle_declared,
+                           installed_rule_areas, last_install_options, nullaway_stays_out, rule_area)
 import jev  # noqa: E402
 from baseline import NEVER_RECORDED, nullaway_only  # noqa: E402
 
@@ -162,6 +162,22 @@ FIXED_RULES = {
                                           "thread or a schedule, and no test names its class. A test may still prove "
                                           "its outcome without naming it: look for one that waits for the effect "
                                           "before writing a new one."),
+    "failed-events-never-retried": ("Failed events never run again", "Spring Modulith stores each event publication "
+                                    "in the database, and one whose listener failed, or whose instance died while "
+                                    "it ran, stays there: the work it stands for never happens unless something "
+                                    "resubmits it. On Spring Modulith 2, set spring.modulith.events.staleness."
+                                    "processing (longer than the slowest listener) and .published, so publications "
+                                    "a crashed instance left are marked failed, and call "
+                                    "FailedEventPublications.resubmit(...) from a scheduled job that runs on one "
+                                    "instance at a time (ShedLock, or one designated instance): two instances "
+                                    "resubmitting at once can both run the same publication (spring-modulith#1971). "
+                                    "Republish on restart and the predicate or duration overloads of "
+                                    "resubmitIncompletePublications also run events another instance is still "
+                                    "processing, so keep them to deployments of one instance; on Spring Modulith 1.x, "
+                                    "resubmit from one instance or behind a lock. An event can run twice either way, "
+                                    "so make the listeners idempotent. If the retry or the staleness setting lives in "
+                                    "a deployment file of this repository, cite that file as the guard; if it lives "
+                                    "outside the repository, the verdict is unknown, saying where."),
     "tests.cover": ("Background work to cover", "Methods of one module that run on another thread or a schedule and "
                     "that no test refers to. Find the test that proves each outcome, or write one that waits for it."),
     "tests.strengthen": ("Tests to strengthen", "Test methods of one module that assert little or nothing. Rewrite each "
@@ -427,7 +443,7 @@ def rule_catalog() -> dict[str, dict]:
                 "why": why[:1].upper() + why[1:] + ("" if why.endswith(".") or not why else ".")}
     for key, (title, why) in FIXED_RULES.items():
         area = ("null-safety" if key == "NullAway" else "modules" if key.startswith("ModuleBoundaries")
-                else "correctness" if key == "ErrorProne" else "tests" if key.startswith("test") else "comments")
+                else "correctness" if key in ("ErrorProne", "failed-events-never-retried") else "tests" if key.startswith("test") else "comments")
         catalog[key] = {"title": title, "area": area, "why": why}
     return catalog
 
@@ -1372,6 +1388,90 @@ def async_signals(project: Path, base: str) -> list[dict]:
     return findings
 
 
+EVENT_REGISTRY = re.compile(r"spring-modulith-(?:starter|events)-(?:jdbc|jpa|mongodb|neo4j)\b")
+REGISTERED_LISTENER = re.compile(r"@(?:[\w.]+\.)?(?:ApplicationModuleListener|TransactionalEventListener)\b")
+RESUBMITTER = re.compile(r"\b(FailedEventPublications|IncompleteEventPublications)\b")
+RESUBMITS = re.compile(r"(?:\.|::)\s*resubmit\w*")
+# A crashed instance leaves events it hadn't started PUBLISHED and the ones it was running PROCESSING, so both are
+# needed; a zero duration leaves that status unwatched.
+STALENESS_ON = {"spring.modulith.events.staleness.published", "spring.modulith.events.staleness.processing"}
+ZERO_DURATION = re.compile(r"(?i)(?:PT)?0+(?:\.0+)?(?:ns|us|ms|s|m|h|d)?")
+# Spring Modulith 1.x reads the key without "events".
+REPUBLISH_ON_RESTART = {"spring.modulith.events.republishoutstandingeventsonrestart",
+                        "spring.modulith.republishoutstandingeventsonrestart"}
+PLACEHOLDER_DEFAULT = re.compile(r"\$\{[^:}]*:([^}]*)\}")
+BUILD_COMMENT = {".xml": re.compile(r"<!--[\s\S]*?-->"), ".toml": re.compile(r"^[ \t]*#.*$", re.M)}
+# Only comments that start a line: "//" and "/*" also occur inside URLs and globs.
+GRADLE_COMMENT = re.compile(r"^[ \t]*(?://.*$|/\*[\s\S]*?\*/)", re.M)
+
+
+def main_config_values(project: Path) -> dict[str, str]:
+    """Every key the shipped application*.properties and .yml files set, in relaxed form (lower case, no - or _), with
+    its value."""
+    values = {}
+    for path in sorted((project / "src" / "main" / "resources").glob("application*")):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.suffix == ".properties":
+            pairs = re.findall(r"^[ \t]*([\w.\-\[\]]+)[ \t]*[=:][ \t]*(.*?)[ \t]*$", text, re.M)
+        elif path.suffix in (".yml", ".yaml"):
+            pairs, nesting = [], []
+            for line in YAML_KEY.finditer(YAML_COMMENT.sub("", text)):
+                while nesting and nesting[-1][0] >= len(line[1]):
+                    nesting.pop()
+                nesting.append((len(line[1]), line[2]))
+                pairs.append((".".join(key for _, key in nesting), line[3] or ""))
+        else:
+            continue
+        values.update((re.sub(r"[-_]", "", key.lower()), value.strip("\"'")) for key, value in pairs)
+    return values
+
+
+def build_text(path: Path) -> str:
+    """A build file with its comments blanked, lines kept, so a commented-out dependency isn't declared."""
+    return BUILD_COMMENT.get(path.suffix, GRADLE_COMMENT).sub(lambda part: "\n" * part.group(0).count("\n"),
+                                                              path.read_text(encoding="utf-8", errors="replace"))
+
+
+def event_retry_signals(project: Path) -> list[dict]:
+    """A finding when Spring Modulith stores event publications in a database and listeners use it, but nothing runs a
+    failed one again: no resubmission call and no republish on restart, or only FailedEventPublications without both
+    staleness settings, which leaves what a crashed instance held PUBLISHED or PROCESSING for good."""
+    declared = next(((path, match) for path in (project / name for name in ("pom.xml", *GRADLE_BUILD_FILES,
+                                                                            "gradle/libs.versions.toml"))
+                     if path.is_file()
+                     for match in [EVENT_REGISTRY.search(build_text(path))] if match),
+                    None)
+    if not declared:
+        return []
+    code = [JAVA_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
+            for source in (project / "src" / "main" / "java").rglob("*.java")]
+    if not any(REGISTERED_LISTENER.search(text) for text in code):
+        return []
+    resubmitters = {name for text in code if RESUBMITS.search(text) for name in RESUBMITTER.findall(text)}
+    config = main_config_values(project)
+    if "IncompleteEventPublications" in resubmitters or any(config.get(key, "").lower() == "true"
+                                                            for key in REPUBLISH_ON_RESTART):
+        return []
+    if "FailedEventPublications" in resubmitters:
+        durations = {key: PLACEHOLDER_DEFAULT.sub(r"\1", config.get(key, "")) for key in STALENESS_ON}
+        unset = sorted(key.rsplit(".", 1)[1] for key, value in durations.items() if not value or ZERO_DURATION.fullmatch(value))
+        if not unset:
+            return []
+        problem = ("events a crashed instance left never run again: set spring.modulith.events.staleness "
+                   f"{' and '.join(unset)}")
+    else:
+        problem = ("event publications are stored, but nothing resubmits one whose listener failed or whose instance "
+                   "died")
+    path, match = declared
+    line = build_text(path).count("\n", 0, match.start()) + 1
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    relative = path.relative_to(project).as_posix()
+    return [{**signal("failed-events-never-retried", "(build)", relative, line, f"{match.group(0)}: {problem}"),
+             "area": "correctness", "excerpt": "\n".join(lines[max(0, line - 3):line + 2])}]
+
+
 def test_counts(project: Path, base: str) -> dict[str, int]:
     """Test methods per module, so a fix that deletes tests to clear a finding shows up."""
     counts = Counter()
@@ -1384,7 +1484,9 @@ def test_counts(project: Path, base: str) -> dict[str, int]:
 
 def action_of(finding: dict) -> str:
     return ("fix" if finding["kind"] == "gate" or finding["rule"] in ("test-depends-on-order",
-                                                                    "whole-application-repository-test") else "encode" if finding["rule"] == "constraint-comment"
+                                                                    "whole-application-repository-test",
+                                                                    "failed-events-never-retried")
+            else "encode" if finding["rule"] == "constraint-comment"
             else "cover" if finding["rule"] == "async-code-without-test-reference"
             else "strengthen" if finding["area"] == "tests" else "prune")
 
@@ -3766,7 +3868,8 @@ def main():
         base = base_package(source)
         candidates = [] if args.judge else None
         comments, density = comment_signals(source, base, candidates)
-        signals = comments + test_signals(source, base) + async_signals(source, base)
+        signals = (comments + test_signals(source, base) + async_signals(source, base)
+                   + event_retry_signals(source))
         facts = {"boot_version": boot_version(source), "test_contexts": test_contexts(source),
                  "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
                      "*.java")), "tests": test_counts(source, base),

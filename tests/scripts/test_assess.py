@@ -345,6 +345,159 @@ class SignalTests(unittest.TestCase):
         self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("tests", "cover"))
         self.assertEqual([item["action"] for item in assess.work_items(found)], ["cover"])
 
+    REGISTRY = {"pom.xml": """\
+        <project>
+          <dependencies>
+            <dependency>
+              <artifactId>spring-modulith-starter-jdbc</artifactId>
+            </dependency>
+          </dependencies>
+        </project>
+        """}
+
+    def retry_findings(self) -> list[str]:
+        return [finding["detail"] for finding in assess.event_retry_signals(self.root)]
+
+    def resubmitter(self, uses: str):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Retry.java": f"""\
+            package com.acme.shop.orders;
+
+            class Retry {{
+                void run({uses} publications) {{
+                    publications.resubmit(options);
+                }}
+            }}
+            """})
+
+    def test_a_registry_whose_failed_events_nothing_resubmits_is_a_signal(self):
+        write(self.root, self.LISTENER)
+        self.assertEqual(self.retry_findings(), [], "without a database registry nothing is stored to retry")
+        write(self.root, self.REGISTRY)
+        found = assess.event_retry_signals(self.root)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0]["detail"].startswith("pom.xml:4: spring-modulith-starter-jdbc: event publications are "
+                                                      "stored, but nothing resubmits"), found[0]["detail"])
+        self.assertEqual((found[0]["area"], found[0]["module"], assess.action_of(found[0])),
+                         ("correctness", "(build)", "fix"))
+        self.assertIn("spring-modulith-starter-jdbc", found[0]["excerpt"])
+        self.assertIn(found[0]["rule"], assess.FIXED_RULES)
+
+    def test_a_registry_without_listeners_is_not_a_signal(self):
+        write(self.root, {**self.REGISTRY, "src/main/java/com/acme/shop/orders/Quiet.java": """\
+            package com.acme.shop.orders;
+
+            class Quiet {
+                /*
+                @TransactionalEventListener
+                void on(OrderPlaced event) {}
+                */
+            }
+            """})
+        self.assertEqual(self.retry_findings(), [])
+
+    def test_a_commented_out_registry_dependency_is_not_declared(self):
+        write(self.root, {**self.LISTENER, "pom.xml": """\
+            <project>
+              <dependencies>
+                <!--
+                <dependency><artifactId>spring-modulith-starter-jpa</artifactId></dependency>
+                -->
+                <dependency>
+                  <artifactId>spring-modulith-starter-jdbc</artifactId>
+                </dependency>
+              </dependencies>
+            </project>
+            """})
+        self.assertEqual([detail.split(": ")[0] + ": " + detail.split(": ")[1] for detail in self.retry_findings()],
+                         ["pom.xml:7: spring-modulith-starter-jdbc"])
+        write(self.root, {"pom.xml": "<project><!-- spring-modulith-starter-jdbc --></project>\n"})
+        self.assertEqual(self.retry_findings(), [])
+
+    def test_resubmitting_incomplete_publications_or_republishing_on_restart_retries_them(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        self.resubmitter("IncompleteEventPublications")
+        self.assertEqual(self.retry_findings(), [])
+        self.resubmitter("Object")
+        write(self.root, {"src/main/resources/application.properties":
+                          "spring.modulith.events.republish-outstanding-events-on-restart=false\n"})
+        self.assertEqual(len(self.retry_findings()), 1, "republishing switched off retries nothing")
+        write(self.root, {"src/main/resources/application.properties":
+                          "spring.modulith.events.republish-outstanding-events-on-restart=true\n"})
+        self.assertEqual(self.retry_findings(), [])
+        write(self.root, {"src/main/resources/application.properties":
+                          "spring.modulith.republish-outstanding-events-on-restart=true\n"})
+        self.assertEqual(self.retry_findings(), [], "Spring Modulith 1.x's key")
+
+    def test_failed_publications_resubmitted_without_staleness_leave_a_crashed_instances_events(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        self.resubmitter("FailedEventPublications")
+        self.assertTrue(self.retry_findings()[0].endswith("staleness processing and published"), self.retry_findings())
+        write(self.root, {"src/main/resources/application.yml": """\
+            spring:
+              modulith:
+                events:
+                  # staleness.processing: 5m is set per environment
+                  staleness:
+                    check-interval: 1m
+            """})
+        self.assertEqual(len(self.retry_findings()), 1, "a check interval alone doesn't switch the monitor on")
+        for setting, why in (("{published: 5m}", "flow style isn't read"),
+                             ("\n            published: 5m\n            processing: 0s", "zero is off"),
+                             ("\n            published: 5m\n            processing: ${STALE:0s}", "zero by default"),
+                             ("\n            published: 5m", "events it was running stay PROCESSING"),
+                             ("\n            processing: 5m", "events it hadn't started stay PUBLISHED"),
+                             ("\n            resubmitted: 5m", "neither status is watched")):
+            write(self.root, {"src/main/resources/application.yml":
+                              f"spring:\n  modulith:\n    events:\n          staleness: {setting}\n"})
+            self.assertEqual(len(self.retry_findings()), 1, why)
+        write(self.root, {"src/main/resources/application.yml": """\
+            spring:
+              modulith:
+                events:
+                  staleness:
+                    published: 5m
+                    processing: ${STALE:5m}
+            """})
+        self.assertEqual(self.retry_findings(), [])
+
+    def test_reading_failed_publications_without_resubmitting_retries_nothing(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER,
+                          "src/main/java/com/acme/shop/orders/Admin.java": """\
+            package com.acme.shop.orders;
+
+            class Admin {
+                int failed(FailedEventPublications publications) {
+                    return publications.findAll().size();
+                }
+            }
+            """})
+        self.assertIn("nothing resubmits", self.retry_findings()[0])
+
+    def test_a_config_folder_and_commented_gradle_dependencies_are_skipped(self):
+        write(self.root, {**self.LISTENER, "src/main/resources/application-docs/readme.txt": "",
+                          "build.gradle": """\
+            // implementation 'org.springframework.modulith:spring-modulith-starter-jpa'
+            /* implementation 'org.springframework.modulith:spring-modulith-starter-jpa'
+            */
+            """})
+        self.assertEqual(self.retry_findings(), [])
+        write(self.root, {"build.gradle": """\
+            // the event registry
+            implementation 'org.springframework.modulith:spring-modulith-starter-jdbc'
+            """})
+        self.assertTrue(self.retry_findings()[0].startswith("build.gradle:2: spring-modulith-starter-jdbc"))
+
+    def test_a_resubmitter_named_only_in_a_comment_retries_nothing(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        self.resubmitter("Object")
+        write(self.root, {"src/main/java/com/acme/shop/orders/Later.java": """\
+            package com.acme.shop.orders;
+
+            // TODO call IncompleteEventPublications from a job
+            class Later {}
+            """})
+        self.assertEqual(len(self.retry_findings()), 1)
+
     def test_a_whole_table_count_in_a_spring_test_is_a_signal(self):
         write(self.root, {
             "src/test/java/com/acme/shop/IntegrationTest.java":
