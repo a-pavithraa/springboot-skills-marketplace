@@ -345,6 +345,236 @@ class SignalTests(unittest.TestCase):
         self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("tests", "cover"))
         self.assertEqual([item["action"] for item in assess.work_items(found)], ["cover"])
 
+    REGISTRY = {"pom.xml": """\
+        <project>
+          <dependencies>
+            <dependency>
+              <artifactId>spring-modulith-starter-jdbc</artifactId>
+            </dependency>
+          </dependencies>
+        </project>
+        """}
+
+    def retry_findings(self) -> list[str]:
+        return [finding["detail"] for finding in assess.event_retry_signals(self.root)]
+
+    def resubmitter(self, uses: str, call: str = "resubmit(ResubmissionOptions.defaults())"):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Retry.java": f"""\
+            package com.acme.shop.orders;
+
+            class Retry {{
+                void run({uses} publications) {{
+                    publications.{call};
+                }}
+            }}
+            """})
+
+    def test_a_registry_whose_failed_events_nothing_resubmits_is_a_signal(self):
+        write(self.root, self.LISTENER)
+        self.assertEqual(self.retry_findings(), [], "without a database registry nothing is stored to retry")
+        write(self.root, self.REGISTRY)
+        found = assess.event_retry_signals(self.root)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0]["detail"].startswith("pom.xml:4: spring-modulith-starter-jdbc: event publications are "
+                                                      "stored, but nothing resubmits"), found[0]["detail"])
+        self.assertEqual((found[0]["area"], found[0]["module"], assess.action_of(found[0])),
+                         ("correctness", "(build)", "fix"))
+        self.assertIn("spring-modulith-starter-jdbc", found[0]["excerpt"])
+        self.assertIn(found[0]["rule"], assess.FIXED_RULES)
+
+    def test_a_registry_without_listeners_is_not_a_signal(self):
+        write(self.root, {**self.REGISTRY, "src/main/java/com/acme/shop/orders/Quiet.java": """\
+            package com.acme.shop.orders;
+
+            class Quiet {
+                /*
+                @TransactionalEventListener
+                void on(OrderPlaced event) {}
+                */
+            }
+            """})
+        self.assertEqual(self.retry_findings(), [])
+
+    def test_a_commented_out_registry_dependency_is_not_declared(self):
+        write(self.root, {**self.LISTENER, "pom.xml": """\
+            <project>
+              <dependencies>
+                <!--
+                <dependency><artifactId>spring-modulith-starter-jpa</artifactId></dependency>
+                -->
+                <dependency>
+                  <artifactId>spring-modulith-starter-jdbc</artifactId>
+                </dependency>
+              </dependencies>
+            </project>
+            """})
+        self.assertEqual([detail.split(": ")[0] + ": " + detail.split(": ")[1] for detail in self.retry_findings()],
+                         ["pom.xml:7: spring-modulith-starter-jdbc"])
+        write(self.root, {"pom.xml": "<project><!-- spring-modulith-starter-jdbc --></project>\n"})
+        self.assertEqual(self.retry_findings(), [])
+
+    def test_resubmitting_incomplete_publications_or_republishing_on_restart_retries_them(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        for call in ("resubmitIncompletePublications(event -> true)",
+                     "resubmitIncompletePublicationsOlderThan(Duration.ofMinutes(5))"):
+            self.resubmitter("IncompleteEventPublications", call)
+            self.assertEqual(self.retry_findings(), [], call)
+        self.resubmitter("Object")
+        write(self.root, {"src/main/resources/application.properties":
+                          "spring.modulith.events.republish-outstanding-events-on-restart=false\n"})
+        self.assertEqual(len(self.retry_findings()), 1, "republishing switched off retries nothing")
+        write(self.root, {"src/main/resources/application.properties":
+                          "spring.modulith.events.republish-outstanding-events-on-restart=true\n"})
+        self.assertEqual(self.retry_findings(), [])
+        write(self.root, {"src/main/resources/application.properties":
+                          "spring.modulith.republish-outstanding-events-on-restart=true\n"})
+        self.assertEqual(self.retry_findings(), [], "Spring Modulith 1.x's key")
+
+    def test_failed_publications_resubmitted_without_staleness_leave_a_crashed_instances_events(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        self.resubmitter("FailedEventPublications")
+        missing = "spring.modulith.events.staleness.published, .processing, .resubmitted"
+        self.assertTrue(self.retry_findings()[0].endswith(missing), self.retry_findings())
+        self.resubmitter("IncompleteEventPublications",
+                         "resubmitIncompletePublications(ResubmissionOptions.defaults())")
+        self.assertTrue(self.retry_findings()[0].endswith(missing), "the options overload reads failed ones only")
+        write(self.root, {"src/main/resources/application.yml": """\
+            spring:
+              modulith:
+                events:
+                  # staleness.processing: 5m is set per environment
+                  staleness:
+                    check-interval: 1m
+            """})
+        self.assertEqual(len(self.retry_findings()), 1, "a check interval alone doesn't switch the monitor on")
+        for setting, why in (("{published: 5m, processing: 5m, resubmitted: 5m}", "flow style isn't read"),
+                             ("\n            published: 5m\n            resubmitted: 5m\n            processing: 0s", "zero is off"),
+                             ("\n            published: 5m\n            resubmitted: 5m\n            processing: ${STALE:0s}", "zero by default"),
+                             ("\n            published: 5m\n            resubmitted: 5m", "PROCESSING is left"),
+                             ("\n            processing: 5m\n            resubmitted: 5m", "PUBLISHED is left"),
+                             ("\n            published: 5m\n            processing: 5m", "RESUBMITTED is left")):
+            write(self.root, {"src/main/resources/application.yml":
+                              f"spring:\n  modulith:\n    events:\n          staleness: {setting}\n"})
+            self.assertEqual(len(self.retry_findings()), 1, why)
+        write(self.root, {"src/main/resources/application.yml": """\
+            spring:
+              modulith:
+                events:
+                  staleness:
+                    published: 5m
+                    processing: ${STALE:5m}
+                    resubmission: 5m
+            """})
+        self.assertEqual(self.retry_findings(), [], "2.0 and 2.1 also read resubmission")
+
+    def test_each_profile_is_judged_with_the_base_settings_alone(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        self.resubmitter("FailedEventPublications")
+        staleness = "spring.modulith.events.staleness."
+        resources = "src/main/resources/application"
+        write(self.root, {f"{resources}.properties": f"{staleness}resubmitted=5m\n",
+                          f"{resources}-eu.properties": f"{staleness}published=5m\n",
+                          f"{resources}-prod.properties": f"{staleness}processing=5m\n"})
+        self.assertEqual(len(self.retry_findings()), 1, "two profiles don't add up to one")
+        write(self.root, {f"{resources}-prod.properties": f"{staleness}processing=5m\n{staleness}published=5m\n"})
+        self.assertEqual(self.retry_findings(), [], "prod with the base has all three")
+        write(self.root, {f"{resources}-prod.properties": "",
+                          f"{resources}-dev.properties":
+                          "spring.modulith.events.republish-outstanding-events-on-restart=true\n"})
+        self.assertEqual(len(self.retry_findings()), 1, "a development profile says nothing about production")
+
+    def test_a_profile_that_switches_a_base_setting_off_is_reported(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        self.resubmitter("FailedEventPublications")
+        staleness = "spring.modulith.events.staleness."
+        resources = "src/main/resources/application"
+        write(self.root, {f"{resources}.properties": "".join(f"{staleness}{name}=5m\n" for name in
+                                                             ("published", "processing", "resubmitted"))})
+        self.assertEqual(self.retry_findings(), [])
+        for zero in ("0", "0ms", "PT0S", "P0D", "P0DT0S"):
+            write(self.root, {f"{resources}-prod.properties": f"{staleness}resubmitted={zero}\n"})
+            self.assertTrue(self.retry_findings()[0].endswith("staleness.resubmitted"), zero)
+        for duration in ("10s", "PT10M", "P1D", "0.5h"):
+            write(self.root, {f"{resources}-prod.properties": f"{staleness}resubmitted={duration}\n"})
+            self.assertEqual(self.retry_findings(), [], duration)
+
+    def test_a_byte_order_mark_does_not_hide_the_first_setting(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        for name, text in (("properties", "spring.modulith.events.republish-outstanding-events-on-restart=true\n"),
+                           ("yml", "spring:\n  modulith:\n    events:\n"
+                                   "      republish-outstanding-events-on-restart: true\n")):
+            write(self.root, {f"src/main/resources/application.{name}": "\ufeff" + text})
+            self.assertEqual(self.retry_findings(), [], name)
+            (self.root / f"src/main/resources/application.{name}").unlink()
+
+    def test_a_profile_is_a_development_one_when_every_alternative_needs_one(self):
+        for profile in ("dev", "development", "localhost", "ci", "ci-test", "docker-dev", "dev | test", "dev & !cloud",
+                        "dev & eu"):
+            self.assertTrue(assess.development_only(profile), profile)
+        for profile in ("prod", "latest", "cicd-prod", "prod | dev", "!dev", "!(dev | test)", "prod & !local",
+                        "!dev | test", "!prod | dev"):
+            self.assertFalse(assess.development_only(profile), profile)
+
+    def test_a_folder_named_like_a_source_file_is_skipped(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER, "src/main/java/com/acme/shop/Old.java/readme.txt": ""})
+        self.assertEqual(len(self.retry_findings()), 1)
+
+    def test_a_profile_document_inside_one_file_is_a_profile(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        for profile, count in (("dev", 1), ("prod", 0)):
+            write(self.root, {"src/main/resources/application.yml": f"""\
+                spring:
+                  application:
+                    name: shop
+                ---
+                spring:
+                  config:
+                    activate:
+                      on-profile: {profile}
+                  modulith:
+                    events:
+                      republish-outstanding-events-on-restart: true
+                """})
+            self.assertEqual(len(self.retry_findings()), count, profile)
+
+    def test_reading_failed_publications_without_resubmitting_retries_nothing(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER,
+                          "src/main/java/com/acme/shop/orders/Admin.java": """\
+            package com.acme.shop.orders;
+
+            class Admin {
+                int failed(FailedEventPublications publications) {
+                    return publications.findAll().size();
+                }
+            }
+            """})
+        self.assertIn("nothing resubmits", self.retry_findings()[0])
+
+    def test_a_config_folder_and_commented_gradle_dependencies_are_skipped(self):
+        write(self.root, {**self.LISTENER, "src/main/resources/application-docs/readme.txt": "",
+                          "build.gradle": """\
+            // implementation 'org.springframework.modulith:spring-modulith-starter-jpa'
+            /* implementation 'org.springframework.modulith:spring-modulith-starter-jpa'
+            */
+            """})
+        self.assertEqual(self.retry_findings(), [])
+        write(self.root, {"build.gradle": """\
+            // the event registry
+            implementation 'org.springframework.modulith:spring-modulith-starter-jdbc'
+            """})
+        self.assertTrue(self.retry_findings()[0].startswith("build.gradle:2: spring-modulith-starter-jdbc"))
+
+    def test_a_resubmitter_named_only_in_a_comment_retries_nothing(self):
+        write(self.root, {**self.REGISTRY, **self.LISTENER})
+        self.resubmitter("Object")
+        write(self.root, {"src/main/java/com/acme/shop/orders/Later.java": """\
+            package com.acme.shop.orders;
+
+            // TODO call IncompleteEventPublications from a job
+            class Later {}
+            """})
+        self.assertEqual(len(self.retry_findings()), 1)
+
     def test_a_whole_table_count_in_a_spring_test_is_a_signal(self):
         write(self.root, {
             "src/test/java/com/acme/shop/IntegrationTest.java":
