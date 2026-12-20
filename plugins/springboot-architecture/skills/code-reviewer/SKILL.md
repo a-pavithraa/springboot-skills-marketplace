@@ -55,6 +55,8 @@ For a full review, run them in this order.
 
 Read the matching reference from Step 1 and report against it. Report the affected entry points and how a caller reaches the flaw, not only the rule it breaks.
 
+For retries, worker claims or recovery, use [Challenging recovery assumptions](references/recovery-assumptions.md). Trace one lost reply or delayed worker through to the external effect and the user's view.
+
 Whatever the references cover, check these two on any change that calls another system:
 
 - An idempotency or deduplication key sent to it is the same on every retry: built from the business fact (an invoice id plus the attempt), never a row id or timestamp that a rollback or a retry generates again. Otherwise a retry after a rollback charges, sends or books twice.

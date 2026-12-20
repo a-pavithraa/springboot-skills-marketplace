@@ -1,0 +1,36 @@
+--- a/src/main/java/example/pickup/Dispatch.java
++++ b/src/main/java/example/pickup/Dispatch.java
+@@ -2,7 +2,6 @@
+
+ import java.io.IOException;
+ import java.time.Clock;
+-import java.util.UUID;
+ import org.springframework.jdbc.core.simple.JdbcClient;
+ import org.springframework.stereotype.Service;
+
+@@ -32,9 +31,10 @@
+         long now = clock.millis();
+         db.sql("""
+                 select intent from pickup where status <> 'CONFIRMED'
++                  and (claim_until is null or claim_until <= ?)
+                 order by sequence_no fetch first row only
+                 """)
+-                .query(String.class).optional().ifPresent(intent -> deliver(intent, now));
++                .param(now).query(String.class).optional().ifPresent(intent -> deliver(intent, now));
+     }
+
+     private void deliver(String intent, long now) {
+@@ -48,10 +48,11 @@
+         }
+         try {
+             if (!carrier.recent().contains(intent)) {
+-                carrier.book(intent, UUID.randomUUID().toString());
++                carrier.book(intent, intent);
+             }
+         } catch (IOException lostReply) {
+-            db.sql("update pickup set status = 'RETRY' where intent = ?").param(intent).update();
++            db.sql("update pickup set status = 'RETRY' where intent = ? and status <> 'CONFIRMED'")
++                    .param(intent).update();
+             return;
+         }
+         db.sql("update pickup set status = 'CONFIRMED' where intent = ?").param(intent).update();

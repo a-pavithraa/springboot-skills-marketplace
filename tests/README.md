@@ -1,5 +1,9 @@
 # Testing the skills
 
+## System correctness example
+
+Run `python tests/correctness-sample/check.py` with Git, Maven and JDK 21+. The [pickup example](correctness-sample/README.md) checks the conventional suite, reproduces three planted failures with passing controls, then reruns the same assertions against a corrected copy. This is a local example, outside the harness gates and agent trials.
+
 ## Skill trials
 
 `baseline-scenarios.md` defines Scenarios 10–18. Each one runs the same task with and without a skill, in fresh sessions, and scores the result with planted bugs, PIT mutation scores or Hibernate statement counts. The recorded runs are in `baseline-results/scenario-N.md`.
