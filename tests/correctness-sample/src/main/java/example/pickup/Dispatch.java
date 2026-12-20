@@ -38,11 +38,12 @@ class Dispatch {
     }
 
     private void deliver(String intent, long now) {
+        long deadline = now + 60_000;
         int claimed = db.sql("""
                 update pickup set claim_until = ?
                 where intent = ? and status <> 'CONFIRMED' and (claim_until is null or claim_until <= ?)
                 """)
-                .params(now + 60_000, intent, now).update();
+                .params(deadline, intent, now).update();
         if (claimed == 0) {
             return;
         }

@@ -68,8 +68,6 @@ A single-instance test can't show that a counter, a cache, an in-memory limiter 
 
 For a table of deliveries claimed by a scheduled job (webhooks, an outbox), take the cases from "Outbound webhooks and outbox delivery" in `../code-reviewer/references/architecture-patterns.md`.
 
-For a lost reply, worker takeover or stalled queue, use [Replaying recovery failures](references/recovery-tests.md). Run the failing sequence beside its nearest passing control. Check the external effect separately from local completion.
-
 ## Domain rules as properties
 
 Example tests written by the agent that wrote the code test the inputs it already thought of. For calculations, value objects, state transitions, and parsing or formatting code, also state the rule that holds for every input and check it on generated inputs. Write the property from the requirement before the code. Three shapes cover most domain rules:

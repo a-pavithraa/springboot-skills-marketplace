@@ -50,10 +50,6 @@ A skill loads when a request matches its description. To force one, name it: `$c
 
 `creating-springboot-projects` and `code-reviewer` cover five architectures, simplest first: **Layered → Package-by-Module → Modular Monolith → Tomato → DDD+Hexagonal**. Start with the simplest that fits.
 
-## Checking recovery after a failure
-
-Can a worker report success while booking a pickup twice? The [system correctness guide](docs/system-correctness.md) shows how to trace a lost reply, test the nearest passing case and compare the provider's records with the database. Run the [Spring Boot example](tests/correctness-sample/README.md) with `python tests/correctness-sample/check.py`. It reproduces three defects, applies a reference correction in a temporary copy and runs the same checks again.
-
 ## The team harness
 
 One minute on a real Spring Boot app: assess, prove, guard, enforce (sped up).

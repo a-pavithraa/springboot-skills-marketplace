@@ -1,0 +1,32 @@
+name: Pickup recovery sample
+
+on:
+  pull_request:
+    paths:
+      - "tests/correctness-sample/**"
+      - ".github/workflows/correctness-sample.yml"
+  push:
+    branches: [main]
+    paths:
+      - "tests/correctness-sample/**"
+      - ".github/workflows/correctness-sample.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: tests/correctness-sample/pom.xml
+      - run: python tests/correctness-sample/check.py

@@ -2,7 +2,7 @@
 
 ## System correctness example
 
-Run `python tests/correctness-sample/check.py` with Git, Maven and JDK 21+. The [pickup example](correctness-sample/README.md) checks the conventional suite, reproduces three planted failures with passing controls, then reruns the same assertions against a corrected copy. This is a local example, outside the harness gates and agent trials.
+Run `python tests/correctness-sample/check.py` with Git, Maven and JDK 21+. The [pickup example](correctness-sample/README.md) checks three planted defects, each fix in isolation and all fixes together. CI replays it on changes to the example or its workflow.
 
 ## Skill trials
 

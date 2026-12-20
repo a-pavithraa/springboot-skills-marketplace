@@ -2,6 +2,7 @@ package example.pickup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Clock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -12,11 +13,12 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 @SpringBootTest
 @ResourceLock("pickup")
 class DispatchTests {
-    @Autowired Dispatch dispatch;
-    @Autowired LocalCarrier carrier;
+    private Dispatch dispatch;
+    private final LocalCarrier carrier = new LocalCarrier();
 
     @BeforeEach
     void reset(@Autowired JdbcClient db) {
+        dispatch = new Dispatch(db, carrier, Clock.systemUTC());
         db.sql("delete from pickup").update();
     }
 

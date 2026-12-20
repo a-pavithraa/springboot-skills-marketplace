@@ -43,7 +43,7 @@ class RecoveryScenarios {
         first.accept("parcel");
         carrier.loseNextReply(() -> {});
         first.tick();
-        assertThat(first.confirmed("parcel")).isFalse();
+        assertThat(status()).isEqualTo("RETRY");
         assertThat(carrier.bookings("parcel")).isOne();
 
         for (int i = 0; i < newer; i++) {
@@ -74,6 +74,27 @@ class RecoveryScenarios {
         first.tick();
         assertThat(carrier.bookings("parcel")).isOne();
         assertThat(first.confirmed("parcel")).as("confirmation after late failure").isEqualTo(second >= 60);
+    }
+
+    private String status() {
+        return db.sql("select status from pickup where intent = 'parcel'").query(String.class).single();
+    }
+
+    @Test
+    void lateFailureDuringTakeover() {
+        Dispatch first = workerAt(0);
+        first.accept("parcel");
+        carrier.loseNextReply(() -> {
+            // Seed the point just after the second claim commits, before its outcome is known.
+            int rows = db.sql("""
+                    update pickup set claim_until = 120000
+                    where intent = 'parcel' and claim_until = 60000 and status = 'PENDING'
+                    """).update();
+            assertThat(rows).isOne();
+        });
+        first.tick();
+        assertThat(carrier.bookings("parcel")).isOne();
+        assertThat(status()).as("in-flight replacement").isEqualTo("PENDING");
     }
 
     @Test

@@ -10,9 +10,17 @@ ROOT = Path(__file__).resolve().parent
 CONVENTIONAL = {"acceptedPickupStartsPending", "repeatedTicksBookOnce", "twoDistinctIntentsBothGetBooked"}
 CONTROLS = {"markerStillOnPage", "lateFailureBeforeExpiry", "readyWorkBehindCompletedRow"}
 FAILURES = {
+    "lateFailureDuringTakeover": '[in-flight replacement] expected: "PENDING" but was: "RETRY"',
     "markerOffPage": "[carrier bookings after lost reply] expected: 1L but was: 2L",
     "lateFailureAfterTakeover": "[confirmation after late failure] expected: true but was: false",
     "readyWorkBehindLeasedRow": "[ready pickup on next tick] expected: 1L but was: 0L",
+}
+
+
+FIXES = {
+    "key": {"markerOffPage"},
+    "owner": {"lateFailureDuringTakeover", "lateFailureAfterTakeover"},
+    "queue": {"readyWorkBehindLeasedRow"},
 }
 
 
@@ -40,18 +48,24 @@ def run(project, label, expected, failures):
 def main():
     if not shutil.which("mvn") or not shutil.which("git"):
         raise SystemExit("Install Maven and Git and set JAVA_HOME to JDK 21 or later.")
+    variants = {"conventional": (), "planted": (), **{name: (name,) for name in FIXES}, "corrected": tuple(FIXES)}
     with tempfile.TemporaryDirectory() as directory:
-        for label in ("conventional", "planted", "corrected"):
+        for label, fixes in variants.items():
             project = Path(directory) / label
             shutil.copytree(ROOT / "src", project / "src")
             shutil.copyfile(ROOT / "pom.xml", project / "pom.xml")
-            if label == "corrected":
-                source = project / "src/main/java/example/pickup/Dispatch.java"
-                source.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
-                patch = (ROOT / "reference.patch").read_bytes().replace(b"\r\n", b"\n")
+            source = project / "src/main/java/example/pickup/Dispatch.java"
+            source.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+            failures = FAILURES.copy()
+            for fix in fixes:
+                patch = (ROOT / "fixes" / f"{fix}.patch").read_bytes().replace(b"\r\n", b"\n")
                 subprocess.run(["git", "apply", "--no-index", "-"], input=patch, cwd=project, check=True)
-            expected = CONVENTIONAL if label == "conventional" else CONVENTIONAL | CONTROLS | FAILURES.keys()
-            run(project, label, expected, FAILURES if label == "planted" else {})
+                for name in FIXES[fix]:
+                    del failures[name]
+            if label == "conventional":
+                run(project, label, CONVENTIONAL, {})
+            else:
+                run(project, label, CONVENTIONAL | CONTROLS | FAILURES.keys(), failures)
 
 
 if __name__ == "__main__":

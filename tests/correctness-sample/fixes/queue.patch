@@ -1,0 +1,10 @@
+--- a/src/main/java/example/pickup/Dispatch.java
++++ b/src/main/java/example/pickup/Dispatch.java
+@@ -34,5 +34,6 @@
+                 select intent from pickup where status <> 'CONFIRMED'
++                  and (claim_until is null or claim_until <= ?)
+                 order by sequence_no fetch first row only
+                 """)
+-                .query(String.class).optional().ifPresent(intent -> deliver(intent, now));
++                .param(now).query(String.class).optional().ifPresent(intent -> deliver(intent, now));
+     }
