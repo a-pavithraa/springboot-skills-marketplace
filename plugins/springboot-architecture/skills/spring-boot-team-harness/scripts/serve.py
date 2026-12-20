@@ -10,9 +10,9 @@ REPORT.html is what assess.py wrote; report.json beside it says which causes, wo
 Served this way, the report has an Agent panel. The reader adds causes or modules (Explain, Suggest a fix, Prove it, Ask) and text they select (Annotate), writes a message, and sends; the panel shows each message as sent, seen by
 the agent, then answered. Everything lives in REPORT.conversation.jsonl, one entry a line: {seq, from: owner|agent,
 at, text, items, to}. poll prints the reader's messages it has not printed before and exits, so run it as a background
-command: it wakes the agent when the reader sends. Items: {kind: item, about: C-... | W-... | finding id | module:NAME | rule:RULE,
+command: it wakes the agent when the reader sends. Items: {kind: item, about: C-... | W-... | D-... | finding id | module:NAME | rule:RULE,
 title, intent: explain|fix|prove|question, note} and {kind: annotation, quote, where, about (or ""), note}. Only ids in the
-report are accepted, and no item is a command: Suggest a fix asks for a plan, which the reader confirms in chat.
+report or in conclusions.json's found are accepted, and no item is a command: Suggest a fix asks for a plan, which the reader confirms in chat.
 
 Local only: it listens on 127.0.0.1, the page URL carries a random token every request must repeat, and a send must
 come from the page itself (Host and Origin checked). Ported from aws-account-review's serve.py in
@@ -46,7 +46,8 @@ def files(report):
 
 
 def known_ids(report):
-    """{id: title} of every work item, finding and module in report.json beside the page."""
+    """{id: title} of every work item, finding and module in report.json beside the page, and of the problems the
+    agent found by reading, which only conclusions.json holds."""
     data = json.loads(Path(report).with_suffix(".json").read_text(encoding="utf-8"))
     known = {item["id"]: f"{item['rule']} in {item['module']} ({item['count']})" for item in data["work_items"]}
     known |= {finding["id"]: f"{finding['rule']} in {finding['module']}: {finding['detail'][:160]}"
@@ -58,6 +59,13 @@ def known_ids(report):
                          if finding["rule"].startswith("ErrorProne.")))
     known |= {f"rule:{rule}": f"rule {rule} ({count} findings)" for rule, count in rules.items()}
     known |= {entry["id"]: f"{entry['rule']}: {entry['cause']} ({entry['count']})" for entry in data.get("causes", [])}
+    conclusions = Path(report).with_name("conclusions.json")
+    if conclusions.is_file():
+        try:
+            found = json.loads(conclusions.read_text(encoding="utf-8")).get("found", [])
+        except json.JSONDecodeError:  # the agent is rewriting it: only its own ids are refused until it is done
+            found = []
+        known |= {entry["id"]: f"{entry['title']} ({entry['where']})" for entry in found}
     return known
 
 

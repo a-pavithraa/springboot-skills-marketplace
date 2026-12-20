@@ -183,6 +183,16 @@ class ServeTest(unittest.TestCase):
         self.assertIn(cause, known)
         self.assertNotIn("rule:CodeRulesTests.invented", known)
 
+    def test_a_problem_the_agent_found_by_reading_can_be_asked_about(self):
+        conclusions = self.tmp / "conclusions.json"
+        conclusions.write_text(json.dumps({"found": [{"id": "D-1", "title": "Deleting loses pets",
+                                                      "where": "src/Pet.java:39"}]}), encoding="utf-8")
+        asked = {"kind": "item", "about": "D-1", "intent": "prove", "note": ""}
+        self.assertEqual("Deleting loses pets (src/Pet.java:39)",
+                         serve.check_item(asked, serve.known_ids(self.report))["title"])
+        conclusions.write_text('{"found": [', encoding="utf-8")
+        self.assertIn(self.item, serve.known_ids(self.report))
+
     def test_poll_says_when_the_report_is_not_served(self):
         self.stop.set()
         self.thread.join(10)

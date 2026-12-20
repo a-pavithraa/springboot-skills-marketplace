@@ -1308,9 +1308,9 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('<p class="key">Code reads the current time directly, so tests can&#x27;t set it · Rule <code>', page)
             # The page leads with the agent's fixes, each with the command that hands it over, copied where it is read.
             self.assertIn('<button type="button" role="tab" id="tab-start" data-panel="start" aria-controls="start">'
-                          'Fix first<span class=c title="4 causes to fix first">4</span></button>', page)
-            self.assertIn('<p class="kicker">Fix 1 <span class="verdict-tag v-bug">Bug</span><span class="meta">',
-                          page)
+                          'Fix first<span class=c title="4 things to fix first">4</span></button>', page)
+            self.assertIn('<p class="kicker">Fix 1 <span class="verdict-tag v-bug">Bug</span> '
+                          '<span class="verdict-tag v-sure">Proven</span><span class="meta">', page)
             self.assertIn(f'</p><h2><a href="#{cause}">Inject the Clock</a></h2>', page)
             self.assertIn(f' {cause}</code><button class="primary" type="button" data-copy="fix-1">Copy</button></div>',
                           page)
@@ -1325,7 +1325,11 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('<h3 class="group" id="checked-bug">Bugs <span class="c">1</span></h3>', page)
             # Set up names the group the cause is really drawn in once the agent found a bug behind it.
             self.assertIn("In Findings under Confirmed bugs", page)
-            self.assertIn(f'<details class="checked-item" id="chk-{cause}"', page)
+            # Fix first shows the cause, so the list under it points there instead of saying it again.
+            self.assertNotIn(f'id="chk-{cause}"', page)
+            self.assertIn('<p class="small">Shown above: <a href="#fix-card-1">Fix 1</a>.</p>', page)
+            self.assertEqual(1, page.count('<details class="conclusion">'))
+            self.assertNotIn("<h2>Reviewer conclusions</h2>", page)
             self.assertIn('<details class="conclusion"><summary>Orders can&#x27;t be tested at a set time</summary>', page)
             self.assertIn('<code>src/A.java</code>', page)
             self.assertIn('"STARTERS": ["Where else is the clock read?"]', page)
@@ -1353,7 +1357,7 @@ class ApplyPanelTests(unittest.TestCase):
                 {**conclusions, "checked": [{"id": cause, "verdict": "unknown", "why": "Needs a run."}]}),
                 encoding="utf-8")
             subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
-            self.assertIn('<span class="verdict-tag v-unknown">Needs review</span>',
+            self.assertIn('<span class="verdict-tag v-unknown">Suspected</span>',
                           (folder / "report.html").read_text(encoding="utf-8"))
             (folder / "conclusions.json").write_text(json.dumps(
                 {**conclusions, "checked": [{"id": cause, "verdict": "guarded", "why": "A Clock bean.",
@@ -1399,12 +1403,118 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertEqual(1, refused.returncode)
             for problem in ("evidence W-invented is neither in report.json nor a file of the project",
                             "evidence ../outside.java is neither", "unknown field run",
-                            "first 1: item W-invented is not a cause, a work item, a finding id or a file of the project",
+                            "first 1: item W-invented is not a cause, a work item, a finding id, a found id or a file of the project",
                             "first 1: why is required", "first 2: must be an object {item, why, title}"):
                 self.assertIn(problem, refused.stderr)
             self.assertIn("No fixes recommended: 1 ruled out.", (folder / "report.html").read_text(encoding="utf-8"))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+class FoundProblemTests(unittest.TestCase):
+    """Problems the agent found by reading, which no rule points at."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        write(self.folder, {"src/A.java": "class A {}"})
+        findings = [{"id": "a1", "kind": "gate", "area": "determinism", "module": "orders",
+                     "rule": "CodeRulesTests.timeComesFromAClock", "detail": "Method <com.acme.shop.orders.A.b()> "
+                     "calls method <java.time.Instant.now()> in (A.java:3)"}]
+        self.report = {"project": "shop", "project_path": str(self.folder), "assess_script": "/h/scripts/assess.py",
+                       "report_path": str(self.folder / "report.json"), "commit": "abc",
+                       "base_package": "com.acme.shop", "generated": "now", "days": 90, "build_note": "",
+                       "test_contexts": {"spring_test_classes": 0, "distinct_contexts": 0, "dirties_context": 0},
+                       "modules": assess.summarise(findings, {}, {}, {}), "findings": findings,
+                       "work_items": assess.work_items(findings)}
+        self.cause = assess.causes(findings)[0]["id"]
+
+    @staticmethod
+    def problem(name, **fields):
+        return {"id": name, "title": f"Deleting loses {name}", "verdict": "bug", "why": "The cascade reaches it.",
+                "where": "src/A.java:1", **fields}
+
+    def conclusions(self, found, first=(), verdict="bug"):
+        return {"author": "an agent", "verdict": "Fix the deletes.", "commit": "abc",
+                "checked": [{"id": self.cause, "verdict": verdict, "why": "It decides expiry.", "where": "src/A.java:1"}],
+                "found": found, "first": [{"item": name, "why": "It loses data."} for name in first]}
+
+    def problems(self, conclusions):
+        (self.folder / "conclusions.json").write_text(json.dumps(conclusions), encoding="utf-8")
+        return assess.read_conclusions(self.folder, self.report)[1]
+
+    def page(self, conclusions):
+        self.assertEqual([], self.problems(conclusions))
+        return assess.render(self.report, conclusions)
+
+    def test_two_bugs_in_one_file_are_counted_labelled_and_handed_over_whatever_their_order(self):
+        two = [self.problem("D-1", verify="Other pets stay."), self.problem("D-2", proved="mvn test printed pets = 0")]
+        for found in (two, two[::-1]):
+            page = self.page(self.conclusions(found, ["D-1", "D-2"]))
+            self.assertIn('<b>3 confirmed bugs</b></a>, 2 of them found during code review.', page)
+            self.assertIn("Agent review: 1 of 1 causes checked: ", page)
+            self.assertIn('<h3 class="group" id="checked-bug">Bugs <span class="c">3</span></h3>', page)
+            for name, sure in (("D-1", "Confirmed"), ("D-2", "Proven")):
+                self.assertEqual(1, page.count(f'id="{name}"'))
+                card = page.split(f'id="{name}"')[1].split('data-copy="fix-')[0]
+                self.assertIn(f'v-bug">Bug</span> <span class="verdict-tag v-sure">{sure}</span>', card)
+                self.assertIn(f"<h2>Deleting loses {name}</h2>", card)
+                self.assertIn("Where: src/A.java:1 (at commit abc)", card)
+            self.assertIn("How to verify: Other pets stay.", page)
+            self.assertEqual({self.cause}, set(re.findall(r'data-full="/fix-audit \S+ ([^"]+)"', page)))
+
+    def test_a_found_bug_that_is_a_causes_bug_counts_once(self):
+        page = self.page(self.conclusions([self.problem("D-1", cause=self.cause)], ["D-1"]))
+        self.assertIn('<b>1 confirmed bug</b></a>, found during code review.', page)
+        self.assertIn("Agent review: 1 of 1 causes checked: ", page)
+        self.assertNotIn(f'id="chk-{self.cause}"', page)
+
+    def test_a_suspected_problem_is_investigated_and_not_counted_as_a_bug(self):
+        page = self.page(self.conclusions([self.problem("D-1", verdict="unknown")], ["D-1"], verdict="real"))
+        self.assertNotIn("confirmed bug", page.split("<nav")[0])
+        self.assertIn('1 other problem <a href="#checked">found during code review</a>.', page)
+        self.assertIn('v-unknown">Suspected</span>', page)
+        self.assertIn("Investigate this suspected problem; change no code.", page)
+        self.assertIn(">Copy investigation prompt</button>", page)
+
+    def test_a_found_bug_that_isnt_ranked_is_listed_and_leads_when_nothing_is(self):
+        page = self.page(self.conclusions([self.problem("D-1")], [self.cause]))
+        self.assertIn('<details class="checked-item" id="D-1"', page)
+        self.assertIn('id="D-1"', self.page(self.conclusions([self.problem("D-1")])).split('id="checked"')[0])
+
+    def test_conclusions_about_one_ranked_problem_move_into_its_card(self):
+        both = [{"title": title, "seen": "s", "why": "w", "evidence": evidence} for title, evidence in (
+            ("About one", ["D-1", "src/A.java"]), ("About two", ["D-1", self.cause]))]
+        page = self.page({**self.conclusions([self.problem("D-1")], ["D-1"]), "conclusions": both})
+        top, below = page.split("<h2>Reviewer conclusions</h2>")
+        self.assertIn("About one", top)
+        self.assertIn("About two", below)
+        self.assertNotIn("About one", below)
+
+    def test_what_is_wrong_with_found_is_named(self):
+        for found, problem in (
+                ("x", "found: a list of"),
+                ([self.problem("1")], "found 1: id is D- and a name"),
+                ([self.problem("D-1"), self.problem("D-1")], "found 2: id D-1 is used twice"),
+                ([self.problem("D-1", verdict="guarded")], "found 1: verdict must be one of bug, real, unknown"),
+                ([self.problem("D-1", where="src/B.java:1")], "found 1: where must be a file of the project"),
+                ([self.problem("D-1", title="")], "found 1: title is required"),
+                ([self.problem("D-1", cause="C-no")], "found 1: cause C-no is not a cause of this report"),
+                ([self.problem("D-1", cause=self.cause, verdict="real")], "its checked verdict must match")):
+            self.assertIn(problem, "\n".join(self.problems(self.conclusions(found))))
+        twice = self.conclusions([self.problem("D-1", cause=self.cause)], ["D-1", self.cause])
+        self.assertIn(f"first: D-1 and {self.cause} are the same problem; keep one", self.problems(twice))
+
+    def test_a_first_item_that_is_only_a_file_renders_with_a_warning_and_no_verdict(self):
+        (self.folder / "report.json").write_text(json.dumps(self.report), encoding="utf-8")
+        old = self.conclusions([], ["src/A.java"])
+        del old["found"]
+        (self.folder / "conclusions.json").write_text(json.dumps(old), encoding="utf-8")
+        done = subprocess.run([sys.executable, str(SCRIPT), "--render", str(self.folder)], capture_output=True, text=True)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("WARN: first item src/A.java is only a file", done.stderr)
+        card = (self.folder / "report.html").read_text(encoding="utf-8").split('<p class="kicker">Fix 1')[1]
+        self.assertTrue(card.startswith('<span class="meta">Found during code review</span>'), card[:200])
 
 
 class PlainWordsTests(unittest.TestCase):
