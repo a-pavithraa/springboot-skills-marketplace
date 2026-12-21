@@ -2443,6 +2443,7 @@ border:1px solid var(--line);border-radius:12px;background:var(--paper);box-shad
 .verdict-tag{font-size:11px;font-weight:600;letter-spacing:0;text-transform:none;padding:2px 9px;border-radius:999px}
 .v-real{background:var(--accent-soft);color:#1D4ED8;box-shadow:inset 0 0 0 1px var(--accent-line)}
 .v-bug{background:var(--hot-soft);color:var(--hot);box-shadow:inset 0 0 0 1px #FECACA}
+.v-sure{color:var(--muted);box-shadow:inset 0 0 0 1px var(--line-strong)}
 .v-untested,.v-unknown{background:var(--warn-soft);color:var(--signal);box-shadow:inset 0 0 0 1px var(--warn-line)}
 .v-guarded,.v-false-positive{background:#F0FDF4;color:var(--good);box-shadow:inset 0 0 0 1px #BBF7D0}
 .v-none{background:var(--paper)}
@@ -2921,7 +2922,7 @@ def source_file(report: dict, name: str) -> bool:
 
 
 VERDICTS = {"bug": "Bug", "real": "Improvement", "guarded": "Already guarded", "false-positive": "Not a problem here",
-            "unknown": "Needs review"}
+            "unknown": "Suspected"}
 KIND_LABEL = {"gate": "build rule", "signal": "potential issue"}
 ACTION_LABEL = {"fix": "fix", "encode": "enforce with a test", "strengthen": "strengthen the test",
                 "prune": "remove comments", "cover": "write the test", "record": "record as known"}
@@ -2938,6 +2939,55 @@ def review_of(check: dict | None) -> str:
         return "ruled-out" if check.get("proved") else "untested"
     return {"false-positive": "ruled-out", "unknown": "open"}.get(verdict, verdict)
 LARGEST_TO_CHECK = 5
+# What a problem the agent found by reading can be: one it ruled out is left out of the file.
+FOUND_VERDICTS = ("bug", "real", "unknown")
+
+
+def only_a_file(report: dict, conclusions: dict) -> list[str]:
+    """The first items that name a file and nothing else: the page can't count one as a bug or give it an id."""
+    ids = ({item["id"] for item in report["work_items"]} | {entry["id"] for entry in causes(report["findings"])}
+           | {finding["id"] for finding in report["findings"]} | {entry["id"] for entry in conclusions.get("found", [])})
+    return [entry["item"] for entry in conclusions.get("first", []) if entry["item"] not in ids]
+
+
+def found_problems(report: dict, data: dict, checked: list, cause_ids: set[str]) -> tuple[set[str], list[str]]:
+    """The ids of the problems the agent found by reading, which no rule points at, and what is wrong with them."""
+    found = data.get("found", [])
+    if not isinstance(found, list):
+        return set(), ["found: a list of {id, title, verdict, why, where}"]
+    verdicts = {entry.get("id"): entry.get("verdict") for entry in checked if isinstance(entry, dict)}
+    ids, linked, problems = set(), set(), []
+    for number, entry in enumerate(found, 1):
+        if not isinstance(entry, dict):
+            problems.append(f"found {number}: must be an object")
+            continue
+        problems += [f"found {number}: unknown field {key}" for key in
+                     sorted(set(entry) - {"id", "title", "verdict", "why", "where", "proved", "verify", "cause"})]
+        name = str(entry.get("id", ""))
+        if not re.fullmatch(r"D-[A-Za-z0-9-]+", name):
+            problems.append(f"found {number}: id is D- and a name you keep for this problem, such as D-1")
+        elif name in ids:
+            problems.append(f"found {number}: id {name} is used twice")
+        ids.add(name)
+        problems += [f"found {number}: {field} is required" for field in ("title", "why")
+                     if not (isinstance(entry.get(field), str) and entry[field].strip())]
+        problems += [f"found {number}: {field}, when given, is text" for field in ("proved", "verify")
+                     if field in entry and not (isinstance(entry[field], str) and entry[field].strip())]
+        if entry.get("verdict") not in FOUND_VERDICTS:
+            problems.append(f"found {number}: verdict must be one of {', '.join(FOUND_VERDICTS)}")
+        if not source_file(report, re.sub(r":\d+$", "", str(entry.get("where", "")))):
+            problems.append(f"found {number}: where must be a file of the project, path:line, that shows the problem")
+        if "cause" in entry:
+            cause = entry["cause"]
+            if cause not in cause_ids:
+                problems.append(f"found {number}: cause {cause} is not a cause of this report")
+            elif cause in linked:
+                problems.append(f"found {number}: cause {cause} is already another entry's")
+            elif verdicts.get(cause) != entry.get("verdict"):
+                problems.append(f"found {number}: cause {cause} is the same problem, so its checked verdict must match")
+            else:
+                linked.add(cause)
+    return ids, problems
 
 
 def must_check(report: dict) -> list[str]:
@@ -2966,7 +3016,7 @@ def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
     items = {item["id"] for item in report["work_items"]} | {entry["id"] for entry in causes(report["findings"])}
     known = items | {f["id"] for f in report["findings"]} | {f["rule"] for f in report["findings"]}
     problems = [f"unknown field {key}" for key in sorted(set(data) - {"author", "verdict", "conclusions", "first",
-                                                                       "questions", "checked", "commit"})]
+                                                                       "questions", "checked", "commit", "found"})]
     checked = data.get("checked", [])
     if not isinstance(checked, list):
         problems.append("checked: a list of {id, verdict, why, where}")
@@ -2977,7 +3027,8 @@ def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
             problems.append(f"checked {number}: must be an object")
             continue
         problems += [f"checked {number}: unknown field {key}" for key in sorted(set(entry) - {"id", "verdict", "why",
-                                                                                               "where", "proved"})]
+                                                                                               "where", "proved",
+                                                                                               "verify"})]
         if entry.get("id") not in cause_ids:
             problems.append(f"checked {number}: id {entry.get('id')} is not a cause of this report")
         if entry.get("verdict") not in VERDICTS:
@@ -2989,6 +3040,11 @@ def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
             problems.append(f"checked {number}: where must be a file of the project, path:line, that shows the verdict")
         if "proved" in entry and not (isinstance(entry["proved"], str) and entry["proved"].strip()):
             problems.append(f"checked {number}: proved is the command you ran and what it printed")
+        if "verify" in entry and not (isinstance(entry["verify"], str) and entry["verify"].strip()):
+            problems.append(f"checked {number}: verify is how to tell that a fix worked")
+    found_ids, wrong = found_problems(report, data, checked, cause_ids)
+    problems += wrong
+    known |= found_ids
     done = {entry.get("id") for entry in checked if isinstance(entry, dict)}
     problems += [f"checked: no verdict for {name}; every runtime cause and the {LARGEST_TO_CHECK} largest need one "
                  "(unknown is a verdict)" for name in must_check(report) if name not in done]
@@ -3018,14 +3074,18 @@ def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
             problems.append(f"first {number}: must be an object {{item, why, title}}")
             continue
         item = entry.get("item")
-        if item not in items | findings and not source_file(report, re.sub(r":\d+$", "", str(item))):
-            problems.append(f"first {number}: item {item} is not a cause, a work item, a finding id or a file of the "
-                            "project")
+        if item not in items | findings | found_ids and not source_file(report, re.sub(r":\d+$", "", str(item))):
+            problems.append(f"first {number}: item {item} is not a cause, a work item, a finding id, a found id or a "
+                            "file of the project")
         if not str(entry.get("why", "")).strip():
             problems.append(f"first {number}: why is required: why this goes first")
         problems += [f"first {number}: unknown field {key}" for key in sorted(set(entry) - {"item", "why", "title"})]
         if "title" in entry and not (isinstance(entry["title"], str) and entry["title"].strip()):
             problems.append(f"first {number}: title, when given, is the action in a few words")
+    ranked = [entry.get("item") for entry in first if isinstance(entry, dict)]
+    problems += [f"first: {entry['id']} and {entry['cause']} are the same problem; keep one"
+                 for entry in ([] if wrong else data.get("found", []))
+                 if entry.get("cause") in ranked and entry["id"] in ranked]
     questions = data.get("questions", [])
     if not isinstance(questions, list) or len(questions) > 3 or not all(isinstance(q, str) for q in questions):
         problems.append("questions: at most three strings")
@@ -3113,6 +3173,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     rule_counts = Counter(entry["area"] for key, entry in catalog.items() if key not in FIXED_RULES)
     items = {item["id"]: item for item in report["work_items"]}
     checks = {entry["id"]: entry for entry in conclusions.get("checked", [])}
+    found = {entry["id"]: entry for entry in conclusions.get("found", [])}
 
     def harm_of(entry: dict) -> str:
         """A cause's row: Confirmed bugs once the agent found one behind it, else its rule's area."""
@@ -3159,7 +3220,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             return ""
         key = verdict_key(check)
         label = "Untested guard" if key == "untested" else VERDICTS[check["verdict"]]
-        return f'<span class="verdict-tag v-{key}">{label}</span>'
+        sure = {True: "Proven", False: "Confirmed"}[bool(check.get("proved"))] if key == "bug" else ""
+        return (f'<span class="verdict-tag v-{key}">{label}</span>'
+                + (f' <span class="verdict-tag v-sure">{sure}</span>' if sure else ""))
 
     def short_path(where: str) -> str:
         """The last three parts of a path, the whole of it in the tooltip: the file name is what a reader looks for."""
@@ -3174,6 +3237,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             return ""
         where = f' {short_path(check["where"])}' if check.get("where") else ""
         notes = f'<p class="checked"><b>Checked:</b> {inline(check["why"])}{where}</p>'
+        if check.get("verify"):
+            notes += f'<p class="checked"><b>To verify a fix:</b> {inline(check["verify"])}</p>'
         if check.get("proved"):
             return notes + f'<p class="checked"><b>Proved:</b> {inline(check["proved"])}</p>'
         if check["verdict"] == "guarded":
@@ -3190,6 +3255,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                    key=lambda entry: (tier.get(checks.get(entry["id"], {}).get("verdict"), 2), -entry["modules"][module]))
 
     def evidence_link(name: str) -> str:
+        if name in found:
+            return f'<a href="#{name}">{inline(found[name]["title"])}</a>'
         if name in cause_by_id:
             entry = cause_by_id[name]
             return f'<a href="#{name}">{html.escape(cause_label(entry))} ({entry["count"]})</a>'
@@ -3212,18 +3279,42 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         title_html, verdict = (inline(lead.group(1)), lead.group(2) or "") if lead else (inline(verdict), "")
         # The status line carries the counts the claim gave, so the header keeps only the agent's words.
         deck = ""
+    def rests_on(entry: dict) -> set[str]:
+        """The causes and found problems a conclusion's evidence names; a file supports a claim without being one."""
+        named = set()
+        for name in entry["evidence"]:
+            if name in found:
+                named.add(found[name].get("cause", name))
+            elif name in cause_by_id:
+                named.add(name)
+            elif name in items:
+                named.update(home[finding] for finding in items[name]["findings"])
+            elif name in home:
+                named.add(home[name])
+            else:
+                named.update(cause["id"] for cause in grouped if cause["rule"] == name)
+        return named
+
+    # A conclusion about one problem is drawn in that problem's Fix first card, so the tab says it once.
+    inside: dict[str, list[str]] = defaultdict(list)
+    ranked = {found[name].get("cause", name) if name in found else name if name in cause_by_id else
+              card_of(name) if name in items or name in home else None
+              for name in (entry["item"] for entry in conclusions.get("first", []))}
+    ranked = {name for name in ranked if name and review_of(checks.get(name)) != "ruled-out"}
     if conclusions:
-        blocks = []
+        blocks, drawn = [], 0
         for entry in conclusions.get("conclusions", []):
             # Collapsed: the titles read as a list, and each opens on what was seen and why it matters.
             fields = [("Seen", inline(entry["seen"])), ("Why it matters", inline(entry["why"]))]
             if entry.get("unknown"):
                 fields.append(("Not known", inline(entry["unknown"])))
             if entry.get("check"):
-                check_id = f"check-{len(blocks)}"
+                check_id = f"check-{drawn}"
                 fields.append(("To check", f'<span class="check"><code id="{check_id}">{html.escape(entry["check"])}'
                                            f'</code><button type="button" data-copy="{check_id}">Copy</button></span>'))
-            blocks.append(
+            drawn += 1
+            about_one = rests_on(entry)
+            (inside[min(about_one)] if len(about_one) == 1 and about_one <= ranked else blocks).append(
                 f'<details class="conclusion"><summary>{inline(entry["title"])}</summary><dl>'
                 + "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in fields)
                 + '</dl><p class="evidence">Evidence: ' + ", ".join(evidence_link(name) for name in entry["evidence"])
@@ -3259,8 +3350,13 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                     f'{inline(named) if named else html.escape(clip(shorten(finding["detail"]), 100))}</a>',
                     f'{html.escape(title(finding))} in {html.escape(finding["module"])}', home[name],
                     checks.get(home[name], {}).get("where", ""))
-        return (f'<code class="what">{inline(named) if named else html.escape(name)}</code>',
-                "found by reading the code; no check here points at it", None, name)
+        if name in found:
+            cause = found[name].get("cause")
+            return (inline(named or found[name]["title"]),
+                    "Found during code review" + (f', and by the rule behind <a href="#{cause}">{cause}</a>' if cause
+                                                  else ""), name, found[name]["where"])
+        return (inline(named) if named else f'<code class="what">{html.escape(name)}</code>',
+                "Found during code review", None, name)
 
     report_path = report.get("report_path", "report.json")
 
@@ -3272,33 +3368,60 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'/fix-audit {html.escape(shown)} {card_id}</code>'
                 f'<button class="primary" type="button" data-copy="fix-{slot}">Copy</button></div>')
 
+    def prompt_command(entry: dict, slot: str) -> str:
+        """What hands a found problem to an agent: /fix-audit takes only the report's ids, so this says it in words."""
+        suspected = entry["verdict"] == "unknown"
+        lines = [("Investigate this suspected problem; change no code." if suspected else "Fix this problem."), "",
+                 f"Problem: {entry['title']}", f"Where: {entry['where']} (at commit {report['commit']})",
+                 f"What the review found: {entry['why']}"]
+        if entry.get("proved"):
+            lines.append(f"Already shown by a run: {entry['proved']}")
+        if entry.get("verify"):
+            lines.append(f"How to verify: {entry['verify']}")
+        lines += ["", ("Look for a safeguard that already prevents it and cite its file and line. If there is none, "
+                       "reproduce the failure with a test. Report the command, what it printed and what you could not "
+                       "check." if suspected else
+                       "Check that the code still matches this. Write a test that fails because of the problem, make "
+                       "the smallest change that fixes it, and run the test and the build. Report the commands and "
+                       "what they printed.")]
+        kind = "investigation" if suspected else "fix"
+        return (f'<div class="cmd"><code id="fix-{slot}" data-full="{html.escape(chr(10).join(lines))}">'
+                f'{"Investigate" if suspected else "Fix"} {entry["id"]}: {html.escape(clip(entry["title"], 70))}</code>'
+                f'<button class="primary" type="button" data-copy="fix-{slot}">Copy {kind} prompt</button></div>')
+
     def fix_card(number: int, name: str, why: str, named: str) -> str:
         """One thing to fix: what, why, what the agent checked or proved, the command, and the code it points at."""
         what, how, card_id, where = step(name, named)
-        check = checks.get(card_id or "")
+        check = found.get(name) or checks.get(card_id or "")
+        command = prompt_command(check, str(number)) if name in found else fix_command(card_id or "", str(number))
+        concluded_here = "".join(inside.pop(found.get(name, {}).get("cause", card_id), []))
+        anchor = f' id="{name}"' if name in found else ""
         tag = verdict_tag(check)
         heading = re.sub(r'^<(a|code) class="what"', r'<\1', what)
         asked = about(card_id, f"Fix {number}: {named or card_id}", named or card_id) if card_id else ""
         notes = checked_notes(check)
         code = excerpt(report, where)
-        return (f'<div class="lead-card{"" if code else " solo"}" {asked}><div class="lead-text"><p class="kicker">Fix {number}'
+        return (f'<div class="lead-card{"" if code else " solo"}"{anchor} {asked}><div class="lead-text" id="fix-card-{number}"><p class="kicker">Fix {number}'
                 f'{" " + tag if tag else ""}<span class="meta">{how}</span>'
                 + (f'<code class="cid">{card_id}</code>' if card_id else "") + f'</p><h2>{heading}</h2>'
                 + (f'<p>{inline(why)}</p>' if why else "") + (f'<div class="callout">{notes}</div>' if notes else "")
-                + (f'<div class="act-row">{fix_command(card_id, str(number))}{agent_acts(("explain", "prove"))}</div>'
+                + concluded_here + (f'<div class="act-row">{command}{agent_acts(("explain", "prove"))}</div>'
                    if card_id else "") + f'</div>{code}</div>')
 
     chosen = [(entry["item"], entry["why"], entry.get("title", "")) for entry in conclusions.get("first", [])]
     picked_by = ("Picked by the agent, most important first." if chosen
                  else "Worst harm first, until the agent ranks them.")
-    paste = (' Copy a command and paste it into Claude Code, or Codex with <code>$fix-audit</code>; the '
+    paste = (' Copy a command or prompt and paste it into Claude Code, or Codex with <code>$fix-audit</code>; the '
              '<code>fix-audit</code> skill comes with the harness.')
     def ruled_out(card_id: str | None) -> bool:
         """A proven guard or a false positive: nothing to fix, so it is never offered as a fix."""
         return review_of(checks.get(card_id or "")) == "ruled-out"
 
     if not chosen:
-        chosen = [(entry["id"], "", "") for entry in grouped if not ruled_out(entry["id"])][:3]
+        linked = {entry.get("cause") for entry in found.values()}
+        chosen = ([(name, "", "") for name in sorted(found, key=lambda name: FOUND_VERDICTS.index(found[name]["verdict"]))]
+                  + [(entry["id"], "", "") for entry in grouped
+                     if not ruled_out(entry["id"]) and entry["id"] not in linked])[:3]
     chosen = [pick for pick in chosen if not ruled_out(step(pick[0], pick[2])[2])]
     checked_count = sum(1 for entry in grouped if entry["id"] in checks)
     still_open = len(grouped) - checked_count
@@ -3321,15 +3444,39 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 + (fix_command(name, "c-" + name) if check["verdict"] in ("bug", "real", "unknown") else "")
                 + f'<a href="#{name}">See the {found}</a>{agent_acts(("explain", "prove"))}</div></details>')
 
+    def found_item(entry: dict) -> str:
+        """A problem the agent found by reading that isn't among the first to fix."""
+        name = entry["id"]
+        return (f'<details class="checked-item" id="{name}" {about(name, entry["title"], entry["title"])}>'
+                f'<summary><b>{inline(entry["title"])}</b><span class="how">{step(name)[1]}</span></summary>'
+                f'<div class="callout">{checked_notes(entry)}</div><div class="act-row">{prompt_command(entry, name)}'
+                f'{agent_acts(("explain", "prove"))}</div></details>')
+
     verdict_groups = [(key, label) for key, label in (
         ("bug", "Bugs"), ("real", "Worth fixing"), ("untested", "Guards awaiting proof"),
         ("guarded", "Proven guards"), ("false-positive", "Not a problem here"), ("unknown", "Needs a closer look"))]
     checked_by = {key: [entry for entry in grouped if entry["id"] in checks and verdict_key(checks[entry["id"]]) == key]
                   for key, _ in verdict_groups}
-    checked_html = "".join(
-        f'<h3 class="group" id="checked-{key}">{label} <span class="c">{len(checked_by[key])}</span></h3>'
-        + "".join(checked_item(entry) for entry in checked_by[key])
-        for key, label in verdict_groups if checked_by[key]) or (
+    # A found problem and the cause it names are one, drawn as the found one; what Fix first shows is only pointed at.
+    fix_of = {}
+    for number, (name, _, _) in enumerate(chosen, 1):
+        shown = found[name].get("cause", name) if name in found else step(name)[2]
+        fix_of.setdefault(shown, number)
+    same = {entry["cause"] for entry in found.values() if entry.get("cause")}
+
+    def group_html(key: str, label: str) -> str:
+        members = ([(entry.get("cause", entry["id"]), found_item(entry)) for entry in found.values()
+                    if entry["verdict"] == key]
+                   + [(entry["id"], checked_item(entry)) for entry in checked_by[key] if entry["id"] not in same])
+        if not members:
+            return ""
+        above = ", ".join(f'<a href="#fix-card-{number}">Fix {number}</a>'
+                          for number in sorted(fix_of[name] for name, _ in members if name in fix_of))
+        return (f'<h3 class="group" id="checked-{key}">{label} <span class="c">{len(members)}</span></h3>'
+                + (f'<p class="small">Shown above: {above}.</p>' if above else "")
+                + "".join(body for name, body in members if name not in fix_of))
+
+    checked_html = "".join(group_html(key, label) for key, label in verdict_groups) or (
         '<p>No cause has been checked against the code yet. Ask the agent to check the ones the run named.</p>')
 
     classes = report.get("main_classes", 0)
@@ -3672,6 +3819,15 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     signals = len(report["findings"]) - len(gates)
     found_line = (f'{len(report["findings"])} findings in {len(grouped)} {"cause" if len(grouped) == 1 else "causes"}: '
                   f'{len(gates)} from the build\'s rules, {signals} read from the code.')
+    bugs = len(checked_by["bug"]) + sum(1 for entry in found.values()
+                                        if entry["verdict"] == "bug" and not entry.get("cause"))
+    read_bugs = sum(1 for entry in found.values() if entry["verdict"] == "bug")
+    others = len(found) - read_bugs
+    found_status = "" if not found else '<p class="status">' + " ".join(filter(None, (
+        f'<a href="#checked-bug"><b>{bugs} confirmed {"bug" if bugs == 1 else "bugs"}</b></a>'
+        + ((f", {read_bugs} of them" if read_bugs < bugs else ",") + " found during code review." if read_bugs else ".") if bugs else "",
+        f'{others} other {"problem" if others == 1 else "problems"} <a href="#checked">found during code review</a>.'
+        if others else ""))) + "</p>"
     if checked_count:
         status = (f'<p class="status">Agent review: {checked_count} of {len(grouped)} causes checked: '
                   + " · ".join(f'<a href="#checked-{key}">{status_part(key, label)}</a>'
@@ -3681,6 +3837,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     else:
         status = ('<p class="status">Agent review: not started. <a href="#causes?review=open">See the causes</a>. '
                   f'<span class="small">{html.escape(found_line)}</span></p>')
+    status = found_status + status
 
     test_rules = {group: defaultdict(list) for group in TEST_GROUPS}
     for entry in (entry for entry in grouped if HARM_OF[entry["area"]] == "t4"):
@@ -3777,10 +3934,13 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                   f'<table><tbody>{blind_rows}</tbody></table>{build_output}')
     start_body = (f'{fixes}<h2 id="checked">What the agent checked</h2><p class="lead">Each cause the agent read the code '
                   'behind, in its words. Open one for what it read, what a run proved, and the command that hands it to '
-                  f'an agent.</p>{checked_html}<div class="brief"><h2>Reviewer conclusions</h2>{concluded}</div>')
+                  f'an agent.</p>{checked_html}<div class="brief">{"<h2>Reviewer conclusions</h2>" if verdict or not conclusions or blocks else ""}'
+                  f'{concluded}</div>')
     panels = (panel("start", "Fix first", picked_by + paste, start_body)
               + panel("causes", "Findings", f"{total} findings in {len(grouped)} causes, worst harm first. Filter, search, "
-                      "or hand several to an agent.", causes_body)
+                      "or hand several to an agent."
+                      + (f' {len(found)} more found during code review {"is" if len(found) == 1 else "are"} under '
+                         '<a href="#start">Fix first</a>.' if found else ""), causes_body)
               + panel("tests", "Tests", "Tests that may not catch a bug, and what makes the suite slow.", tests_panel)
               + panel("modules", "Modules", "Which module to start with, and the cause to fix there first. Click a "
                       "module to see its causes.", modules_body)
@@ -3788,7 +3948,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
               + panel("blind", "Limits", "What this assessment read, and what it could not. Nothing here is a pass.",
                       blind_body))
     # Each badge counts one thing, named in its tooltip; Tests' observations aren't causes, so it has none.
-    tabs = [("start", "Fix first", len(chosen), "causes to fix first"), ("causes", "Findings", len(grouped), "causes"),
+    tabs = [("start", "Fix first", len(chosen), "things to fix first"), ("causes", "Findings", len(grouped), "causes"),
             ("tests", "Tests", "", ""), ("modules", "Modules", len(ranked_rows) + len(quiet), "modules"),
             ("apply", "Set up", "", ""), ("blind", "Limits", len(blind) + len(skipped) + len(todo), "limits")]
     nav = "".join(f'<button type="button" role="tab" id="tab-{key}" data-panel="{key}" aria-controls="{key}">{label}'
@@ -3871,6 +4031,9 @@ def main():
             sys.exit("ERROR: conclusions.json was not used:\n  " + "\n  ".join(problems))
         (folder / "report.html").write_text(render(report, conclusions), encoding="utf-8")
         print(f"Report: {(folder / 'report.html').resolve()}")
+        for item in only_a_file(report, conclusions):
+            print(f"WARN: first item {item} is only a file, so the page can't count it as a bug. Add it to found, with a "
+                  "verdict, and name its id in first.", file=sys.stderr)
         return
     if not args.project:
         parser.error("the project is required, unless --render")
