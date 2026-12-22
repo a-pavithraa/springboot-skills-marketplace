@@ -123,6 +123,12 @@ SEEDED_TESTS = {"IntegrationTest.java": "integration-test-annotation.java",
 # A test configuration the team already shares: a composed annotation or abstract base class, or declared containers.
 SHARED_SPRING_TEST = re.compile(r"@(?:SpringBootTest|DataJpaTest|DataJdbcTest|JdbcTest)\b[\s\S]*?"
                                 r"(?:@interface|abstract\s+class)\s+(\w+)")
+# The application test Initializr generates with Testcontainers, while nobody has edited it: its own @Import breaks the
+# rule that Spring tests share one configuration.
+INITIALIZR_TEST = re.compile(r"@Import\(TestcontainersConfiguration\.class\)\s*@SpringBootTest(\s+class \w+\s*\{\s*"
+                             r"@Test\s+void contextLoads\(\)\s*\{\s*\}\s*\}\s*)\Z")
+INITIALIZR_IMPORTS = re.compile(r"^import org\.springframework\.(?:boot\.test\.context\.SpringBootTest"
+                                r"|context\.annotation\.Import);\n", re.M)
 # A container declared as a bean: @Bean and @ServiceConnection on one method, in either order.
 CONTAINER_BEAN = re.compile(r"@Bean\b(?:\s*@\w+(?:\([^)]*\))?)*\s*@ServiceConnection\b"
                             r"|@ServiceConnection\b(?:\([^)]*\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*@Bean\b")
@@ -1167,7 +1173,12 @@ def seed_test_configuration(project: Path, test_dir: Path, declared: str,
     if not driver:
         return {}, [], ""
     sources = sorted((project / "src" / "test" / "java").rglob("*.java")) if (project / "src/test/java").is_dir() else []
+    generated = {source: text for source in sources if source.parent == project / test_dir
+                 and INITIALIZR_TEST.search(text := source.read_text(encoding="utf-8", errors="replace"))}
+    initializr_containers = project / test_dir / "TestcontainersConfiguration.java"
     for source in sources:
+        if generated and source == initializr_containers:
+            continue
         text = TEXT_OR_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
         shared = SHARED_SPRING_TEST.search(text)
         taken = source.relative_to(project).as_posix() in {(test_dir / name).as_posix() for name in SEEDED_TESTS}
@@ -1198,7 +1209,12 @@ def seed_test_configuration(project: Path, test_dir: Path, declared: str,
                 "database and its @Sql line (writing-springboot-tests: reset.sql), or each test's rows reach the next")
     if reset:
         files["src/test/resources/sql/reset.sql"] = reset
+    for source, text in generated.items():
+        files[source.relative_to(project).as_posix()] = INITIALIZR_IMPORTS.sub(
+            "", INITIALIZR_TEST.sub(r"@IntegrationTest\1", text))
     for name, asset in SEEDED_TESTS.items():
+        if name == "TestcontainersConfiguration.java" and initializr_containers.exists():
+            continue
         text = (WRITING_TESTS_ASSETS / asset).read_text(encoding="utf-8").replace("{{PACKAGE}}", base_package)
         if name == "TestcontainersConfiguration.java":
             text = (text.replace("org.testcontainers.postgresql.PostgreSQLContainer", container)
@@ -1630,7 +1646,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             text = keep_rules(text, test.removesuffix(".java"), frozenset(AREAS), BOOT4_ONLY_RULES)
         changes.own((test_dir / test).as_posix(), text, ASSETS / "tests" / test)
     for relative, text in seeded.items():
-        changes.write(relative, text, "added")
+        changes.write(relative, text, "patched" if (project / relative).exists() else "added")
     if seed_note:
         changes.lines.append(seed_note)
     if rule_areas is not None and set(AREAS) - rule_areas - {"modules", "null-safety"}:
