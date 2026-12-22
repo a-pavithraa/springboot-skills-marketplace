@@ -27,8 +27,8 @@ import re
 import sys
 from pathlib import Path
 
-# Newest Spring Boot minor line (checked 2026-10-21)
-CURRENT_BOOT = (4, 1)
+# Newest Spring Boot minor line (checked 2026-12-22)
+CURRENT_BOOT = (4, 2)
 # The placeholders used in assets/ (SKILL.md, "Placeholder convention"). Only these
 # count: a Taskfile.yml, for one, can hold Go template syntax such as {{else}}.
 PLACEHOLDER_RE = re.compile(r"\{\{(PACKAGE|MODULE|NAME|TYPE|FIELD|TABLE_NAME|TABLE|PROJECT_NAME|name)\}\}")

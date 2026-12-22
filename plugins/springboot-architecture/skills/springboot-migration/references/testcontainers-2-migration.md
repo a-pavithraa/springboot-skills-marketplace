@@ -1,6 +1,6 @@
 # Testcontainers 1.x → 2.x Migration
 
-Official: [2.0.0 release notes](https://github.com/testcontainers/testcontainers-java/releases/tag/2.0.0), [OpenRewrite recipe](https://docs.openrewrite.org/recipes/java/testing/testcontainers/testcontainers2migration). Checked against Testcontainers 2.0.5 (the version Boot 4.1.1 manages) on 2026-10-17.
+Official: [2.0.0 release notes](https://github.com/testcontainers/testcontainers-java/releases/tag/2.0.0), [OpenRewrite recipe](https://docs.openrewrite.org/recipes/java/testing/testcontainers/testcontainers2migration). Checked against Testcontainers 2.0.5 (the version Boot 4.1.1 and 4.2.1 manage) on 2026-10-17.
 
 Boot 4 manages Testcontainers 2 versions, so this migration is part of the Boot 4 upgrade when the project uses Testcontainers.
 

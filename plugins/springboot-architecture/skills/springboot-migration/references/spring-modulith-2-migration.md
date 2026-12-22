@@ -9,17 +9,25 @@ Official: [Spring Modulith Reference](https://docs.spring.io/spring-modulith/ref
 | 3.x | 1.x |
 | 4.0 | 2.0.x |
 | 4.1 | 2.1.x |
+| 4.2 | 2.2.x |
 
 Upgrade Boot first, then Modulith, in the same release. Import the BOM:
 
 ```xml
 <properties>
-    <spring-modulith.version>2.1.0</spring-modulith.version>
+    <spring-modulith.version>2.2.0</spring-modulith.version>
 </properties>
 <!-- dependencyManagement: org.springframework.modulith:spring-modulith-bom:${spring-modulith.version}, type pom, scope import -->
 ```
 
 Starter names (`spring-modulith-starter-core`, `-jdbc`, `-jpa`, `-mongodb`, `-neo4j`, `-test`) do not change.
+
+### From 2.1 to 2.2
+
+The event publication schemas are the same files in both versions, so there is no table to migrate. What changes:
+
+- A transactional listener's publication is now completed inside the listener's transaction, just before it commits. `spring.modulith.events.completion=in-interceptor` restores completion after the listener has finished.
+- Removed keys: `spring.modulith.republish-outstanding-events-on-restart` (use `spring.modulith.events.republish-outstanding-events-on-restart`) and `spring.modulith.events.staleness.resubmission`. The misspelt `spring.modulith.events.staleness.check-intervall` is now `check-interval`.
 
 ---
 
@@ -128,7 +136,7 @@ The application user needs `USAGE` on the schema and read/write rights on the ta
 
 ## Checklist
 
-- [ ] Boot 4.1 migration done; Modulith BOM 2.1.x
+- [ ] Boot 4.2 migration done; Modulith BOM 2.2.x
 - [ ] Registry type known (JDBC/JPA/MongoDB/Neo4j)
 - [ ] JDBC/JPA: migration adds the three columns and backfills `PUBLISHED`/`COMPLETED`; archive table too if used
 - [ ] Or: `use-legacy-structure=true`, with a follow-up task for the migration

@@ -20,7 +20,7 @@ Spring Boot 4 (built on Spring Framework 7; Java 17 minimum) includes six major 
 
 ## 1. RestTestClient - Modern REST Testing
 
-**Recommended new HTTP test client.** `TestRestTemplate` is not deprecated, but `@SpringBootTest` no longer auto-provides it in Boot 4 — opt in via `@AutoConfigureTestRestTemplate` to keep existing tests, or migrate to `RestTestClient` for new ones.
+**Recommended new HTTP test client.** `TestRestTemplate` is deprecated since Boot 4.2, and `@SpringBootTest` no longer auto-provides it in Boot 4 — opt in via `@AutoConfigureTestRestTemplate` to keep existing tests, or migrate to `RestTestClient` for new ones.
 
 **Benefits:**
 - Fluent, readable API for integration tests
@@ -566,7 +566,7 @@ Boot 4 uses modular starters. Add only what you need:
 <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
-    <version>4.1.0</version>
+    <version>4.2.1</version>
 </parent>
 
 <properties>
