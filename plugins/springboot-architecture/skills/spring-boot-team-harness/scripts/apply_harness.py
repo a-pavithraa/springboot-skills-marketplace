@@ -1190,9 +1190,11 @@ def seed_test_configuration(project: Path, test_dir: Path, declared: str,
                                                  "docker-compose.yaml") if (project / name).is_file()), None)
     stem = image.split(":")[0]
     composed = compose.read_text(encoding="utf-8") if compose else ""
-    pinned = re.search(rf"image:\s*['\"]?((?:[\w./-]+/)?{stem}:[\w.-]+)", composed)
+    pinned = re.search(rf"image:\s*['\"]?((?:[\w./-]+/)?{stem}:(?!latest\b)[\w.-]+)", composed)
     substitute = None if pinned else re.search(
         rf"image:\s*['\"]?((?:[\w./-]+/)?(?:{'|'.join(SUBSTITUTE_IMAGES.get(stem, ('(?!)',)))}):[\w.-]+)", composed)
+    parse_image = (f'parse("{substitute[1]}").asCompatibleSubstituteFor("{stem}")' if substitute
+                   else f'parse("{pinned[1] if pinned else image}")')
     simple = container.rsplit(".", 1)[1]
     slice_, slice_module = next((annotation, test_module) for starter, annotation, test_module in PERSISTENCE_SLICES
                                 if not starter or declares(starter).search(declared))
@@ -1214,15 +1216,17 @@ def seed_test_configuration(project: Path, test_dir: Path, declared: str,
             "", INITIALIZR_TEST.sub(r"@IntegrationTest\1", text))
     for name, asset in SEEDED_TESTS.items():
         if name == "TestcontainersConfiguration.java" and initializr_containers.exists():
+            # postgres:latest lacks old timezone names such as Asia/Calcutta, which Java on Windows sends.
+            kept = initializr_containers.read_text(encoding="utf-8")
+            if (text := kept.replace(f'parse("{stem}:latest")', parse_image)) != kept:
+                files[(test_dir / name).as_posix()] = text
             continue
         text = (WRITING_TESTS_ASSETS / asset).read_text(encoding="utf-8").replace("{{PACKAGE}}", base_package)
         if name == "TestcontainersConfiguration.java":
             text = (text.replace("org.testcontainers.postgresql.PostgreSQLContainer", container)
                     .replace("PostgreSQLContainer postgres()", f"{simple} {stem}()")
                     .replace("new PostgreSQLContainer(", f"new {simple}(")
-                    .replace('parse("postgres:18-alpine")',
-                             f'parse("{substitute[1]}").asCompatibleSubstituteFor("{stem}")' if substitute
-                             else f'parse("{pinned[1] if pinned else image}")')
+                    .replace('parse("postgres:18-alpine")', parse_image)
                     .replace("org.testcontainers:testcontainers-postgresql", f"org.testcontainers:{module}"))
         if name == "PersistenceTest.java":
             short = slice_.rsplit(".", 1)[1]

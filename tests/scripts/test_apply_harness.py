@@ -1110,7 +1110,8 @@ class ApplyHarnessTests(unittest.TestCase):
         output = self.run_script(root).stdout
         seeded = self.seeded(root)
         self.assertEqual(set(self.SEEDED), set(seeded))
-        self.assertEqual(self.INITIALIZR_TESTS["src/test/java/com/acme/orders/TestcontainersConfiguration.java"],
+        containers = self.INITIALIZR_TESTS["src/test/java/com/acme/orders/TestcontainersConfiguration.java"]
+        self.assertEqual(containers.replace("postgres:latest", "postgres:18-alpine"),
                          seeded["TestcontainersConfiguration.java"])
         test = (root / "src/test/java/com/acme/orders/OrdersApplicationTests.java").read_text(encoding="utf-8")
         self.assertIn("\n@IntegrationTest\nclass OrdersApplicationTests {", test)
@@ -1120,6 +1121,21 @@ class ApplyHarnessTests(unittest.TestCase):
         files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
         self.run_script(root)
         self.assertEqual(files, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}, "second apply")
+
+    def test_initializrs_container_takes_the_compose_image_unless_that_floats_too(self):
+        name = "src/test/java/com/acme/orders/TestcontainersConfiguration.java"
+        chosen = {**self.INITIALIZR_TESTS, name: self.INITIALIZR_TESTS[name].replace("postgres:latest", "postgres:16")}
+        for case, files, compose, expected in (
+                ("pinned", self.INITIALIZR_TESTS, "postgres:17-alpine", 'parse("postgres:17-alpine")'),
+                ("floating", self.INITIALIZR_TESTS, "postgres:latest", 'parse("postgres:18-alpine")'),
+                ("substitute", self.INITIALIZR_TESTS, "pgvector/pgvector:pg18",
+                 'parse("pgvector/pgvector:pg18").asCompatibleSubstituteFor("postgres")'),
+                ("the team's choice", chosen, "postgres:17-alpine", 'parse("postgres:16")')):
+            with self.subTest(case):
+                root = self.project(self.POSTGRES, {**files, "compose.yaml": f"services:\n  db:\n    image: '{compose}'\n"})
+                output = self.run_script(root).stdout
+                self.assertIn(expected, self.seeded(root)["TestcontainersConfiguration.java"])
+                self.assertEqual(files is not chosen, name in output)
 
     def test_an_edited_application_test_or_a_team_annotation_is_left_alone(self):
         name = "src/test/java/com/acme/orders/OrdersApplicationTests.java"

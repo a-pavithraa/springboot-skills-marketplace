@@ -1,5 +1,5 @@
 {
-  "context": "Tests whether the agent sets up a new Spring Boot 4 service the way the creating-springboot-projects skill prescribes, with details the task does not give: Java 25 and Boot 4.1.x, Boot 4 starter and Testcontainers 2 artifact names, an architecture chosen from the team's constraints, the skill's recommendation format, the project generated with Spring Initializr, the team harness with --no-modules for a layered project, and the project checked with check_new_project.py.",
+  "context": "Tests whether the agent sets up a new Spring Boot 4 service the way the creating-springboot-projects skill prescribes, with details the task does not give: Java 25 and Boot 4.2.x, Boot 4 starter and Testcontainers 2 artifact names, an architecture chosen from the team's constraints, the skill's recommendation format, the project generated with Spring Initializr, the team harness with --no-modules for a layered project, and the project checked with check_new_project.py.",
   "type": "weighted_checklist",
   "checklist": [
     {
@@ -8,8 +8,8 @@
       "max_score": 10
     },
     {
-      "name": "Spring Boot 4.1.x",
-      "description": "product-catalogue/pom.xml uses spring-boot-starter-parent 4.1.x",
+      "name": "Spring Boot 4.2.x",
+      "description": "product-catalogue/pom.xml uses spring-boot-starter-parent 4.2.x",
       "max_score": 10
     },
     {

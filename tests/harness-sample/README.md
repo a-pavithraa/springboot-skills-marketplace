@@ -1,6 +1,6 @@
 # Harness sample
 
-A small Spring Boot 4.1.1 project with two modules (`catalog`, marked `@NullMarked`, and `orders`), each with an `@ApplicationModuleTest`. `check.sh` copies it to a temporary folder, applies `spring-boot-team-harness`, and checks that:
+A small Spring Boot 4.2.1 project with two modules (`catalog`, marked `@NullMarked`, and `orders`), each with an `@ApplicationModuleTest`. `check.sh` copies it to a temporary folder, applies `spring-boot-team-harness`, and checks that:
 
 - `verify` passes on the clean project;
 - NullAway fails on a `return null` (in both modules, or with `marked` only in `catalog`);

@@ -21,7 +21,7 @@ This file lists what to flag in a Boot 4 code review. For full before/after code
 
 ## Build and starters
 
-Use the Spring Boot BOM: `spring-boot-starter-parent` or an imported `spring-boot-dependencies` (4.1.x).
+Use the Spring Boot BOM: `spring-boot-starter-parent` or an imported `spring-boot-dependencies` (4.2.x).
 
 | Flag | Fix |
 |------|-----|
