@@ -1093,6 +1093,46 @@ class ApplyHarnessTests(unittest.TestCase):
                 self.assertIn(Path(name).stem,
                               result.stdout)
 
+    INITIALIZR_TESTS = {
+        "src/test/java/com/acme/orders/OrdersApplicationTests.java":
+            "package com.acme.orders;\n\nimport org.junit.jupiter.api.Test;\n"
+            "import org.springframework.boot.test.context.SpringBootTest;\n"
+            "import org.springframework.context.annotation.Import;\n\n"
+            "@Import(TestcontainersConfiguration.class)\n@SpringBootTest\nclass OrdersApplicationTests {\n\n"
+            "\t@Test\n\tvoid contextLoads() {\n\t}\n\n}\n",
+        "src/test/java/com/acme/orders/TestcontainersConfiguration.java":
+            "package com.acme.orders;\n\n@TestConfiguration(proxyBeanMethods = false)\nclass TestcontainersConfiguration {\n\n"
+            "\t@Bean\n\t@ServiceConnection\n\tPostgreSQLContainer postgresContainer() {\n"
+            "\t\treturn new PostgreSQLContainer(DockerImageName.parse(\"postgres:latest\"));\n\t}\n\n}\n"}
+
+    def test_initializrs_application_test_moves_to_the_seeded_annotation(self):
+        root = self.project(self.POSTGRES, self.INITIALIZR_TESTS)
+        output = self.run_script(root).stdout
+        seeded = self.seeded(root)
+        self.assertEqual(set(self.SEEDED), set(seeded))
+        self.assertEqual(self.INITIALIZR_TESTS["src/test/java/com/acme/orders/TestcontainersConfiguration.java"],
+                         seeded["TestcontainersConfiguration.java"])
+        test = (root / "src/test/java/com/acme/orders/OrdersApplicationTests.java").read_text(encoding="utf-8")
+        self.assertIn("\n@IntegrationTest\nclass OrdersApplicationTests {", test)
+        for gone in ("@Import", "SpringBootTest", "annotation.Import"):
+            self.assertNotIn(gone, test)
+        self.assertRegex(output, r"patched +src/test/java/com/acme/orders/OrdersApplicationTests\.java")
+        files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.run_script(root)
+        self.assertEqual(files, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}, "second apply")
+
+    def test_an_edited_application_test_or_a_team_annotation_is_left_alone(self):
+        name = "src/test/java/com/acme/orders/OrdersApplicationTests.java"
+        edited = self.INITIALIZR_TESTS[name].replace("contextLoads() {\n", "contextLoads() {\n\t\tcheck();\n")
+        team = {"src/test/java/com/acme/support/AppTest.java": "@SpringBootTest\npublic @interface AppTest {}\n"}
+        for case, files in (("edited", {**self.INITIALIZR_TESTS, name: edited}),
+                            ("team annotation", {**self.INITIALIZR_TESTS, **team})):
+            with self.subTest(case):
+                root = self.project(self.POSTGRES, files)
+                self.run_script(root)
+                self.assertEqual({"TestcontainersConfiguration.java"}, set(self.seeded(root)))
+                self.assertEqual(files[name], (root / name).read_text(encoding="utf-8"))
+
     def test_annotations_named_in_strings_and_comments_are_not_a_shared_place(self):
         root = self.project(self.POSTGRES, {"src/test/java/com/acme/orders/Notes.java":
                                             "// @SpringBootTest abstract class\nclass Notes {\n  String s = \"@Bean "

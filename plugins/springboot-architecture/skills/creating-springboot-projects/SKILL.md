@@ -47,11 +47,11 @@ Use this matrix as the default decision aid. If the choice is not obvious, read 
 
 ### Step 3: Generate the base project
 
-Generate it with Spring Initializr, from the CLI (`curl https://start.spring.io/starter.zip -d ...`), not the web page. Take `bootVersion` from the ids in `https://start.spring.io/metadata/client`, which end in `.RELEASE` (`4.1.3.RELEASE`); the pom gets `4.1.3`. Capture the baseline:
+Generate it with Spring Initializr, from the CLI (`curl https://start.spring.io/starter.zip -d ...`), not the web page. Take `bootVersion` from the ids in `https://start.spring.io/metadata/client`, which end in `.RELEASE` (`4.2.1.RELEASE`); the pom gets `4.2.1`. Capture the baseline:
 
 - Project: Maven or Gradle
 - Language: Java
-- Spring Boot: 4.1.x
+- Spring Boot: 4.2.x
 - Java: 25 (LTS). See `references/java-version-policy.md`.
 
 Baseline dependencies for most projects:
@@ -85,12 +85,12 @@ Download it from the Initializr API. Before you do, check the names, because Ini
 - `artifactId` (also the folder name): lowercase letters, digits and `-`, starting with a letter.
 - The target folder `<out-dir>/<artifactId>/` must not exist. Stop and ask if it does; never unzip over a project.
 
-`bootVersion` takes an exact release: read the newest 4.1 one from `curl -s -H 'Accept: application/vnd.initializr.v2.3+json' https://start.spring.io | jq -r '.bootVersion.values[].id'`.
+`bootVersion` takes an exact release: read the newest 4.2 one from `curl -s -H 'Accept: application/vnd.initializr.v2.3+json' https://start.spring.io | jq -r '.bootVersion.values[].id'`.
 
 ```bash
 test ! -e shop || { echo "shop/ exists"; exit 1; }
 curl -sf https://start.spring.io/starter.zip -o shop.zip \
-  -d type=maven-project -d language=java -d bootVersion=4.1.3 -d javaVersion=25 \
+  -d type=maven-project -d language=java -d bootVersion=4.2.1 -d javaVersion=25 \
   -d groupId=com.acme -d artifactId=shop -d name=shop -d packageName=com.acme.shop -d baseDir=shop \
   -d dependencies=web,validation,data-jpa,flyway,postgresql,actuator,testcontainers
 unzip -q shop.zip && rm shop.zip

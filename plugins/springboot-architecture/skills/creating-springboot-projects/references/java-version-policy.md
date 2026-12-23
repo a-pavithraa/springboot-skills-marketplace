@@ -17,7 +17,7 @@ Rules:
 
 - Default to Java 25. Do not pick a non-LTS release unless the project already tracks non-LTS releases.
 - Do not flag Java 17 or 21 as "too old". Both are valid Boot 4 baselines.
-- Before you pick Java 27, check the Spring Boot system requirements page. On 2026-10-17, Boot 4.1.1 lists support "up to and including Java 26".
+- Before you pick Java 27, check the Spring Boot system requirements page. On 2026-12-22, Boot 4.2.0 lists support "up to and including Java 27"; Boot 4.1.1 listed Java 26.
 - Read the Java version from `pom.xml` or `build.gradle` before you give version-specific advice.
 
 ## Preview APIs change between releases

@@ -24,9 +24,10 @@ from typing import List, Dict, Set
 from dataclasses import dataclass, field
 
 
-# Newest Spring Boot minor line (checked 2026-10-21). Projects on an older 4.x
+# Newest Spring Boot minor line (checked 2026-12-22). Projects on an older 4.x
 # line get a warning, because the skill's references describe this one.
-CURRENT_BOOT = (4, 1)
+CURRENT_BOOT = (4, 2)
+AMQP_STARTERS = ("spring-boot-starter-amqp", "spring-boot-starter-amqp-test")
 
 # Build output, VCS data, and hidden directories. Hidden ones include
 # project-level skill installs (.claude/skills, .codex/skills), whose
@@ -212,6 +213,8 @@ class MigrationScanner:
         self.has_webclient_starter = False
         self.uses_restclient = None
         self.uses_webclient = None
+        self.amqp_starters = []
+        self.uses_rabbit = False
         self.builds: List[Path] = []
         self.incomplete: List[str] = []
 
@@ -307,14 +310,34 @@ class MigrationScanner:
                 "Boot 4 modular starters require spring-boot-starter-webclient for WebClient auto-configuration"
             )
 
+        self._check_amqp_starter()
         self._check_boot_line(build_file_ref)
         return self.result
 
-    def _check_boot_line(self, build_file_ref: str):
+    def _boot_line(self):
         match = re.match(r'(\d+)\.(\d+)', self.result.spring_boot_version)
-        if not match:
+        return (int(match.group(1)), int(match.group(2))) if match else None
+
+    def _check_amqp_starter(self):
+        """Up to Boot 4.1 the AMQP starter is RabbitMQ's; from 4.2 the same name brings AMQP 1.0 instead."""
+        line = self._boot_line()
+        renamed = line is not None and line >= (4, 2)
+        if renamed and not self.uses_rabbit:
             return
-        line = (int(match.group(1)), int(match.group(2)))
+        for path, number, artifact_id in self.amqp_starters:
+            self.result.add_issue(
+                "Spring Boot 4 - Dependencies",
+                "CRITICAL" if renamed else "WARNING",
+                path,
+                number,
+                f"{artifact_id} is AMQP 1.0 from Boot 4.2, not RabbitMQ",
+                f"On 4.2, change to: {artifact_id.replace('-amqp', '-rabbitmq')} (4.1 and earlier keep the old name)"
+            )
+
+    def _check_boot_line(self, build_file_ref: str):
+        line = self._boot_line()
+        if not line:
+            return
         if line[0] == CURRENT_BOOT[0] and line < CURRENT_BOOT:
             current = f"{CURRENT_BOOT[0]}.{CURRENT_BOOT[1]}"
             self.result.add_issue(
@@ -432,6 +455,9 @@ class MigrationScanner:
                     f"Old starter: {artifact_id}",
                     f"Change to: {old_starters[artifact_id]} (or use spring-boot-starter-classic for gradual migration)"
                 )
+
+            if group_id == 'org.springframework.boot' and artifact_id in AMQP_STARTERS:
+                self.amqp_starters.append((str(pom_path), i, artifact_id))
 
             if group_id == 'org.springframework.security' and artifact_id == 'spring-security-test':
                 self.result.add_issue(
@@ -603,6 +629,9 @@ class MigrationScanner:
                         f"Change to: {old_starters[artifact_id]} (or use spring-boot-starter-classic for gradual migration)"
                     )
 
+                if group_id == 'org.springframework.boot' and artifact_id in AMQP_STARTERS:
+                    self.amqp_starters.append((str(gradle_path), i, artifact_id))
+
                 if group_id == 'org.springframework.security' and artifact_id == 'spring-security-test':
                     self.result.add_issue(
                         "Spring Boot 4 - Dependencies",
@@ -677,6 +706,8 @@ class MigrationScanner:
         ]
         if any(i.startswith("org.springframework.modulith") for i in imports):
             self.modulith_in_use = True
+        if any(i.startswith("org.springframework.amqp.rabbit.") for i in imports):
+            self.uses_rabbit = True
 
         # Main code needs the client starters; test code that only names a client, as an
         # ArchUnit rule does in its messages, must not count.
@@ -856,7 +887,7 @@ class MigrationScanner:
                         "WARNING",
                         str(rel_path),
                         i,
-                        "TestRestTemplate is no longer auto-provided by @SpringBootTest in Spring Boot 4 (class itself still supported, not deprecated)",
+                        "TestRestTemplate is no longer auto-provided by @SpringBootTest in Spring Boot 4 (and deprecated since 4.2)",
                         "Opt in via @AutoConfigureTestRestTemplate + spring-boot-resttestclient dep, or migrate to RestTestClient (org.springframework.test.web.servlet.client.RestTestClient)"
                     )
 

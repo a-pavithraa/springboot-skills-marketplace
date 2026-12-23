@@ -1,6 +1,6 @@
 # Spring Boot 3 → 4 Migration
 
-Official: [4.0 Migration Guide](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide), [4.1 Release Notes](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.1-Release-Notes). Checked against Boot 4.1.1 on 2026-10-17.
+Official: [4.0 Migration Guide](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide), [4.1 Release Notes](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.1-Release-Notes), [4.2 Release Notes](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.2-Release-Notes). Phases 1 to 4 were checked against Boot 4.1.1 on 2026-10-17; the 4.2 section comes from its release notes, read on 2026-12-22.
 
 New Boot 4 features (RestTestClient, HTTP service clients, API versioning, native resilience, JSpecify) are covered in `../../creating-springboot-projects/references/spring-boot-4-features.md`. This file covers what must change.
 
@@ -13,8 +13,9 @@ New Boot 4 features (RestTestClient, HTTP service clients, API versioning, nativ
 5. [Phase 3: Tests](#phase-3-tests)
 6. [Phase 4: Configuration](#phase-4-configuration)
 7. [Upgrading from 4.0 to 4.1](#upgrading-from-40-to-41)
-8. [Verification and common failures](#verification-and-common-failures)
-9. [Checklist](#checklist)
+8. [Upgrading from 4.1 to 4.2](#upgrading-from-41-to-42)
+9. [Verification and common failures](#verification-and-common-failures)
+10. [Checklist](#checklist)
 
 ---
 
@@ -23,13 +24,15 @@ New Boot 4 features (RestTestClient, HTTP service clients, API versioning, nativ
 | Component | Minimum | Target |
 |-----------|---------|--------|
 | Java | 17 | 25 (LTS). Newer releases: `../../creating-springboot-projects/references/java-version-policy.md` |
-| Spring Boot | 4.0 | 4.1.x |
-| Spring Framework | 7.0 | 7.0.x (Boot 4.1.1 uses 7.0.9) |
+| Spring Boot | 4.0 | 4.2.x |
+| Spring Framework | 7.0 | 7.1.x (Boot 4.2.1 uses 7.1.1) |
 | Jakarta EE / Servlet | 11 / 6.1 | same |
-| Spring Modulith | 2.0 | 2.1.x (`spring-modulith-2-migration.md`) |
-| Testcontainers | 2.0 | 2.0.x (Boot 4.1.1 manages 2.0.5; `testcontainers-2-migration.md`) |
+| Spring Modulith | 2.0 | 2.2.x (`spring-modulith-2-migration.md`) |
+| Testcontainers | 2.0 | 2.0.x (Boot 4.2.1 manages 2.0.5; `testcontainers-2-migration.md`) |
 
-Go from 3.x straight to 4.1. Clear 4.0 deprecations on the way: 4.1 removes everything deprecated in 4.0.
+Go from 3.x straight to 4.2. Clear 4.0 deprecations on the way: later 4.x lines remove what 4.0 deprecated. Open-source support for 4.0 ends on 2026-12-31 and for 4.1 on 2027-07-31.
+
+Read both the 4.0 to 4.1 and the 4.1 to 4.2 sections when you come from 3.x: the phases below describe 4.0 and 4.1.
 
 ## Strategy
 
@@ -50,6 +53,7 @@ Spring recommends moving off the classic starters eventually.
 | AOP starter | `spring-boot-starter-aop` | `spring-boot-starter-aspectj`, **only** if the app uses AspectJ (`@Aspect` from `org.aspectj.lang.annotation`, Micrometer `@Timed`/`@Counted`/`@Observed`, Resilience4j annotations). Otherwise remove it |
 | RestClient / RestTemplate | included in the web starter | add `spring-boot-starter-restclient` |
 | WebClient | included in webflux | add `spring-boot-starter-webclient` |
+| RabbitMQ | `spring-boot-starter-amqp` | `spring-boot-starter-rabbitmq` on 4.2 (on 4.0 and 4.1 it is still `-amqp`); see [4.1 to 4.2](#upgrading-from-41-to-42) |
 | Flyway / Liquibase | `flyway-core` / `liquibase-core` alone | `spring-boot-starter-flyway` (+ `flyway-database-<db>`) / `spring-boot-starter-liquibase` |
 | Security tests | `spring-security-test` | `spring-boot-starter-security-test` (needed for `@WithMockUser` / `@WithUserDetails`) |
 | Modular test starters | `spring-boot-starter-test` covered everything | add `spring-boot-starter-<module>-test` for slices you use (for example `-webmvc-test`, `-data-jpa-test`), or use `-test-classic` |
@@ -124,7 +128,7 @@ Details: `../../creating-springboot-projects/references/spring-boot-4-features.m
 | `@MockBean` / `@SpyBean` were removed in 4.0 (deprecated since 3.4) | `@MockitoBean` / `@MockitoSpyBean` from `org.springframework.test.context.bean.override.mockito` |
 | `@MockBean` fields inside a `@TestConfiguration` class | Not supported by `@MockitoBean`. Move them to the test class, or to a type-level annotation: `@MockitoBean(types = UserRepository.class)` (repeatable; works on the test class, a superclass, or a meta-annotation) |
 | `@SpringBootTest` no longer provides MockMvc | Add `@AutoConfigureMockMvc` |
-| `@SpringBootTest` no longer provides `TestRestTemplate` | Add `@AutoConfigureTestRestTemplate`, or move to `RestTestClient` with `@AutoConfigureRestTestClient`. `TestRestTemplate` is not deprecated |
+| `@SpringBootTest` no longer provides `TestRestTemplate` | Add `@AutoConfigureTestRestTemplate`, or move to `RestTestClient` with `@AutoConfigureRestTestClient`. Prefer the move: 4.2 deprecates `TestRestTemplate` |
 | `@WithMockUser` / `@WithUserDetails` stop working | Add `spring-boot-starter-security-test` |
 
 `@AutoConfigureWebTestClient` is for the reactive `WebTestClient`. It does not replace `TestRestTemplate`.
@@ -178,6 +182,37 @@ Run the app once with `spring-boot-properties-migrator` on the classpath. It rep
 
 ---
 
+## Upgrading from 4.1 to 4.2
+
+Must change:
+
+- **`spring-boot-starter-amqp` now means AMQP 1.0.** The name still resolves, so the build file looks fine while the RabbitMQ auto-configuration is gone. An app that uses `RabbitTemplate` or `@RabbitListener` moves to `spring-boot-starter-rabbitmq` (tests: `spring-boot-starter-rabbitmq-test`). The module `spring-boot-amqp` is now `spring-boot-rabbitmq`, and the package `org.springframework.boot.amqp` is `org.springframework.boot.rabbitmq`. `spring.rabbitmq.*` keys stay. RabbitMQ over AMQP 1.0 is a separate move, to `spring-boot-starter-amqp-rabbitmq`.
+- Classes, methods and properties deprecated in 4.0 are removed.
+- `management.metrics.observations.ignored-meters` is removed.
+- Boot no longer manages Janino's version. Pin it if the project uses it.
+- With Spring Modulith, move to 2.2 (`spring-modulith-2-migration.md`).
+
+Behaviour that changes without a compile error; cover each one the app relies on with a test:
+
+| Area | Change | Keep the old behaviour |
+|------|--------|------------------------|
+| Forwarded headers | `X-Forwarded-Prefix` is ignored by default | `server.request.header.forwarded.use-prefix=true`; with the `web-server` strategy, startup fails on Tomcat and Jetty, which can't do it |
+| Tomcat redirects | Relative by default | `server.tomcat.servlet.use-relative-redirects=false` |
+| WebFlux multipart | 1MB on disk per part, 50 parts | `spring.webflux.multipart.max-disk-usage-per-part=-1`, `spring.webflux.multipart.max-parts=-1` |
+| Metrics | No `LongTaskTimer` for active observations | `management.metrics.observations.include-active-long-task-timer=true` |
+| Redis master/replica | `spring.data.redis.database` now applies | `spring.data.redis.database=0` |
+| `build-image` | The default builder moves to Ubuntu 26.04 | `builder` = `paketobuildpacks/builder-noble-java-tiny` |
+
+Renamed or deprecated, still working in 4.2:
+
+- `server.forward-headers-strategy` → `server.request.header.forwarded.strategy`, where `native` becomes `web-server`. Setting both fails startup.
+- `server.tomcat.additional-tld-skip-patterns`, `redirect-context-root` and `use-relative-redirects` → the same names under `server.tomcat.servlet`.
+- `RestTemplate` support (`RestTemplateBuilder`, `RestTemplateCustomizer`) → `RestClient.Builder`, `RestClientCustomizer`. `TestRestTemplate` → `RestTestClient`.
+- `spring.mvc.pathmatch.matching-strategy`: remove it; there is no replacement.
+- `spring-boot-starter-pulsar` → [Apache Pulsar's own Spring support](https://github.com/apache/pulsar-spring).
+
+---
+
 ## Verification and common failures
 
 After each phase: `./mvnw clean verify` (or `./gradlew build`), start the app, and check `/actuator/health`.
@@ -196,7 +231,7 @@ After each phase: `./mvnw clean verify` (or `./gradlew build`), start the app, a
 ## Checklist
 
 Phase 1: Dependencies
-- [ ] Boot 4.1.x; webmvc, restclient/webclient, flyway/liquibase starters
+- [ ] Boot 4.2.x; webmvc, restclient/webclient, flyway/liquibase, rabbitmq starters
 - [ ] AspectJ starter kept only for real AspectJ use
 - [ ] Module test starters (or `-test-classic`); `spring-boot-starter-security-test`
 - [ ] `spring-retry` removed; Jackson 3 coordinates; Testcontainers 2 coordinates
@@ -213,10 +248,11 @@ Phase 3: Tests
 Phase 4: Configuration
 - [ ] Properties migrated (`spring-boot-properties-migrator` run once)
 - [ ] Health probes and DevTools defaults reviewed
+- [ ] Each 4.2 behaviour change the app relies on has a test
 
 ## References
 
-- [Spring Boot 4.0 Migration Guide](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide), [4.1 Release Notes](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.1-Release-Notes)
+- [Spring Boot 4.0 Migration Guide](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide), [4.1 Release Notes](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.1-Release-Notes), [4.2 Release Notes](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.2-Release-Notes)
 - [Spring Framework 7.0 What's New](https://docs.spring.io/spring-framework/reference/7.0/whatsnew.html)
 - [Jackson 3 migration](https://github.com/FasterXML/jackson/blob/main/jackson3/MIGRATING_TO_JACKSON_3.md)
 - [Core Spring Resilience Features](https://spring.io/blog/2025/09/09/core-spring-resilience-features/)

@@ -16,7 +16,7 @@ SKILL = Path(__file__).resolve().parents[2] / "plugins/springboot-architecture/s
 SCRIPT = SKILL / "scripts/check_new_project.py"
 
 
-def pom(boot: str = "4.1.1", dependencies: str = "") -> str:
+def pom(boot: str = "4.2.1", dependencies: str = "") -> str:
     return textwrap.dedent(f"""
         <project>
           <parent>
@@ -88,7 +88,7 @@ class Checks(CheckNewProjectTestCase):
         self.write("pom.xml", pom(boot="4.0.3"))
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("not on the current 4.1.x line", result.stdout)
+        self.assertIn("not on the current 4.2.x line", result.stdout)
 
     def test_missing_architecture_test_fails(self):
         (self.root / "src/test/java/com/acme/shop/CodeRulesTests.java").unlink()
@@ -112,9 +112,9 @@ class Checks(CheckNewProjectTestCase):
     def test_archunit_from_the_harness_gradle_script_counts_while_the_build_applies_it(self):
         (self.root / "pom.xml").unlink()
         self.write("gradle/harness.gradle", "dependencies { testImplementation 'com.tngtech.archunit:archunit:1.5.1' }\n")
-        for name, build, apply in (("build.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' }\n",
+        for name, build, apply in (("build.gradle", "plugins { id 'org.springframework.boot' version '4.2.1' }\n",
                                     'apply from: "gradle/harness.gradle"\n'),
-                                   ("build.gradle.kts", 'plugins { id("org.springframework.boot") version "4.1.1" }\n',
+                                   ("build.gradle.kts", 'plugins { id("org.springframework.boot") version "4.2.1" }\n',
                                     'apply(from = "gradle/harness.gradle")\n')):
             with self.subTest(name):
                 for other in ("build.gradle", "build.gradle.kts"):
@@ -127,7 +127,7 @@ class Checks(CheckNewProjectTestCase):
 
     def test_archunit_declared_in_the_version_catalog_counts(self):
         (self.root / "pom.xml").unlink()
-        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' }\n"
+        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.2.1' }\n"
                                    "dependencies { testImplementation libs.archunit }\n")
         self.write("gradle/libs.versions.toml", '[libraries]\narchunit = "com.tngtech.archunit:archunit:1.5.1"\n')
         self.assertEqual(self.check().returncode, 0)

@@ -62,7 +62,7 @@ Source: [Introducing Jackson 3 support in Spring](https://spring.io/blog/2025/10
 | `@MockBean` / `@SpyBean` | `@MockitoBean` / `@MockitoSpyBean` (`org.springframework.test.context.bean.override.mockito`) |
 | `org.springframework.boot.test.autoconfigure.web.servlet.*` | `org.springframework.boot.webmvc.test.autoconfigure.*` |
 | `@SpringBootTest` that autowires `MockMvc` without `@AutoConfigureMockMvc` | Add `@AutoConfigureMockMvc` |
-| `@SpringBootTest` that autowires `TestRestTemplate` without `@AutoConfigureTestRestTemplate` | Add the annotation, or move to `RestTestClient` with `@AutoConfigureRestTestClient`. `TestRestTemplate` is NOT deprecated, only no longer auto-provided |
+| `@SpringBootTest` that autowires `TestRestTemplate` without `@AutoConfigureTestRestTemplate` | Add the annotation, or move to `RestTestClient` with `@AutoConfigureRestTestClient`. `TestRestTemplate` is deprecated since Boot 4.2; before that it was only no longer auto-provided |
 
 Source: [RestTestClient](https://docs.spring.io/spring-framework/reference/testing/resttestclient.html)
 

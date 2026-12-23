@@ -24,7 +24,7 @@ BOOT4_PARENT = """
 <parent>
   <groupId>org.springframework.boot</groupId>
   <artifactId>spring-boot-starter-parent</artifactId>
-  <version>4.1.1</version>
+  <version>4.2.1</version>
 </parent>
 """
 MODULITH_DEP = """
@@ -279,12 +279,55 @@ class Jackson2Imports(ScannerTestCase):
 class BootLine(ScannerTestCase):
 
     def test_older_boot4_line_is_reported(self):
-        self.write("pom.xml", pom("").replace("4.1.1", "4.0.0"))
-        self.assertIssue("not on the current 4.1.x line")
+        self.write("pom.xml", pom("").replace("4.2.1", "4.0.0"))
+        self.assertIssue("not on the current 4.2.x line")
 
     def test_current_line_is_not_reported(self):
         self.write("pom.xml", pom(""))
         self.assertNoIssue("not on the current")
+
+
+class AmqpStarter(ScannerTestCase):
+    STARTER = """<dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>"""
+
+    def severities(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = scanner.MigrationScanner(str(self.root)).scan()
+        return [issue.severity for issue in result.issues if "AMQP 1.0 from Boot 4.2" in issue.issue]
+
+    def listener(self):
+        self.write("src/main/java/demo/Orders.java",
+                   "import org.springframework.amqp.rabbit.annotation.RabbitListener;\nclass Orders {}\n")
+
+    def test_rabbit_app_on_the_renamed_starter_is_critical(self):
+        self.write("pom.xml", pom(self.STARTER))
+        self.listener()
+        self.assertEqual(self.severities(), ["CRITICAL"])
+
+    def test_gradle_test_starter_is_reported_too(self):
+        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.2.1' }\n"
+                                   "dependencies {\n"
+                                   "  implementation 'org.springframework.boot:spring-boot-starter-amqp'\n"
+                                   "  testImplementation 'org.springframework.boot:spring-boot-starter-amqp-test'\n}\n")
+        self.listener()
+        self.assertEqual(self.severities(), ["CRITICAL", "CRITICAL"])
+
+    def test_app_before_4_2_is_only_warned(self):
+        for version in ("3.5.7", "4.1.4"):
+            with self.subTest(version):
+                self.write("pom.xml", pom(self.STARTER).replace("4.2.1", version))
+                self.listener()
+                self.assertEqual(self.severities(), ["WARNING"])
+
+    def test_amqp_1_0_app_and_migrated_app_are_not_reported(self):
+        self.write("pom.xml", pom(self.STARTER))
+        self.assertEqual(self.severities(), [])
+        self.write("pom.xml", pom(self.STARTER.replace("-amqp", "-rabbitmq")))
+        self.listener()
+        self.assertEqual(self.severities(), [])
 
 
 class CheckMode(ScannerTestCase):
@@ -325,9 +368,9 @@ class CheckMode(ScannerTestCase):
     def test_a_broken_included_gradle_project_fails_the_check_in_both_dsls(self):
         old = "org.testcontainers:postgresql:1.20.0"
         for settings, root_build, app_build in (
-                ("settings.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' apply false }\n",
+                ("settings.gradle", "plugins { id 'org.springframework.boot' version '4.2.1' apply false }\n",
                  f"dependencies {{ testImplementation '{old}' }}\n"),
-                ("settings.gradle.kts", 'plugins { id("org.springframework.boot") version "4.1.1" apply false }\n',
+                ("settings.gradle.kts", 'plugins { id("org.springframework.boot") version "4.2.1" apply false }\n',
                  f'dependencies {{ testImplementation("{old}") }}\n')):
             with self.subTest(settings):
                 for stale in ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts",
@@ -343,14 +386,14 @@ class CheckMode(ScannerTestCase):
 
     def test_a_computed_gradle_include_is_an_incomplete_check(self):
         self.write("settings.gradle", "file('modules').eachDir { include it.name }\n")
-        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' }\n")
+        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.2.1' }\n")
         result = self.run_check()
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn("an include with a computed project name", result.stdout)
 
     def test_one_computed_name_among_literal_ones_is_an_incomplete_check(self):
         self.write("settings.gradle.kts", 'val service = "app"\ninclude("lib", service)\n')
-        self.write("build.gradle.kts", 'plugins { id("org.springframework.boot") version "4.1.1" }\n')
+        self.write("build.gradle.kts", 'plugins { id("org.springframework.boot") version "4.2.1" }\n')
         self.write("lib/build.gradle.kts", "")
         self.write("app/build.gradle.kts", 'dependencies { testImplementation("org.testcontainers:postgresql:1.20.0") }\n')
         result = self.run_check()
@@ -359,7 +402,7 @@ class CheckMode(ScannerTestCase):
 
     def test_a_nested_build_the_settings_do_not_include_is_not_scanned(self):
         self.write("settings.gradle", "rootProject.name = 'shop'\n")
-        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.1.1' }\n")
+        self.write("build.gradle", "plugins { id 'org.springframework.boot' version '4.2.1' }\n")
         self.write("examples/demo/build.gradle", "dependencies { testImplementation 'org.testcontainers:postgresql:1.20.0' }\n")
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stdout)
