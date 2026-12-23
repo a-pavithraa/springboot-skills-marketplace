@@ -22,7 +22,7 @@ if [ "$DSL" = kotlin ]; then
   cat > build.gradle.kts <<'KTS'
 plugins {
     java
-    id("org.springframework.boot") version "4.1.1"
+    id("org.springframework.boot") version "4.2.1"
     id("io.spring.dependency-management") version "1.1.7"
 }
 
@@ -52,7 +52,7 @@ else
   cat > build.gradle <<'GROOVY'
 plugins {
     id 'java'
-    id 'org.springframework.boot' version '4.1.1'
+    id 'org.springframework.boot' version '4.2.1'
     id 'io.spring.dependency-management' version '1.1.7'
 }
 
