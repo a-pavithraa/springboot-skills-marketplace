@@ -116,6 +116,22 @@ function playwright() {
     await page.click('#agent-toggle');
     await page.reload();
     check(await page.locator('#agent-panel').isVisible(), 'an open Agent panel stays open on refresh');
+
+    // A reply's table is drawn as one, its cells escaped, and a wide one scrolls inside the bubble.
+    const reply = ['Before | after', '', '| Code | Result |', '|:---|---:|', '| `a \\| b` | **1** failure |',
+      '| <img src=x onerror=alert(1)> | ' + 'wide_'.repeat(40) + ' |', 'Done.'].join('\n');
+    await page.route('**/conversation', route => route.fulfill({ json:
+      { entries: [{ seq: 1, from: 'agent', at: '2026-01-01T00:00:00+00:00', text: reply, items: [] }], seen: 1 } }));
+    await page.reload();
+    const message = page.locator('.msg.agent');
+    await message.waitFor();
+    const cells = await message.locator('td').allInnerTexts();
+    check(await message.locator('th').count() === 2 && cells.length === 4 && cells[0] === 'a | b' && cells[1] === '1 failure',
+      `a table in a reply is drawn as a table (${cells.length} cells)`);
+    check(await message.locator('img').count() === 0, 'HTML in a table cell stays text');
+    check((await message.locator('p').allInnerTexts()).join() === 'Before | after,Done.', 'the text around a table stays text');
+    check(await message.evaluate(div => div.scrollWidth <= div.clientWidth && document.querySelector('.ap-log').scrollWidth
+      <= document.querySelector('.ap-log').clientWidth), 'a wide table does not widen the panel');
   }
   await page.close();
 
