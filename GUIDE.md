@@ -15,7 +15,7 @@ That gives you the five Spring Boot skills. The grilling, planning, TDD and debu
 
 **Updates.** In Claude Code, restart after installing. The plugins are installed at user scope, so they work in every project, and the marketplace updates itself: a newer version of a skill arrives without doing anything. Codex gets a copy of the skill folders in `~/.codex/skills` instead, which doesn't update: run `git pull` here and `python3 install.py --codex` again to refresh it.
 
-A repository that has the team harness enables `springboot-architecture` in its `.claude/settings.json`, so a teammate who skipped this step still gets the Spring Boot skills there once they trust the folder. The other plugins need this script.
+A repository where the team harness was applied with `--guardrails` enables `springboot-architecture` in its `.claude/settings.json`, so Claude Code offers it to a teammate who trusts the folder; each still installs it once.
 
 ## What to use when
 
@@ -36,7 +36,8 @@ A repository that has the team harness enables `springboot-architecture` in its 
 | Record a decision or name domain terms | "write an ADR", "update the glossary" | `domain-modeling` |
 | Hand a long session to a fresh one | `/handoff` | `handoff` |
 | Edit `AGENTS.md`, `CLAUDE.md` or a skill | "improve AGENTS.md" | `writing-for-agents` |
-| Add the build gates and hooks to a repository | "apply the team harness" | `spring-boot-team-harness` |
+| Improve an existing service: bugs, missing tests, a slow suite | "assess this repo with the team harness, then fix the runtime bugs" | `spring-boot-team-harness` |
+| Add the build gates to a repository, and the agent hooks if you want them | "apply the team harness" | `spring-boot-team-harness` |
 
 For tests in a Spring Boot service, name `writing-springboot-tests`, even when you work test-first with `tdd`. `tdd` also starts on "integration tests", but it doesn't have the Boot 4 wiring or the WireMock and Testcontainers templates.
 
@@ -47,7 +48,7 @@ Codex also picks skills by their description, but that hasn't been trialled here
 ## A feature, end to end
 
 1. **Agree the change.** For anything bigger than one sentence, ask to be grilled, or ask for an `/html-plan`. Answer the questions; that's where most wrong turns get caught.
-2. **Build it.** For a bug, ask for a failing test first. In a repository with the team harness, a hook checks the code when each turn ends and sends back any failure in the files the agent changed.
+2. **Build it.** For a bug, ask for a failing test first. In a repository with the team harness and its `--guardrails`, a hook checks the code when each turn ends and sends back any failure in the files the agent changed.
 3. **Review it.** Ask for a review of the branch, and fix what it finds.
 4. **Open the PR.** Ask for the PR description.
 

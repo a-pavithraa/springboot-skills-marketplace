@@ -1,64 +1,60 @@
 package {{TEST_PACKAGE}};
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
-import static com.tngtech.archunit.library.freeze.FreezingArchRule.freeze;
+import static {{TEST_PACKAGE}}.HarnessSupport.frozenIfRecorded;
 
 import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaAccess;
+import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaField;
+import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaModifier;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.core.domain.JavaParameter;
+import com.tngtech.archunit.core.domain.JavaType;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
-import com.tngtech.archunit.library.freeze.TextFileBasedViolationStore;
-import com.tngtech.archunit.library.freeze.ViolationStore;
+import com.tngtech.archunit.lang.syntax.elements.ClassesShouldConjunction;
 import java.io.IOException;
-import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
-import java.util.Properties;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
- * Production methods that only tests call: dead code its tests keep alive, or an internal opened up so a test can
- * look inside. Not part of the end-of-turn hook, because a service is often written and tested before anything
- * calls it; by verify, before the pull request, everything the change added has a caller or goes. On a codebase
+ * Code that is there and does nothing. Production methods that only tests call: dead code its tests keep alive, or an
+ * internal opened up so a test can look inside. And features wired up halfway, which compile, pass their tests and look
+ * finished: a setting nothing reads, a column nothing fills, a flag nothing checks, a status nothing sets. Not part
+ * of the end-of-turn hook, because a service is often written and tested before anything calls it; by verify, before the pull request, everything the change added has a caller or goes. On a codebase
  * that baseline.py recorded, today's cases in src/test/resources/archunit_store are tolerated. If the record predates
- * this rule, every case fails until baseline.py runs again. The freeze helpers at the end are copies of
- * CodeRulesTests's; change both.
+ * this rule, every case fails until baseline.py runs again.
  */
 class UnusedCodeTests {
 
-    private static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";
-
-    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
-
-    private static final JavaClasses MAIN = new ClassFileImporter()
-            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-            .importPackages(BASE_PACKAGE);
+    private static final JavaClasses MAIN = HarnessSupport.main();
 
     /** Main and test code together, so a method's callers include the tests. */
-    private static final JavaClasses ALL = new ClassFileImporter().importPackages(BASE_PACKAGE);
+    private static final JavaClasses ALL = HarnessSupport.all();
 
     private static final Set<String> PRODUCTION =
             MAIN.stream().map(JavaClass::getName).collect(Collectors.toSet());
-
-    private static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
-
-    private static final boolean RECORDING = Boolean.getBoolean("archunit.freeze.store.default.allowStoreCreation");
-
-    private static final Set<String> RECORDED_RULES = recordedRules();
 
     /** Spring calls these itself, so they have no callers in the code. */
     private static final List<String> ENTRY_POINTS = List.of(
@@ -75,7 +71,7 @@ class UnusedCodeTests {
     void productionMethodsAreNotThereOnlyForTests() {
         ArchRule rule = classes()
                 .that(DescribedPredicate.describe("are production classes",
-                        type -> PRODUCTION.contains(type.getName()) && HANDWRITTEN.test(type)))
+                        type -> PRODUCTION.contains(type.getName()) && HarnessSupport.HANDWRITTEN.test(type)))
                 .should(notHaveMethodsOnlyTestsCall())
                 .because("nothing in production calls it. If this change is meant to call it, wire that up; "
                         + "otherwise test through the public behaviour and delete it. If the user asked for it and "
@@ -85,68 +81,83 @@ class UnusedCodeTests {
         frozenIfRecorded(rule).check(ALL);
     }
 
-    private static ArchRule frozenIfRecorded(ArchRule rule) {
-        if (RECORDING || RECORDED_RULES.contains(rule.getDescription())) {
-            return freeze(rule);
+    @Test
+    void settingsAreRead() {
+        Map<String, String> unread = new TreeMap<>();
+        for (JavaClass type : MAIN) {
+            type.tryGetAnnotationOfType(CONFIGURATION_PROPERTIES)
+                    .ifPresent(annotation -> collectUnread(type, prefix(annotation), unread, new HashSet<>()));
+            for (JavaMethod method : type.getMethods()) {
+                method.tryGetAnnotationOfType(CONFIGURATION_PROPERTIES).ifPresent(annotation ->
+                        collectUnread(method.getRawReturnType(), prefix(annotation), unread, new HashSet<>()));
+            }
         }
-        return recordedBeforeRewording(rule.getDescription())
-                .<ArchRule>map(recorded -> freeze(rule).persistIn(new StoredAs(recorded)))
-                .orElse(rule);
+        frozenIfRecorded(halfWired("not declare settings nothing reads", unread)
+                .because("whoever sets it changes nothing. Use it where the feature runs, with a test that a different "
+                        + "value changes the outcome, or delete it with its lines in application.yml. If you can't "
+                        + "tell what was meant, ask the user")
+                .allowEmptyShould(true))
+                .check(MAIN);
     }
 
-    /**
-     * The store keys a rule by its whole description, so rewording a rule's reason in a harness update would orphan
-     * its record and fail on every recorded violation. What the rule checks, the text before "because", still matches.
-     */
-    private static Optional<String> recordedBeforeRewording(String description) {
-        int reason = description.indexOf(", because ");
-        if (reason < 0) {
-            return Optional.empty();
+    @Test
+    void columnsAreFilled() {
+        Map<String, String> unset = new TreeMap<>();
+        for (JavaField field : columns()) {
+            if (!field.getRawType().isAssignableTo(Collection.class) && !field.getRawType().isAssignableTo(Map.class)
+                    && writers(field).isEmpty() && !filledElsewhere(field)) {
+                unset.put(name(field), "nothing sets it, so it always holds its default");
+            }
         }
-        String checks = description.substring(0, reason + ", because ".length());
-        return RECORDED_RULES.stream().filter(recorded -> recorded.startsWith(checks)).findFirst();
+        frozenIfRecorded(halfWired("not have columns nothing fills", unset)
+                .because("every reader and every screen shows a value no one can change. Add the write path, or delete "
+                        + "the column and what reads it. When another system writes it, say so in the mapping: "
+                        + "@Column(insertable = false, updatable = false), or @Immutable on the entity. If you can't "
+                        + "tell what was meant, ask the user")
+                .allowEmptyShould(true))
+                .check(MAIN);
     }
 
-    /** Reads and updates a rule's record under the description it was recorded with. */
-    private record StoredAs(String description, ViolationStore store) implements ViolationStore {
-        StoredAs(String description) {
-            this(description, new TextFileBasedViolationStore());
+    @Test
+    void flagsAreChecked() {
+        Map<String, String> unchecked = new TreeMap<>();
+        for (JavaField field : columns()) {
+            JavaClass type = field.getRawType();
+            if ((type.isEquivalentTo(boolean.class) || type.isEquivalentTo(Boolean.class))
+                    && onlyShown(field) && !named(field, QUERIES) && !named(field, TEMPLATES)
+                    && !(writers(field).isEmpty() && !filledElsewhere(field))) {
+                unchecked.put(name(field), readers(field).isEmpty() ? "it is stored and nothing reads it"
+                        : "it is stored and shown again, and no code acts on it");
+            }
         }
-
-        @Override
-        public void initialize(Properties properties) {
-            store.initialize(properties);
-        }
-
-        @Override
-        public boolean contains(ArchRule rule) {
-            return store.contains(rule.as(description));
-        }
-
-        @Override
-        public void save(ArchRule rule, List<String> violations) {
-            store.save(rule.as(description), violations);
-        }
-
-        @Override
-        public List<String> getViolations(ArchRule rule) {
-            return store.getViolations(rule.as(description));
-        }
+        frozenIfRecorded(halfWired("not store flags nothing checks", unchecked)
+                .because("what it stands for never happens: a must-reset-password flag no login reads lets the "
+                        + "temporary password work forever. Check it where it should take effect, with a test, or "
+                        + "delete it. If you can't tell what was meant, ask the user")
+                .allowEmptyShould(true))
+                .check(MAIN);
     }
 
-    /** The store files each rule under its description, in this properties file. */
-    private static Set<String> recordedRules() {
-        Path index = Path.of("src/test/resources/archunit_store/stored.rules");
-        if (!Files.isRegularFile(index)) {
-            return Set.of();
-        }
-        Properties rules = new Properties();
-        try (Reader reader = Files.newBufferedReader(index)) {
-            rules.load(reader);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return rules.stringPropertyNames();
+    @Test
+    void statusesAreReached() {
+        Map<String, String> unreached = new TreeMap<>();
+        columns().stream()
+                .filter(field -> !writtenByAnotherSystem(field))
+                .map(JavaField::getRawType)
+                .filter(type -> type.isEnum() && PRODUCTION.contains(type.getName()) && !PARSED.contains(type.getName()))
+                .distinct()
+                .forEach(type -> type.getFields().stream()
+                        .filter(constant -> constant.getModifiers().contains(JavaModifier.ENUM))
+                        .filter(constant -> constant.getAccessesToSelf().stream().allMatch(UnusedCodeTests::isPlumbing))
+                        .filter(constant -> !containsWord(SEEDS, constant.getName())
+                                && !QUERIES.contains(type.getSimpleName() + "." + constant.getName())
+                                && !QUERIES.contains("'" + constant.getName() + "'"))
+                        .forEach(constant -> unreached.put(name(constant), "no code uses it, so nothing ever has it")));
+        frozenIfRecorded(halfWired("not declare statuses nothing uses", unreached)
+                .because("a filter, a count or a screen for it is always empty. Set it where that state begins, or "
+                        + "delete it. If you can't tell what was meant, ask the user")
+                .allowEmptyShould(true))
+                .check(MAIN);
     }
 
     /**
@@ -193,38 +204,356 @@ class UnusedCodeTests {
         };
     }
 
-    /**
-     * Leaves out classes compiled from target/generated-sources or build/generated, such as OpenAPI models and MapStruct
-     * mappers: the generator writes them, so its configuration is where they change. They still count as callers.
-     * Their class files sit beside the team's and @Generated isn't kept in bytecode, so they're named from the
-     * generated source files.
-     */
-    private static DescribedPredicate<JavaClass> handwritten() {
-        Set<String> generated = Stream.of(Path.of("target/generated-sources"), Path.of("build/generated"))
-                .filter(Files::isDirectory)
-                .flatMap(UnusedCodeTests::javaFiles)
-                .map(UnusedCodeTests::className)
-                .collect(Collectors.toSet());
-        return DescribedPredicate.describe("are written by hand", type -> {
-            String name = type.getName();
-            return !generated.contains(name.contains("$") ? name.substring(0, name.indexOf('$')) : name);
-        });
+    private static final String CONFIGURATION_PROPERTIES =
+            "org.springframework.boot.context.properties.ConfigurationProperties";
+
+    /** Hibernate, Spring Data or the database fills these. */
+    private static final Set<String> FILLED_BY_THE_MAPPING = Set.of("Id", "EmbeddedId", "Version", "GeneratedValue",
+            "Generated", "CreationTimestamp", "UpdateTimestamp", "CurrentTimestamp", "CreatedDate", "LastModifiedDate",
+            "CreatedBy", "LastModifiedBy", "TenantId", "Formula", "Transient", "Embedded", "OneToMany", "ManyToMany",
+            "ElementCollection");
+
+    private static final Set<String> OBJECT_METHODS = Set.of("equals", "hashCode", "toString", "canEqual");
+
+    private static final Pattern STRING = Pattern.compile("\"\"\"[\\s\\S]*?\"\"\"|\"(?:[^\"\\\\\\n]|\\\\.)*\"");
+
+    private static final Pattern SEED = Pattern.compile("(?i)\\b(?:insert\\s+into|update|merge\\s+into|copy)\\b[^;]*");
+
+    /** The string literals of main code, where a query or an annotation names what bytecode doesn't show. */
+    private static final String QUERIES = files("src/main/java", ".java")
+            .filter(source -> !source.contains("@Entity"))
+            .flatMap(UnusedCodeTests::strings)
+            .collect(Collectors.joining("\n"));
+
+    /** The strings of the files that write rows with a query. A statement can be split over several strings. */
+    private static final String WRITES = files("src/main/java", ".java")
+            .filter(source -> !source.contains("@Entity"))
+            .filter(source -> strings(source).anyMatch(text -> SEED.matcher(text).find()))
+            .flatMap(UnusedCodeTests::strings)
+            .collect(Collectors.joining("\n"));
+
+    private static final String RESOURCES =
+            Stream.of(".yml", ".yaml", ".properties", ".xml").flatMap(suffix -> files("src/main/resources", suffix))
+                    .collect(Collectors.joining("\n"));
+
+    private static final String TEMPLATES = Stream.of(".html", ".ftlh", ".mustache", ".jte")
+            .flatMap(suffix -> files("src/main/resources", suffix))
+            .collect(Collectors.joining("\n"));
+
+    /** The statements in SQL files that fill rows, such as reference data in a migration. */
+    private static final String SEEDS = files("src/main/resources", ".sql")
+            .map(script -> script.replaceAll("--.*", ""))
+            .flatMap(script -> SEED.matcher(script).results().map(statement -> statement.group()))
+            .collect(Collectors.joining("\n"));
+
+    private static final Set<String> PARSED = parsedTypes();
+
+    private static ClassesShouldConjunction halfWired(String rule, Map<String, String> found) {
+        return classes()
+                .that(DescribedPredicate.describe("are production classes", HarnessSupport.HANDWRITTEN))
+                .should(new ArchCondition<JavaClass>(rule) {
+                    @Override
+                    public void check(JavaClass type, ConditionEvents events) {
+                        for (JavaField field : type.getFields()) {
+                            if (found.containsKey(name(field))) {
+                                events.add(SimpleConditionEvent.violated(
+                                        field, "Field <" + name(field) + ">: " + found.get(name(field))));
+                            }
+                        }
+                    }
+                });
     }
 
-    private static Stream<Path> javaFiles(Path root) {
-        try (Stream<Path> files = Files.walk(root)) {
-            return files.filter(file -> file.toString().endsWith(".java")).toList().stream();
+    private static String name(JavaField field) {
+        return field.getOwner().getName() + "." + field.getName();
+    }
+
+    private static List<JavaField> columns() {
+        return MAIN.stream()
+                .filter(type -> type.isAnnotatedWith("jakarta.persistence.Entity"))
+                .filter(type -> !type.isAnnotatedWith("org.hibernate.annotations.Immutable")
+                        && !PARSED.contains(type.getName()))
+                .flatMap(type -> type.getFields().stream())
+                .filter(field -> !field.getModifiers().contains(JavaModifier.STATIC)
+                        && !field.getModifiers().contains(JavaModifier.TRANSIENT)
+                        && field.getAnnotations().stream()
+                                .noneMatch(annotation -> FILLED_BY_THE_MAPPING.contains(annotation.getRawType().getSimpleName())
+                                        || !annotation.get("mappedBy").orElse("").equals("")))
+                .toList();
+    }
+
+    /** Reference data in a migration, a bulk update, a read-only mapping, or a copy of a whole object. */
+    private static boolean filledElsewhere(JavaField field) {
+        return inText(field, SEEDS) || inText(field, WRITES) || writtenByAnotherSystem(field) || generated(field)
+                || field.getOwner().getDirectDependenciesToSelf().stream()
+                        .flatMap(dependency -> dependency.getOriginClass().getMethodCallsFromSelf().stream())
+                        .anyMatch(call -> call.getTarget().getName().equals("copyProperties"));
+    }
+
+    private static boolean writtenByAnotherSystem(JavaField field) {
+        return field.getAnnotations().stream()
+                .anyMatch(annotation -> Boolean.FALSE.equals(annotation.get("insertable").orElse(true)));
+    }
+
+    /** An initializer that computes the value, such as UUID.randomUUID(), which compiles into every constructor. */
+    private static boolean generated(JavaField field) {
+        return field.getAccessesToSelf().stream()
+                .filter(access -> access.getAccessType() == JavaFieldAccess.AccessType.SET
+                        && access.getOrigin().isConstructor())
+                .flatMap(access -> access.getOrigin().getMethodCallsFromSelf().stream())
+                .anyMatch(call -> call.getTarget().getRawReturnType().equals(field.getRawType()));
+    }
+
+    /** In a string of main code or a method name Spring Data makes a query from. */
+    private static boolean named(JavaField field, String text) {
+        String property = capitalized(field.getName());
+        return inText(field, text)
+                || MAIN.stream().filter(JavaClass::isInterface).flatMap(type -> type.getMethods().stream())
+                        .anyMatch(query -> query.getName().contains("By") && query.getName().contains(property));
+    }
+
+    private static boolean inText(JavaField field, String text) {
+        String column = field.getAnnotations().stream()
+                .filter(annotation -> annotation.getRawType().getSimpleName().endsWith("Column"))
+                .map(annotation -> String.valueOf(annotation.get("name").orElse("")))
+                .filter(name -> !name.isEmpty())
+                .findFirst()
+                .orElse(separated(field.getName(), "_"));
+        return containsWord(text, column) || Pattern.compile("\\." + Pattern.quote(field.getName()) + "\\b").matcher(text).find();
+    }
+
+    private static Set<String> readers(JavaField field) {
+        return users(field, method -> isGetter(field, method), JavaFieldAccess.AccessType.GET);
+    }
+
+    private static Set<String> writers(JavaField field) {
+        return users(field, method -> isSetter(field, method), JavaFieldAccess.AccessType.SET);
+    }
+
+    /**
+     * Every reader copies the flag into a response of the same property, whose accessor no production code calls, or
+     * into a new row of the same entity.
+     */
+    private static boolean onlyShown(JavaField field) {
+        if (readThroughAProjection(field)) {
+            return false;
+        }
+        Set<JavaClass> responses = new HashSet<>();
+        for (JavaMethod getter : field.getOwner().getMethods()) {
+            if (!isGetter(field, getter)) {
+                continue;
+            }
+            if (overridesAnother(field.getOwner(), getter)) {
+                return false;
+            }
+            for (JavaAccess<?> access : getter.getAccessesToSelf()) {
+                boolean clones = access.getOrigin().getConstructorCallsFromSelf().stream()
+                        .anyMatch(call -> call.getTargetOwner().equals(field.getOwner()));
+                if (clones || fromObjectMethod(field.getOwner(), access)) {
+                    continue;
+                }
+                // Read more often than it is copied: the method also checks it.
+                long reads = getter.getAccessesToSelf().stream()
+                        .filter(other -> other.getOrigin().equals(access.getOrigin()))
+                        .count();
+                Set<JavaClass> built = access.getOrigin().getConstructorCallsFromSelf().stream()
+                        .map(call -> call.getTargetOwner())
+                        .filter(type -> type.isRecord() && type.tryGetField(field.getName()).isPresent())
+                        .collect(Collectors.toSet());
+                if (built.isEmpty() || reads > access.getOrigin().getConstructorCallsFromSelf().stream()
+                        .filter(call -> built.contains(call.getTargetOwner())).count()) {
+                    return false;
+                }
+                responses.addAll(built);
+            }
+        }
+        if (responses.isEmpty()) {
+            return readers(field).isEmpty();
+        }
+        return direct(field, method -> isGetter(field, method), JavaFieldAccess.AccessType.GET).isEmpty()
+                && responses.stream().allMatch(type -> type.tryGetMethod(field.getName())
+                        .map(accessor -> accessor.getAccessesToSelf().isEmpty())
+                        .orElse(false));
+    }
+
+    /** A Spring Data projection: an interface with the same getter, which Spring implements from the column. */
+    private static boolean readThroughAProjection(JavaField field) {
+        return MAIN.stream().filter(JavaClass::isInterface).flatMap(type -> type.getMethods().stream())
+                .anyMatch(method -> isGetter(field, method) && !method.getAccessesToSelf().isEmpty());
+    }
+
+    /** Who reads or sets a field, through its accessor or directly. An accessor an interface declares counts as used. */
+    private static Set<String> users(JavaField field, Predicate<JavaMethod> accessor, JavaFieldAccess.AccessType kind) {
+        JavaClass owner = field.getOwner();
+        Set<String> users = new HashSet<>();
+        for (JavaMethod method : owner.getMethods()) {
+            if (accessor.test(method)) {
+                method.getAccessesToSelf().stream().filter(access -> !fromObjectMethod(owner, access))
+                        .forEach(access -> users.add(access.getOriginOwner().getName()));
+                if (overridesAnother(owner, method)) {
+                    users.add(owner.getName());
+                }
+            }
+        }
+        users.addAll(direct(field, accessor, kind));
+        return users;
+    }
+
+    private static Set<String> direct(JavaField field, Predicate<JavaMethod> accessor, JavaFieldAccess.AccessType kind) {
+        JavaClass owner = field.getOwner();
+        Set<String> users = new HashSet<>();
+        for (JavaFieldAccess access : field.getAccessesToSelf()) {
+            boolean own = access.getOriginOwner().equals(owner);
+            boolean plumbing = own && (fromObjectMethod(owner, access)
+                    || owner.getMethods().stream().anyMatch(method -> method.equals(access.getOrigin()) && accessor.test(method))
+                    || access.getOrigin().isConstructor() && access.getOrigin().getRawParameterTypes().isEmpty());
+            if (access.getAccessType() == kind && !plumbing) {
+                users.add(access.getOriginOwner().getName());
+            }
+        }
+        return users;
+    }
+
+    private static boolean fromObjectMethod(JavaClass owner, JavaAccess<?> access) {
+        return access.getOriginOwner().equals(owner) && OBJECT_METHODS.contains(access.getOrigin().getName());
+    }
+
+    private static boolean isGetter(JavaField field, JavaMethod method) {
+        String property = capitalized(field.getName());
+        return method.getRawParameterTypes().isEmpty()
+                && Set.of("get" + property, "is" + property, field.getName()).contains(method.getName());
+    }
+
+    private static boolean isSetter(JavaField field, JavaMethod method) {
+        String property = capitalized(field.getName());
+        return method.getRawParameterTypes().size() == 1
+                && (method.getName().equals("set" + property)
+                        || method.getName().equals("set" + property.replaceFirst("^Is(?=[A-Z])", "")));
+    }
+
+    /** Adds a setting when no code calls its accessor and no annotation, placeholder or config file names its key. */
+    private static void collectUnread(JavaClass type, String path, Map<String, String> unread, Set<String> visited) {
+        if (!PRODUCTION.contains(type.getName()) || !visited.add(type.getName())) {
+            return;
+        }
+        for (JavaField field : type.getFields()) {
+            if (field.getModifiers().contains(JavaModifier.STATIC)) {
+                continue;
+            }
+            String key = path + "." + separated(field.getName(), "-");
+            if (readers(field).isEmpty() && !namesKey(key)) {
+                // Two settings can share a type: the first key by name is reported, so the recorded text stays the same.
+                unread.merge(name(field), key + " is bound and nothing reads it",
+                        (one, other) -> one.compareTo(other) <= 0 ? one : other);
+                continue;
+            }
+            field.getAllInvolvedRawTypes().stream()
+                    .filter(nested -> !nested.isEnum())
+                    .forEach(nested -> collectUnread(nested, key, unread, visited));
+        }
+        visited.remove(type.getName());
+    }
+
+    private static boolean namesKey(String key) {
+        if (QUERIES.contains(key) || RESOURCES.contains("${" + key)) {
+            return true;
+        }
+        return MAIN.stream()
+                .flatMap(type -> Stream.concat(Stream.of(type), type.getMethods().stream()))
+                .flatMap(element -> element.getAnnotations().stream())
+                .filter(annotation -> annotation.getRawType().getSimpleName().matches("ConditionalOn(Boolean)?Property"))
+                .anyMatch(annotation -> Stream.of("name", "value")
+                        .flatMap(attribute -> Stream.of((String[]) annotation.get(attribute).orElse(new String[0])))
+                        .anyMatch(name -> (prefix(annotation) + "." + name).equals(key)));
+    }
+
+    private static String prefix(JavaAnnotation<?> annotation) {
+        String prefix = String.valueOf(annotation.get("prefix").orElse(""));
+        return prefix.isEmpty() && annotation.getRawType().getName().equals(CONFIGURATION_PROPERTIES)
+                ? String.valueOf(annotation.get("value").orElse("")) : prefix;
+    }
+
+    /**
+     * Types whose values come from outside: a parameter of a controller or listener, a type named by its class object,
+     * which JSON mappers and enum parsers take, and whatever those hold.
+     */
+    private static Set<String> parsedTypes() {
+        Deque<JavaClass> open = new ArrayDeque<>();
+        for (JavaClass type : MAIN) {
+            boolean controller = type.isMetaAnnotatedWith("org.springframework.stereotype.Controller");
+            type.getMethods().stream()
+                    // A status a GET takes only filters: no row gets it that way.
+                    .filter(method -> controller
+                            && !method.isAnnotatedWith("org.springframework.web.bind.annotation.GetMapping")
+                            || method.getAnnotations().stream()
+                            .anyMatch(annotation -> annotation.getRawType().getSimpleName().endsWith("Listener")))
+                    .flatMap(method -> method.getParameters().stream())
+                    .map(JavaParameter::getType)
+                    .map(JavaType::getAllInvolvedRawTypes)
+                    .forEach(open::addAll);
+            type.getReferencedClassObjects().stream()
+                    .filter(reference -> !reference.getOwner().getOwner().equals(reference.getRawType()))
+                    // EntityManager.find(Ticket.class, id) loads a row; it brings in no value.
+                    .filter(reference -> !(reference.getRawType().isAnnotatedWith("jakarta.persistence.Entity")
+                            && reference.getOwner().getMethodCallsFromSelf().stream().anyMatch(call ->
+                                    call.getTargetOwner().getPackageName().startsWith("jakarta.persistence"))))
+                    .forEach(reference -> open.add(reference.getRawType()));
+            type.getSuperclass().filter(parent -> parent.toErasure().getSimpleName().endsWith("TypeReference"))
+                    .ifPresent(parent -> open.addAll(parent.getAllInvolvedRawTypes()));
+            type.getMethods().stream()
+                    .filter(method -> type.isEnum() && Set.of("values", "valueOf").contains(method.getName()))
+                    .filter(method -> !method.getAccessesToSelf().stream().allMatch(UnusedCodeTests::isPlumbing))
+                    .forEach(method -> open.add(type));
+        }
+        Set<String> parsed = new HashSet<>();
+        while (!open.isEmpty()) {
+            JavaClass type = open.pop();
+            if (PRODUCTION.contains(type.getName()) && parsed.add(type.getName())) {
+                type.getFields().forEach(field -> open.addAll(field.getAllInvolvedRawTypes()));
+            }
+        }
+        return parsed;
+    }
+
+    /** An enum's own initializer, and the class javac adds for a switch over it. */
+    private static boolean isPlumbing(JavaAccess<?> access) {
+        JavaClass origin = access.getOriginOwner();
+        return access.getOrigin().getName().equals("<clinit>")
+                        && (origin.equals(access.getTargetOwner()) || origin.getName().matches(".*\\$\\d+"))
+                || origin.equals(access.getTargetOwner()) && access.getOrigin().getName().equals("$values");
+    }
+
+    private static boolean containsWord(String text, String word) {
+        return Pattern.compile("\\b" + Pattern.quote(word) + "\\b", Pattern.CASE_INSENSITIVE).matcher(text).find();
+    }
+
+    private static String capitalized(String name) {
+        return Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    }
+
+    private static String separated(String name, String separator) {
+        return name.replaceAll("([a-z0-9])([A-Z])", "$1" + separator + "$2").toLowerCase(Locale.ROOT);
+    }
+
+    private static Stream<String> strings(String source) {
+        return STRING.matcher(source).results().map(literal -> literal.group());
+    }
+
+    private static Stream<String> files(String folder, String suffix) {
+        Path root = Path.of(folder);
+        if (!Files.isDirectory(root)) {
+            return Stream.empty();
+        }
+        try (Stream<Path> paths = Files.walk(root)) {
+            return paths.filter(path -> path.toString().endsWith(suffix)).map(UnusedCodeTests::read).toList().stream();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    private static String className(Path source) {
-        String simpleName = source.getFileName().toString().replaceFirst("\\.java$", "");
+    private static String read(Path path) {
         try {
-            return PACKAGE.matcher(Files.readString(source)).results().findFirst()
-                    .map(found -> found.group(1) + "." + simpleName)
-                    .orElse(simpleName);
+            return Files.readString(path);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

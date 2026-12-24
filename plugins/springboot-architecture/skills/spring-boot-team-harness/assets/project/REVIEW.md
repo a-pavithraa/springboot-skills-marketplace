@@ -20,6 +20,7 @@ Add a line each time a review misses a bug that one would have caught. -->
 - A contract change, to a request, response, event or configuration key, with no matching doc update.
 - A comment the change makes untrue.
 - Code moved only to satisfy a rule: a file split, a method moved to another class, or an exception added so a check passes while its aim is defeated.
+- A setting, flag, status or permission that is saved and shown and changes nothing: follow it from the screen that sets it to the code that acts on it, and ask for the test that shows the effect. A permission in the role editor that no endpoint checks is the worst of these.
 - An id that grants access (the current user, their team, their account) read from the request instead of the session or token. A client-sent id is looked up, never trusted.
 - One decision encoded in two places (a SQL predicate and a Java check, two queries) that can disagree. Ask for a test that enumerates the cases and asserts every encoding agrees.
 - An `UPDATE` that claims or hands over a row by its key alone, without the state and claim token it expects, so a late or repeated writer overwrites a newer state.

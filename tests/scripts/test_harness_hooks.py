@@ -535,7 +535,7 @@ FAKE_MVNW = """#!/usr/bin/env bash
 echo "$*" >> mvnw.log
 case "$*" in
   *spotless:apply*)
-    [ -f fail-format ] && { echo "[ERROR] spotless failed"; exit 1; }
+    [ -f fail-format ] && { [ -s fail-format ] && cat fail-format || echo "[ERROR] spotless failed"; exit 1; }
     [ -f reformat-two ] && echo "// formatted" >> src/main/java/two/B.java ;;
   *formatter:validate*)
     [ -f unformatted ] && { echo "[ERROR] File '/x/$(cat unformatted)' has not been previously formatted."; exit 1; } ;;
@@ -583,6 +583,14 @@ class FileSizeCheckTests(unittest.TestCase):
         self.assertIn("not OrderHelper", result.stdout)
         self.assertNotIn("Old.java", result.stdout)
 
+    def test_the_harnesss_own_files_and_projects_an_old_lock_doesnt_name(self):
+        rule_test = "backend/src/test/java/com/acme/CodeRulesTests.java"
+        lock = {".claude/harness.lock": '{\n  "%s": "abc"\n}\n' % rule_test}
+        self.assertEqual(self.check({**lock, rule_test: LARGE}).returncode, 0)
+        result = self.check({"backend/src/main/java/com/acme/New.java": LARGE, "scripts/tool.py": LARGE})
+        self.assertIn("backend/src/main/java/com/acme/New.java is 32 KB", result.stdout)
+        self.assertNotIn("tool.py", result.stdout)
+
     def test_an_old_file_over_the_limit_passes_until_a_change_grows_it(self):
         self.assertEqual(self.check({"src/main/java/com/acme/Old.java": LARGE.replace("Big", "Bag")}).returncode, 0)
         result = self.check({"src/main/java/com/acme/Old.java": LARGE + "// more\n"})
@@ -610,6 +618,18 @@ class FileSizeCheckTests(unittest.TestCase):
             self.assertNotIn(name, result.stdout)
         self.assertNotIn("The limit is", result.stdout)
 
+    def test_a_pull_request_that_touches_only_other_projects_passes(self):
+        frontend = {"frontend/src/Big.tsx": LARGE, "frontend/src/App.ts": "1\n", "tools/src/big.py": LARGE}
+        for options, inside in (("options", "src/main/java/com/acme/Big.java"),
+                                ("options:backend", "backend/src/main/java/com/acme/Big.java")):
+            self.write({".claude/harness.lock": json.dumps({options: {"modules": True}}, indent=2) + "\n"})
+            self.assertEqual(self.check(frontend).returncode, 0, options)
+            result = self.check({inside: LARGE})
+            self.assertEqual(result.returncode, 1, options)
+            self.assertIn(f"{inside} is", result.stdout)
+            self.assertNotIn("frontend", result.stdout)
+            (self.root / inside).unlink()
+
     def test_files_on_stdin_are_checked_against_the_given_commit(self):
         self.write({"src/main/java/com/acme/New.java": LARGE})
         listed = "src/main/java/com/acme/New.java\nsrc/main/java/com/acme/Old.java\nsrc/main/java/Gone.java\n"
@@ -635,7 +655,7 @@ class StopHookFixture:
             path = self.project / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"package {path.parent.name};\n\nclass {path.stem} {{}}\n")
-        (self.project / "pom.xml").write_text("<project/>\n")
+        (self.project / "pom.xml").write_text("<project><plugin><artifactId>spotless-maven-plugin</artifactId></plugin></project>\n")
         mvnw = self.project / "mvnw"
         mvnw.write_text(FAKE_MVNW, newline="\n")
         mvnw.chmod(0o755)
@@ -819,6 +839,48 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         self.assertEqual(self.hook(env=env).blocked, False)
         self.assertEqual({call.split()[0] for call in self.log().splitlines()}, {"maven-of-choice"})
 
+    def test_a_build_that_cannot_start_says_why_and_does_not_block(self):
+        no_jvm = "Unrecognized option: --add-exports\nError: Could not create the Java Virtual Machine.\n"
+        old_jdk = "[ERROR] Fatal error compiling: error: release version 25 not supported -> [Help 1]\n"
+        for step, broken in (("fail-format", no_jvm), ("fail-tests", no_jvm), ("fail-tests", old_jdk)):
+            self.start_session()
+            self.edit("A")
+            (self.project / step).write_text(broken)
+            result = self.stop()
+            (self.project / step).unlink()
+            self.assertEqual(result.blocked, False, step)
+            message = json.loads(result.stdout)["systemMessage"]
+            self.assertIn("could not run", message)
+            self.assertIn(broken.splitlines()[0].removesuffix(" -> [Help 1]"), message)
+            self.assertNotIn("already fails", message)
+            self.assertEqual((self.events()[-1]["result"], self.events()[-1]["gates"]), ("unverified", "environment"))
+            git(self.root, "checkout", "--", ".")
+
+    def test_a_failing_test_with_no_known_error_line_is_not_a_broken_environment(self):
+        self.start_session()
+        self.edit("A")
+        (self.project / "fail-tests").write_text("There were failing tests. See the report at: x.html\n")
+        message = json.loads(self.stop().stdout).get("systemMessage", "")
+        self.assertNotIn("could not run", message)
+
+    def test_runs_on_the_jdk_mise_pins_for_the_project(self):
+        env = self.fake_maven_on_path("maven-of-choice")
+        maven = self.root / "tools" / "maven-of-choice"
+        maven.write_text('#!/usr/bin/env bash\necho "JAVA_HOME=$JAVA_HOME" >> mvnw.log\n', newline="\n")
+        mise = self.root / "tools" / "mise"
+        mise.write_text('#!/usr/bin/env bash\n[ "$*" = "where java" ] && echo /jdks/pinned\n', newline="\n")
+        mise.chmod(0o755)
+        env["HARNESS_MAVEN"] = str(maven)
+        env["JAVA_HOME"] = "/jdks/default"
+        for pinned, changed, expected in ((False, "A", "/jdks/default"), (True, "B", "/jdks/pinned")):
+            if pinned:
+                (self.root / "mise.toml").write_text('[tools]\njava = "temurin-25"\n')
+            self.hook("--session-start", env=env)
+            self.edit(changed)
+            self.hook(env=env)
+            self.assertIn(expected, self.log().splitlines()[-1])
+            git(self.root, "checkout", "--", "src")
+
     def test_formats_only_the_files_the_session_changed(self):
         self.start_session()
         self.edit("A")
@@ -838,6 +900,13 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         self.assertEqual(result.blocked, True)
         self.assertIn("Run ./mvnw formatter:format", result.reason)
         self.assertIn(SOURCES["A"], result.reason)
+        self.assertNotIn("spotless", self.log())
+
+    def test_a_project_without_a_formatter_isnt_formatted(self):
+        (self.project / "pom.xml").write_text("<project></project>\n")
+        self.start_session()
+        self.edit("A")
+        self.assertEqual(self.stop().blocked, False)
         self.assertNotIn("spotless", self.log())
 
     def test_on_spring_java_format_the_sessions_files_are_checked_not_formatted(self):
@@ -1065,6 +1134,13 @@ class GradleStopHookTests(StopHookFixture, unittest.TestCase):
         message = json.loads(self.stop().stdout)["systemMessage"]
         self.assertIn("changed build.gradle", message)
         self.assertIn("./gradlew build", message)
+
+    def test_a_project_without_a_formatter_isnt_formatted(self):
+        (self.project / "gradle/harness.gradle").write_text("// The harness adds no formatter here.\n")
+        self.start_session()
+        self.edit("A")
+        self.assertEqual(self.stop().blocked, False)
+        self.assertNotIn("ormat", self.log())
 
     def test_on_spring_java_format_the_sessions_files_are_checked_not_formatted(self):
         # Applied through a catalog alias: the harness's script, which leaves Spotless out, says which formatter.

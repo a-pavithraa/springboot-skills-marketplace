@@ -3,24 +3,28 @@
 
 Usage:
     python3 apply_harness.py <project-dir> [--base-package com.example.app] [--nullaway all|marked] [--no-modules]
-        [--observability] [--areas modules,design,...] [--dry-run]
+        [--guardrails] [--observability] [--areas modules,design,...] [--dry-run]
 
-The pom gets NullAway (JSpecify mode, main code only; every class under the base package, or with --nullaway marked
-only @NullMarked packages) through Error Prone, Spotless with palantir-java-format,
-Spring Modulith's test starter, and ArchUnit. Six tests are added: ConfigurationKeysTests, CodeRulesTests,
-DesignRulesTests, BuildSetupTests, UnusedCodeTests and ModuleBoundariesTests. A GitHub Actions workflow that runs ./mvnw verify is added when no
-workflow runs it on every pull request. Claude Code and Codex hooks run the fast gates when a turn ends, and block destructive git
-commands, edits to migrations already on main, and edits to the rule tests.
+The pom gets Spotless with palantir-java-format, Spring Modulith's test starter, and ArchUnit. Six tests are added:
+ConfigurationKeysTests, CodeRulesTests, DesignRulesTests, BuildSetupTests, UnusedCodeTests and ModuleBoundariesTests,
+with HarnessSupport, which they share. A GitHub Actions workflow that runs ./mvnw verify is added when no
+workflow runs it on every pull request.
+--nullaway adds NullAway (JSpecify mode, main code only; every class under the base package, or with marked only
+@NullMarked packages) through Error Prone.
+--guardrails adds Claude Code and Codex hooks that run the fast gates when a turn ends, and block destructive git
+commands, edits to migrations already on main, and edits to the rule tests, with a CI check behind them.
 A REVIEW.md template tells reviewers what the code doesn't show; the team fills it in.
 Files that already exist are left alone and reported, except CLAUDE.md, which gets an `@AGENTS.md` import as its
 first line, and the files the harness owns (hooks, tests, project skills, its workflow): .claude/harness.lock records
-what was written, and a rerun updates each one nobody has edited since. Running it twice changes nothing.
+what was written, and a rerun updates each one nobody has edited since and leaves out each one the team deleted.
+Running it twice changes nothing.
 --observability also adds the observability pack: dependencies, safe defaults, a local Grafana stack and dashboards.
 Telemetry stays off in deployments until OTLP_EXPORT_ENABLED is set. A first install leaves it out; LogLeakCheck, a
 test check on logged emails and credentials, comes with every install.
 
 --areas installs only some parts: of modules, design, correctness, null-safety, tests, determinism and observability.
-Without modules it is --no-modules, without null-safety --nullaway marked, without observability --no-observability;
+Without modules it is --no-modules, without null-safety it adds no NullAway, without observability --no-observability,
+and a build without a formatter gets none unless --formatter asks;
 the rule tests keep only the rules of the areas named. On a rerun --areas adds to the rule areas installed, and a part
 it doesn't name keeps its last choice; --replace-areas makes it name the whole set, as on a first install. A rerun
 without --areas keeps the rule areas installed, and one without --modules or --no-modules (--observability or
@@ -46,7 +50,8 @@ TAG = re.compile(r"<!--.*?-->|<(/?)([\w.:-]+)[^>]*?(/?)>", re.S)
 ITEM = re.compile(r"^ *<(?P<kind>dependency|plugin)>.*?^ *</(?P=kind)>\n|^ *<(?P<property>[\w.-]+)>[^<]*</(?P=property)>\n",
                   re.S | re.M)
 MODULE_BLOCK = re.compile(r"<!-- modules:begin -->\n(.*?)<!-- modules:end -->\n", re.S)
-PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check|shared-tests|parallel-tests|nullaway):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
+PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check|shared-tests|parallel-tests|nullaway|guardrails|flyway"
+                        r"|(?:design|correctness|tests|determinism|observability)-area):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
 BUILD_BLOCK = re.compile(r"<!-- (maven|gradle):begin -->\n(.*?)<!-- \1:end -->\n", re.S)
 GRADLE_BLOCK = re.compile(r"^ *// ([\w-]+):begin\n(.*?)^ *// \1:end\n", re.S | re.M)
 SKILL_DIRS = (".claude/skills", ".agents/skills")
@@ -63,6 +68,8 @@ HOOKS = (".claude/hooks/guard.sh", ".claude/hooks/verify-on-stop.sh")
 # The CI backstop for the guard hook: it runs for every tool, and its files don't depend on the project.
 INTEGRITY = (".github/workflows/harness-integrity.yml", ".github/harness/check-protected.sh",
              ".github/harness/check-file-size.sh")
+# Project skills earlier releases copied into each project; fix-audit and move-code are plugin skills now.
+RETIRED_SKILLS = ("fix-audit", "move-code", "db-migration")
 LOCK = ".claude/harness.lock"
 # The part of the harness each rule belongs to. --areas installs by it, and assess.py groups its findings by it.
 AREAS = ("modules", "design", "correctness", "null-safety", "tests", "determinism", "observability")
@@ -73,8 +80,10 @@ TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed
               "webSlicesUseTheAppsSecurity", "springBootTestsShareOneConfiguration", "integrationTestsCleanUpInsteadOfRollingBack",
               "springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock",
               "testJvmsAreReused", "parallelSettingsLiveInOneFile",
-              "testsRunOnTheProductionDatabase"}
-AREA_OF_RULE = {"timeComesFromAClock": "determinism", "threadsComeFromTheExecutor": "determinism",
+              "testsRunOnTheProductionDatabase", "testsRunInTheBuild"}
+AREA_OF_RULE = {"settingsAreRead": "correctness", "columnsAreFilled": "correctness", "flagsAreChecked": "correctness",
+                "statusesAreReached": "correctness",
+                "timeComesFromAClock": "determinism", "threadsComeFromTheExecutor": "determinism",
                 "entryPointsAreNotTimedByHand": "observability",
                 "codeLogsInsteadOfPrinting": "observability", "exceptionsGoToTheLogger": "observability"}
 AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", "UnusedCodeTests": "design",
@@ -84,7 +93,7 @@ AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", 
 ALWAYS_INSTALLED = {"BuildSetupTests", "ConfigurationKeysTests"}
 # Boot 3 mode, for a build that declares Spring Boot 3 or with --boot3: no rules that only hold on Boot 4, and the last
 # Spring Modulith that supports Boot 3 (1.4.x, checked on Maven Central, December 2026).
-BOOT4_ONLY_RULES = frozenset({"jsonUsesJackson3", "flywayMigrationsRun"})
+BOOT4_ONLY_RULES = frozenset({"jsonUsesJackson3", "flywayMigrationsRun", "nullnessUsesJSpecify"})
 BOOT3_MODULITH = "1.4.14"
 # Versions built for each Boot 4 line, which Boot itself doesn't manage (Maven Central, December 2026). Spring
 # Modulith 2.2 is built on Framework 7.1, and each logback appender on one OpenTelemetry API (2.28 on 1.62, Boot 4.1's;
@@ -117,6 +126,7 @@ PERSISTENCE_SLICES = (
     ("spring-boot-starter-data-jdbc", "org.springframework.boot.data.jdbc.test.autoconfigure.DataJdbcTest",
      "spring-boot-starter-data-jdbc-test"),
     ("", "org.springframework.boot.jdbc.test.autoconfigure.JdbcTest", "spring-boot-starter-jdbc-test"))
+PERSISTENCE_SLICE = re.compile(r"@(?:DataJpaTest|DataJdbcTest|JdbcTest|JooqTest|DataR2dbcTest)\b")
 SEEDED_TESTS = {"IntegrationTest.java": "integration-test-annotation.java",
                 "PersistenceTest.java": "persistence-test-annotation.java",
                 "TestcontainersConfiguration.java": "testcontainers-configuration.java"}
@@ -248,15 +258,18 @@ def missing_items(fragment: str, pom: str) -> str:
 TEAM_FORMATTERS = ((re.compile(r"<artifactId>\s*spring-javaformat-maven-plugin\s*</artifactId>"), "Spring Java Format",
                     "spring-javaformat:apply"),
                    (re.compile(r"<artifactId>\s*formatter-maven-plugin\s*</artifactId>"), "formatter-maven-plugin",
-                    "formatter:format"))
+                    "formatter:format"),
+                   (re.compile(r"<artifactId>\s*spotless-maven-plugin\s*</artifactId>"), "Spotless", "spotless:apply"))
 
 
 def formatter(pom: str) -> tuple[str, str]:
-    """The project's formatter and the goal that applies it. A project on Spring Java Format or formatter-maven-plugin
-    keeps it, since two formatters disagree on every file."""
+    """The project's formatter and the goal that applies it, or two empty strings. A project on Spring Java Format or
+    formatter-maven-plugin keeps it, since two formatters disagree on every file. Spotless that is only managed
+    formats nothing."""
     pom = re.sub(r"<!--.*?-->", "", pom, flags=re.S)
-    return next(((name, goal) for pattern, name, goal in TEAM_FORMATTERS if pattern.search(pom)),
-                ("Spotless", "spotless:apply"))
+    active = re.sub(r"<pluginManagement>.*?</pluginManagement>", "", pom, flags=re.S)
+    return next(((name, goal) for pattern, name, goal in TEAM_FORMATTERS
+                 if pattern.search(active if name == "Spotless" else pom)), ("", ""))
 
 
 def nullaway_scope(nullaway: str) -> str:
@@ -268,11 +281,16 @@ def nullaway_scope(nullaway: str) -> str:
 def nullaway_mode(pom: str) -> str:
     """The mode a pom the harness already patched uses; 'marked' for a pom on nullability-maven-plugin, which sets
     OnlyNullMarked itself; 'all' otherwise."""
-    block = HARNESS_PLUGINS.search(pom)
-    option = NULLAWAY_OPTION.search(block.group(0)) if block else None
+    option = NULLAWAY_OPTION.search("".join(HARNESS_PLUGINS.findall(pom)))
     if option:
         return "marked" if option.group(0).endswith("OnlyNullMarked=true") else "all"
     return "marked" if NULLABILITY_PLUGIN.search(re.sub(r"<!--.*?-->", "", pom, flags=re.S)) else "all"
+
+
+def row_clauses(row: str) -> set[str]:
+    """What a gate's row in AGENTS.md says fails, one clause each."""
+    cells = row.split(" | ")
+    return {clause.strip("; ").lower() for clause in re.split(r"; |: ", cells[1])} - {""} if len(cells) > 1 else set()
 
 
 def nullaway_checked(nullaway: str, base_package: str) -> str:
@@ -334,11 +352,11 @@ def gradle_declared(project: Path, build_file: Path) -> str:
     return build + "\n" + used_catalog_entries(GRADLE_COMMENT.sub("", catalog.read_text(encoding="utf-8")), build)
 
 
-def gradle_formatter(declared: str) -> tuple[str, str]:
-    """The project's formatter and the task that applies it."""
+def gradle_formatter(declared: str, script: str = "") -> tuple[str, str]:
+    """The project's formatter and the task that applies it, or two empty strings. The harness's own is in its script."""
     if "io.spring.javaformat" in declared or "spring-javaformat-gradle-plugin" in declared:
         return "Spring Java Format", "format"
-    return "Spotless", "spotlessApply"
+    return ("Spotless", "spotlessApply") if GRADLE_SPOTLESS.search(declared + script) else ("", "")
 
 
 def gradle_nullaway_mode(script: str) -> str:
@@ -347,11 +365,11 @@ def gradle_nullaway_mode(script: str) -> str:
 
 
 def gradle_script(template: str, base_package: str, modules: bool, nullaway: str, observability: bool,
-                  declared: str, build_file: str) -> str:
+                  declared: str, build_file: str, add_formatter: bool = True) -> str:
     # A build with its own Spotless keeps it, as on Maven: loading the plugin twice fails at configuration time.
-    spotless = gradle_formatter(declared)[0] == "Spotless"
-    own_spotless = bool(GRADLE_SPOTLESS.search(declared))
-    wanted = {"spotless": spotless and not own_spotless, "own-spotless": spotless and own_spotless, "modules": modules,
+    own = gradle_formatter(declared)[0]
+    wanted = {"spotless": not own and add_formatter, "own-spotless": own == "Spotless",
+              "no-formatter": not own and not add_formatter, "modules": modules,
               "archunit": not ARCHUNIT.search(declared), "observability": observability,
               "datasource-observation": observability and bool(USES_JDBC.search(declared)),
               "nullaway": nullaway != "off"}
@@ -402,7 +420,9 @@ def declared_part(pom: str) -> str:
 
 
 def configures_compiler(pom: str) -> bool:
-    return MARKER not in pom and bool(COMPILER_PLUGIN.search(declared_part(pom)))
+    """Whether the team's own compiler plugin stands where the harness's would go, also on a rerun that adds NullAway."""
+    ours = any(COMPILER_PLUGIN.search(block) for block in HARNESS_PLUGINS.findall(pom))
+    return not ours and bool(COMPILER_PLUGIN.search(declared_part(pom)))
 
 
 def compiler_plugin_managed(pom: str) -> str:
@@ -445,7 +465,7 @@ def plugin_span(pom: str, path: tuple[str, ...]) -> tuple[int, int] | None:
 def classpath_processors(pom: str) -> str:
     """The <path> elements for the processors javac finds on the project's classpath, which the harness's
     annotationProcessorPaths would switch off; none when the project lists its own processors."""
-    if MARKER in pom or "<annotationProcessorPaths" in re.sub(r"<!--.*?-->", "", pom, flags=re.S):
+    if "<annotationProcessorPaths" in re.sub(r"<!--.*?-->", "", pom, flags=re.S):
         return ""
     paths = []
     for group, artifact in CLASSPATH_PROCESSORS:
@@ -462,20 +482,22 @@ def classpath_processors(pom: str) -> str:
 
 
 def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all", observability: bool = True,
-              pins: dict[str, str] | None = None) -> str:
+              pins: dict[str, str] | None = None, add_formatter: bool = True, jspecify: bool = True) -> str:
     processors = classpath_processors(pom) if nullaway != "off" else ""
     if nullaway != "off" and configures_compiler(pom):
         pom = compiler_plugin_managed(pom)
     declared = declared_part(pom)
-    # A rerun with another --nullaway switches the scope in place, in the harness's own plugins block only;
+    # A rerun with another --nullaway switches the scope in place, in the harness's own plugins blocks only;
     # missing_items would skip the compiler plugin.
     pom = HARNESS_PLUGINS.sub(lambda block: NULLAWAY_OPTION.sub(lambda _: nullaway_scope(nullaway), block.group(0),
-                                                                count=1), pom, count=1)
+                                                                count=1), pom)
 
     fragments = {name: (ASSETS / "pom" / f"{name}.xml").read_text(encoding="utf-8")
                  .replace("{{NULLAWAY_SCOPE}}", nullaway_scope(nullaway)).replace("{{BASE_PACKAGE}}", base_package)
                  for name in ("properties", "dependencies", "modules-dependencies", "managed-dependencies", "plugins",
                               "rules-dependencies", "observability-dependencies")}
+    if not jspecify:
+        fragments["properties"] = re.sub(r".*jspecify\.version.*\n", "", fragments["properties"])
     if not modules:
         fragments["properties"] = re.sub(r".*spring-modulith\.version.*\n", "", fragments["properties"])
     if nullaway == "off":
@@ -492,11 +514,11 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
             '<annotationProcessorPaths combine.children="append">\n',
             '<annotationProcessorPathsUseDepMgmt>true</annotationProcessorPathsUseDepMgmt>\n'
             '          <annotationProcessorPaths combine.children="append">\n' + processors, 1)
-    if formatter(pom)[0] != "Spotless":
+    if formatter(pom)[0] != "Spotless" and (formatter(pom)[0] or not add_formatter):
         fragments["plugins"] = re.sub(r" *<plugin>\n *<groupId>com\.diffplug\.spotless</groupId>.*?</plugin>\n", "",
                                       fragments["plugins"], flags=re.S)
         fragments["properties"] = re.sub(r".*(spotless|palantir-java-format)\.version.*\n", "", fragments["properties"])
-    dependencies =missing_items(fragments["dependencies"], declared)
+    dependencies = missing_items(fragments["dependencies"], declared) if jspecify else ""
     if modules:
         dependencies += missing_items(fragments["modules-dependencies"], declared)
     if observability:
@@ -587,13 +609,14 @@ def raised_versions(pom: str, pins: dict[str, str] | None = None) -> tuple[str, 
     return pom, notes
 
 
-def owned_hook(hook: dict) -> bool:
-    return ".claude/hooks/" in str(hook.get("command", ""))
-
-
-def merge_settings(current: dict, wanted: dict) -> dict:
+def merge_settings(current: dict, wanted: dict, scripts: tuple[str, ...] = HOOKS) -> dict:
     """Add the harness's permissions, marketplace and plugin to existing settings, and replace its hooks (the ones that
-    run a script under .claude/hooks/) with the template's, in place. The team's own entries stay as they are."""
+    run one of the scripts) with the template's, in place. The team's own entries stay as they are."""
+    owned = re.compile(rf"(?<![\w.-])(?:{'|'.join(map(re.escape, scripts))})(?![\w.-])")
+
+    def owned_hook(hook: dict) -> bool:
+        return bool(owned.search(str(hook.get("command", ""))))
+
     merged = json.loads(json.dumps(current))
     for kind, rules in wanted.get("permissions", {}).items():
         present = merged.setdefault("permissions", {}).setdefault(kind, [])
@@ -746,6 +769,13 @@ def nullaway_stays_out(project: Path, last: dict) -> str:
     return f"the build runs on JDK {'.'.join(map(str, jdk))}" if jdk and jdk < (MIN_ERROR_PRONE_JDK, 0, 8) else ""
 
 
+def runs_nullaway(project: Path, declared: str, gradle: bool) -> bool:
+    """Whether the build already runs NullAway, the harness's or the team's own."""
+    script = project / GRADLE_SCRIPT
+    return ("NullAway" in script.read_text(encoding="utf-8") if script.exists() else False) if gradle \
+        else bool(NULLAWAY_OPTION.search(declared))
+
+
 def build_jdk(release: str) -> str:
     """The JDK CI builds on: the source release, raised to one Error Prone runs on."""
     return release if release.isdigit() and int(release) > BUILD_JDK else str(BUILD_JDK)
@@ -781,6 +811,7 @@ def old_jdks(workflow: str) -> list[str]:
 class Changes:
     def __init__(self, project: Path, root: Path, dry_run: bool):
         self.project, self.root, self.dry_run, self.lines = project, root, dry_run, []
+        self.asked = set()  # Files of a part this run's flags name: added again even when the team deleted them.
         lock = root / LOCK
         try:
             self.lock = json.loads(lock.read_text(encoding="utf-8")) if lock.exists() else {}
@@ -788,10 +819,18 @@ class Changes:
             self.lock = {}
         self.locked = dict(self.lock)
 
+    def left_out(self, relative: str) -> bool:
+        """Whether the team deleted this file of the harness and this run doesn't ask for it."""
+        key = Path(os.path.relpath(self.project / relative, self.root)).as_posix()
+        return not (self.project / relative).exists() and key in self.lock and key not in self.asked
+
     def own(self, relative: str, text: str, source: Path):
         """Write a file the harness owns: add it, or update it while nobody has edited the copy the harness wrote."""
         target = self.project / relative
         key = Path(os.path.relpath(target, self.root)).as_posix()
+        if self.left_out(relative):
+            self.keep(relative, f"deleted since the harness wrote it, so left out; remove its line in {LOCK} to get it back")
+            return
         if not target.exists():
             self.write(relative, text, "added")
         else:
@@ -1010,15 +1049,21 @@ def apply_leak_check(project: Path, changes: "Changes", render, parallel: bool |
     check = Path("src/test/java", *render("{{BASE_PACKAGE}}").split("."), "LogLeakCheck.java")
     changes.own(check.as_posix(), render((source / "LogLeakCheck.java").read_text(encoding="utf-8")),
                 source / "LogLeakCheck.java")
+    gone = changes.left_out(check.as_posix())
     extension = "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension"
     registered = (project / extension).read_text(encoding="utf-8") if (project / extension).exists() else ""
     leak_check = render("{{BASE_PACKAGE}}.LogLeakCheck")
-    if leak_check not in (line.strip() for line in registered.splitlines()):
+    listed = leak_check in (line.strip() for line in registered.splitlines())
+    if gone and listed:
+        # JUnit fails every test on a registered extension whose class is missing.
+        changes.write(extension, "".join(line for line in registered.splitlines(keepends=True)
+                                         if line.strip() != leak_check), "patched")
+    elif not gone and not listed:
         changes.write(extension, line_added(registered, leak_check), "patched" if registered else "added")
     junit = project / "src" / "test" / "resources" / "junit-platform.properties"
     current = junit.read_text(encoding="utf-8") if junit.exists() else ""
     autodetection = AUTODETECTION.search(current)
-    updated = current if autodetection else line_added(current, "junit.jupiter.extensions.autodetection.enabled=true")
+    updated = current if autodetection or gone else line_added(current, "junit.jupiter.extensions.autodetection.enabled=true")
     if parallel:
         updated = with_settings(updated, PARALLEL_TESTS)
     elif parallel is False and re.search(r"^\s*junit\.jupiter\.execution\.parallel\.enabled\s*[=:]\s*true", updated,
@@ -1026,7 +1071,7 @@ def apply_leak_check(project: Path, changes: "Changes", render, parallel: bool |
         updated = with_settings(updated, {"junit.jupiter.execution.parallel.enabled": "false"})
     if updated != current:
         changes.write("src/test/resources/junit-platform.properties", updated, "patched" if current else "added")
-    if autodetection and autodetection[1].lower() != "true":
+    if not gone and autodetection and autodetection[1].lower() != "true":
         changes.keep("src/test/resources/junit-platform.properties",
                      "extension autodetection is off, so LogLeakCheck doesn't run; set it to true")
 
@@ -1183,8 +1228,12 @@ def seed_test_configuration(project: Path, test_dir: Path, declared: str,
         shared = SHARED_SPRING_TEST.search(text)
         taken = source.relative_to(project).as_posix() in {(test_dir / name).as_posix() for name in SEEDED_TESTS}
         if shared or taken or CONTAINER_BEAN.search(text) or re.search(r"\bclass\s+TestcontainersConfiguration\b", text):
+            slices = any(PERSISTENCE_SLICE.search(TEXT_OR_COMMENT.sub(" ", other.read_text(
+                encoding="utf-8", errors="replace"))) for other in sources)
             return {}, [], (f"{'note':8} {source.relative_to(project).as_posix()} already shares test configuration "
-                            f"({shared[1] if shared else source.stem}), so none is seeded; the test rules accept it")
+                            f"({shared[1] if shared else source.stem}), so none is seeded; the test rules accept it"
+                            + ("" if slices else ". No test uses a database slice, so repository tests start the whole "
+                               "app: writing-springboot-tests' persistence-test-annotation.java is a shared one"))
     container, module, image = DATABASE_CONTAINERS[driver]
     compose = next((project / name for name in ("compose.yaml", "compose.yml", "docker-compose.yml",
                                                  "docker-compose.yaml") if (project / name).is_file()), None)
@@ -1282,26 +1331,63 @@ def keep_rules(text: str, test_class: str, areas: set[str] | frozenset[str],
     text = RULE_METHOD.sub(lambda rule: rule.group(0) if (rule_area(test_class, rule.group(1)) in areas
                                                           or always_installed(test_class, rule.group(1)))
                            and rule.group(1) not in dropped else "", text)
+    text = without_unused_members(text)
     # A name in a comment or a .because text isn't a use: "classes" is also an English word.
     body = TEXT_OR_COMMENT.sub(" ", IMPORT.sub("", text))
     return IMPORT.sub(lambda line: line.group(0) if line.group(1).endswith("*")
                       or re.search(r"\b" + re.escape(line.group(1).rsplit(".", 1)[-1]) + r"\b", body) else "", text)
 
 
-def installed_rule_areas(test_dir: Path) -> set[str] | None:
-    """The areas whose rules the installed rule tests hold, or None before the first install."""
-    sources = [test_dir / name for name in RULE_TEST_FILES if (test_dir / name).exists()]
-    if not sources:
-        return None
+def without_unused_members(text: str) -> str:
+    """The class without the private members nothing in it uses, such as a helper of a rule that was left out."""
+    blank = TEXT_OR_COMMENT.sub(lambda found: re.sub(r"[^\n]", " ", found.group(0)), text)
+    lines, bare = text.split("\n"), blank.split("\n")
+    start = next(i for i, line in enumerate(bare) if re.match(r"(?:final )?class ", line)) + 1
+    members, begin, depth = [], None, 0
+    for i in range(start, len(lines)):
+        if begin is None:
+            if not lines[i].startswith("    "):
+                continue
+            begin = i
+        depth += sum(bare[i].count(c) for c in "{(") - sum(bare[i].count(c) for c in "})")
+        if depth == 0 and bare[i].rstrip().endswith((";", "}")):
+            members.append((begin, i + 1))
+            begin = None
+    names = {}
+    for begin, end in members:
+        head = re.sub(r"@\w+(?:\([^)]*\))?", " ", "\n".join(bare[begin:end]))
+        named = re.match(r"\s*private\b[^=({;]*?(\w+)\s*[=({;]", head)
+        if named:
+            names.setdefault(named.group(1), []).append((begin, end))
+    dropped: set[int] = set()
+    while unused := [name for name, spans in names.items() if not re.search(rf"\b{name}\b", "\n".join(
+            line for i, line in enumerate(bare) if i not in dropped
+            and not any(begin <= i < end for begin, end in spans)))]:
+        for name in unused:
+            for begin, end in names.pop(name):
+                # The blank line above goes with it.
+                dropped.update(range(begin - (not lines[begin - 1].strip()), end))
+    return "\n".join(line for i, line in enumerate(lines) if i not in dropped)
+
+
+def areas_in(source: Path) -> set[str]:
+    """The areas a rule test holds rules of, less those every install gets."""
     # Loose on layout: a formatter run over the installed tests moves the annotation and the braces.
-    return {rule_area(source.stem, rule) for source in sources
+    return {rule_area(source.stem, rule)
             for rule in re.findall(r"@Test\s+(?:public\s+)?void\s+(\w+)\s*\(\s*\)", source.read_text(encoding="utf-8"))
             if not always_installed(source.stem, rule)}
 
 
+def installed_rule_areas(test_dir: Path) -> set[str] | None:
+    """The areas whose rules the installed rule tests hold, or None before the first install."""
+    sources = [test_dir / name for name in RULE_TEST_FILES if (test_dir / name).exists()]
+    return set().union(*map(areas_in, sources)) if sources else None
+
+
 def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool | None = None,
           nullaway: str | None = None, observability: bool | None = None, areas: set[str] | None = None,
-          boot3: bool = False, parallel_tests: bool | None = None, replace_areas: bool = False) -> list[str]:
+          boot3: bool = False, parallel_tests: bool | None = None, replace_areas: bool = False,
+          guardrails: bool | None = None, add_formatter: bool | None = None) -> list[str]:
     tool, build_file = build_of(project)
     gradle = tool == "gradle"
     pom = "" if gradle else build_file.read_text(encoding="utf-8")
@@ -1329,8 +1415,30 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     # Asked for, with --nullaway or by naming null-safety in --areas, NullAway goes in: the team builds on a newer JDK.
     asked_for_nullaway = nullaway is not None or (areas is not None and "null-safety" in areas)
     without_nullaway_why = "" if asked_for_nullaway else nullaway_stays_out(project, changes.lock.get(options, {}))
-    if without_nullaway_why:
+    # Null checks need work in every package, so they come only when asked for, and stay once the build runs them.
+    if without_nullaway_why or not asked_for_nullaway and not runs_nullaway(project, declared, gradle):
         nullaway = "off"
+    test_folder = Path(folder) / "src/test/java" / Path(*base_package.split("."))
+    changes.asked |= {(test_folder / name).as_posix() for name in RULE_TEST_FILES
+                      if areas and areas & areas_in(ASSETS / "tests" / name)}
+    if modules or (areas and "modules" in areas):
+        changes.asked |= {(test_folder / "ModuleBoundariesTests.java").as_posix(),
+                          *((Path(folder) / skills / "add-module/SKILL.md").as_posix() for skills in SKILL_DIRS)}
+    asked_for_pack = observability or (areas and "observability" in areas)
+    # The other rule tests don't compile without the first, and the build file applies the second.
+    changes.asked |= {(test_folder / "HarnessSupport.java").as_posix(), (Path(folder) / GRADLE_SCRIPT).as_posix()}
+    # The agent hooks and the CI check behind them. The files say whether a team that installed them kept them.
+    guarded = any((root / hook).exists() and (hook in changes.lock or digest(
+        (root / hook).read_text(encoding="utf-8")) in RELEASED.get(hook, ())) for hook in HOOKS)
+    if guardrails:
+        changes.asked |= {*HOOKS, *INTEGRITY}
+    ungoverned = guardrails is False
+    # A team's own script can have the name of one of ours: only these are the harness's to unregister.
+    unregistered = tuple(hook for hook in HOOKS if hook in changes.lock or not (root / hook).exists() or digest(
+        (root / hook).read_text(encoding="utf-8")) in RELEASED.get(hook, ()))
+    # Hooks deleted by hand leave registrations that fail at every turn.
+    dangling = guardrails is None and not guarded and any(hook in changes.lock for hook in HOOKS)
+    guardrails = guarded if guardrails is None else guardrails
     # On a rerun --areas adds to the rule areas installed, so asking for one part never drops another; --replace-areas
     # names the whole set. Only a part it names switches modules, observability or the NullAway mode.
     added_to = []
@@ -1380,7 +1488,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if parallel:
         check_parallel_keys(build_file)
     changes.locked[options] = {"modules": modules, "observability": observability, "parallel-tests": parallel,
-                               "boot3": boot3, "nullaway": nullaway != "off"}
+                               "boot3": boot3,
+                               # False only where the JDK keeps NullAway out, not where nobody asked for it.
+                               "nullaway": nullaway != "off" or not without_nullaway_why}
     # A rerun with --no-observability leaves an installed pack in place, so its dependencies and docs stay.
     has_pack = observability or (project / "docs" / "observability.md").exists()
     if gradle:
@@ -1401,17 +1511,32 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         return Path(os.path.relpath(root / relative, project)).as_posix()
 
     seed_dir = Path("src/test/java", *base_package.split("."))
-    tests_chosen = "tests" in (areas if areas is not None else installed_rule_areas(project / seed_dir) or set(AREAS))
+    before = installed_rule_areas(project / seed_dir)
+    described = areas if areas is not None else before if before is not None else set(AREAS)
+    tests_chosen = "tests" in described
     if parallel and not tests_chosen:
         sys.exit("ERROR: --parallel-tests needs the tests area: its rules make Spring tests and tests that change "
                  "JVM-wide state take turns, and without them tests run side by side unchecked. Add tests to --areas.")
     seeded, seed_dependencies, seed_note = (seed_test_configuration(project, seed_dir, declared, base_package)
                                             if tests_chosen and not boot3 else ({}, [], ""))
 
+    # A formatter rewrites most files of a codebase that has none, so a team that adopts some parts gets one only by
+    # asking, and a rerun adds none the last install left out.
+    written = script_path.read_text(encoding="utf-8") if gradle and script_path.exists() else ""
+    formats = bool((gradle_formatter(declared, written) if gradle else formatter(pom))[0])
+    if add_formatter is None:
+        add_formatter = formats or areas is None and options not in changes.lock and before is None
+    if not (formats or add_formatter):
+        changes.lines.append(f"{'note':8} left the formatter out: --formatter adds Spotless, whose first run rewrites "
+                             "most files")
+    # On Boot 4 it comes with Spring; on Boot 3 only NullAway's marks need it.
+    jspecify = nullaway != "off" or not boot3
     if gradle:
         template = ASSETS / "gradle" / "harness.gradle"
         script = gradle_script(template.read_text(encoding="utf-8"), base_package, modules, nullaway, has_pack,
-                               declared, build_file.name)
+                               declared, build_file.name, add_formatter or formats)
+        if not jspecify:
+            script = re.sub(r".*org\.jspecify:jspecify.*\n", "", script)
         if boot3:
             script = re.sub(r"(spring-modulith-bom:)[\d.]+", rf"\g<1>{BOOT3_MODULITH}", script)
         for name, version in pins.items():
@@ -1428,10 +1553,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.keep(build_file.name, f"applies {GRADLE_SCRIPT}")
         else:
             changes.write(build_file.name, patched_build, "patched")
-        format_name, format_apply = gradle_formatter(declared)
+        format_name, format_apply = gradle_formatter(declared, script)
     else:
-        patched, raised = raised_versions(patch_pom(pom, base_package, modules, nullaway, observability, pins),
-                                          pins)
+        patched, raised = raised_versions(patch_pom(pom, base_package, modules, nullaway, observability, pins,
+                                                   add_formatter, jspecify), pins)
         if boot3:
             patched = re.sub(r"(<spring-modulith\.version>)[^<]+(</spring-modulith\.version>)",
                              rf"\g<1>{BOOT3_MODULITH}\g<2>", patched)
@@ -1463,7 +1588,12 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if nullaway == "off":
         changes.lines.append(f"{'note':8} left NullAway out: {without_nullaway_why}, and Error Prone compiles only on "
                              "JDK 21.0.8 or later. Building on JDK 21.0.8 or later already? Rerun with --nullaway all, "
-                             "or --nullaway marked")
+                             "or --nullaway marked" if without_nullaway_why else
+                             f"{'note':8} left NullAway out: --nullaway all checks every class for nulls at compile, "
+                             "--nullaway marked only @NullMarked packages")
+    if not guardrails:
+        changes.lines.append(f"{'note':8} left the agent guardrails out: --guardrails adds the hooks that run the rules "
+                             "when an agent's turn ends and refuse edits to them, and the CI check behind them")
     if nullaway == "marked":
         marked, total = null_marked_packages(project, base_package)
         changes.lines.append(f"{'note':8} NullAway checks only @NullMarked packages: {marked} of {total} under "
@@ -1504,19 +1634,38 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                  else "./mvnw spring-boot:run -Dspring-boot.run.profiles=observability"),
     }
     other_mode = nullaway_checked("all" if nullaway == "marked" else "marked", base_package)
+    # What AGENTS.md says the rules check follows the areas this run leaves installed.
     installed = {"observability": has_pack, "failure-filter": bool(has_pack and USES_TOMCAT.search(declared)),
                  "leak-check": True, "shared-tests": tests_chosen, "parallel-tests": parallel,
-                 "nullaway": nullaway != "off"}
+                 "nullaway": nullaway != "off", "guardrails": guardrails, "flyway": "flyway" in declared.lower(),
+                 **{f"{area}-area": area in described for area in AREAS}}
 
     def render(text: str, with_modules: bool = modules) -> str:
         text = MODULE_BLOCK.sub(lambda match: match.group(1) if with_modules else "", text)
         text = PACK_BLOCK.sub(lambda match: match.group(3) if installed[match.group(1)] else "", text)
         text = BUILD_BLOCK.sub(lambda match: match.group(2) if match.group(1) == tool else "", text)
+        if not format_name:
+            text = re.sub(r".*\{\{FORMATTER}}.*\n", "", text)
         for placeholder, value in values.items():
             text = text.replace(placeholder, value)
+        text = text.replace("; |", " |")
+        # A rule test none of the chosen areas has a rule in isn't installed, and neither is its row.
+        for name in RULE_TEST_FILES[:3]:
+            if not described & areas_in(ASSETS / "tests" / name):
+                text = re.sub(rf"^\| `{name.removesuffix('.java')}` \|.*\n", "", text, flags=re.M)
         return text
 
     agents_template = render((ASSETS / "project" / "AGENTS.md").read_text(encoding="utf-8"))
+    if not seeded and not (project / seed_dir / "IntegrationTest.java").exists():
+        # Nothing was seeded, so the project's own shared setup stands where these annotations would.
+        agents_template = agents_template.replace(
+            "a repository test `@PersistenceTest`, a test of the whole app `@IntegrationTest`",
+            "a repository test or a test of the whole app the annotation or base class the project's others share").replace(
+            "starts from the reset `@IntegrationTest` runs: don't add `@Transactional` to it",
+            "on a real port commits what it writes: don't add `@Transactional` to it")
+    every_clause = set().union(*(row_clauses(re.sub(r"<!--.*?-->", "", line)) for line in
+                                 (ASSETS / "project" / "AGENTS.md").read_text(encoding="utf-8").splitlines()
+                                 if line.startswith("| `")))
     agents = project / "AGENTS.md"
     if not agents.exists():
         changes.write("AGENTS.md", agents_template, "added")
@@ -1532,6 +1681,26 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         table = "| Gate | Fails when | Fix |\n| --- | --- | --- |\n"
         if row and "| NullAway, at compile |" not in updated:
             updated = updated.replace(table, table + row + "\n", 1)
+        if add_formatter and not formats:
+            row = next(line for line in agents_template.splitlines() if "| Code isn't formatted |" in line)
+            updated = updated.replace(table, table + row + "\n", 1)
+        # A rule test's row comes and goes with the test, and names the rules of the areas installed now, unless the
+        # team changed what it says.
+        for test in ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests"):
+            row = next((line for line in agents_template.splitlines() if line.startswith(f"| `{test}`")), "")
+            if row and f"| `{test}`" not in updated:
+                updated = updated.replace(table, table + row + "\n", 1)
+            elif not row:
+                updated = re.sub(rf"^\| `{test}`.*\n", "", updated, flags=re.M)
+            elif (old := next(line for line in updated.splitlines() if line.startswith(f"| `{test}`"))) != row \
+                    and row_clauses(old) <= every_clause:
+                updated = updated.replace(old, row, 1)
+        # Releases up to 2.6 named a rule since withdrawn, and kept the migration rule in a skill since removed.
+        updated = updated.replace("; a deploy would interrupt a running `@Scheduled` or `@Async` job", "")
+        migrations = next((line for line in agents_template.splitlines() if line.startswith("- Never edit a migration")), "")
+        if migrations and migrations[:30] not in updated:
+            updated = updated.rstrip("\n") + f"\n\n## Migrations\n\n{migrations}\n"
+        updated = re.sub(r"^- .*: `(?:move-code|db-migration)`\n", "", updated, flags=re.M)
         # A harness from before November 2026 skipped its boundary test when the project had one, and named that one.
         if modules and existing_boundary_test:
             updated = updated.replace(f"| `{existing_boundary_test.stem}` |", "| `ModuleBoundariesTests` |")
@@ -1552,7 +1721,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.lines.append(f"{'note':8} AGENTS.md still says tests run side by side; remove its parallel-tests "
                                  "lines by hand")
     else:
-        section = agents_template[agents_template.index("## Done means"):agents_template.index("## Team conventions")]
+        # A team with its own AGENTS.md has its own way of working: it gets the gates and how to write tests here.
+        section = agents_template[agents_template.index("## Done means"):agents_template.index("## How to work here")]
         existing = agents.read_text(encoding="utf-8").rstrip("\n")
         changes.write("AGENTS.md", f"{existing}\n\n<!-- harness:begin -->\n{section.rstrip()}\n<!-- harness:end -->\n",
                       "patched")
@@ -1569,11 +1739,15 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.write(at_root("AGENTS.md"), lead + pointer, "patched" if present else "added")
 
     # Claude Code's settings and Codex's hooks file register the same two scripts, merged into what the team has.
-    for template in (ASSETS / "project" / ".claude" / "settings.json", ASSETS / "project" / ".codex" / "hooks.json"):
+    templates = (ASSETS / "project" / ".claude" / "settings.json", ASSETS / "project" / ".codex" / "hooks.json")
+    for template in templates if guardrails else ():
         wanted_settings = json.loads(render(template.read_text(encoding="utf-8")))
+        gone = [hook for hook in HOOKS if changes.left_out(at_root(hook))]
+        wanted_settings["hooks"] = {event: kept for event, groups in wanted_settings["hooks"].items() if (kept := [
+            group for group in groups if not any(name in hook["command"] for name in gone for hook in group["hooks"])])}
         if folder:
             for event in ("SessionStart", "Stop"):
-                for group in wanted_settings["hooks"][event]:
+                for group in wanted_settings["hooks"].get(event, []):
                     for hook in group["hooks"]:
                         hook["command"] += f' "{folder}"'
         settings = at_root(template.relative_to(ASSETS / "project"))
@@ -1592,12 +1766,29 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.keep(settings, "has the harness entries")
         else:
             changes.write(settings, json.dumps(merged, indent=2) + "\n", "patched")
-    for hook in HOOKS:
+    for hook in HOOKS if guardrails else ():
         changes.own(at_root(hook), (ASSETS / "project" / hook).read_text(encoding="utf-8"), ASSETS / "project" / hook)
+    if (ungoverned or dangling) and unregistered:
+        for template in templates:
+            settings = root / template.relative_to(ASSETS / "project")
+            current = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+            merged = merge_settings(current, {}, unregistered)
+            if merged.get("hooks") != current.get("hooks", {}):
+                changes.write(at_root(settings.relative_to(root)), json.dumps(merged, indent=2) + "\n", "patched")
+    if ungoverned:
+        for owned in (*HOOKS, *INTEGRITY):
+            changes.disown(at_root(owned), (ASSETS / "project" / owned).read_text(encoding="utf-8"),
+                           "--no-guardrails doesn't use it")
+        if any("springboot-architecture" in (root / name).read_text(encoding="utf-8")
+               for name in [".claude/settings.json"] if (root / name).exists()):
+            changes.lines.append(f"{'note':8} .claude/settings.json still allows the wrapper and lists this plugin; remove "
+                                 "those entries by hand if the team doesn't want them")
 
     attributes = root / ".gitattributes"
     present = attributes.read_text(encoding="utf-8") if attributes.exists() else ""
-    if re.search(r"^\*\.sh\s.*eol=lf", present, re.M):
+    if not guardrails:
+        pass
+    elif re.search(r"^\*\.sh\s.*eol=lf", present, re.M):
         changes.keep(at_root(".gitattributes"), "keeps shell scripts LF")
     else:
         lead = "" if not present or present.endswith("\n") else "\n"
@@ -1628,8 +1819,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.keep(".mvn/jvm.config", "has the Error Prone flags")
 
     test_dir = Path("src/test/java", *base_package.split("."))
-    tests = ["ConfigurationKeysTests.java", "CodeRulesTests.java", "DesignRulesTests.java", "BuildSetupTests.java",
-             "UnusedCodeTests.java"]
+    tests = ["HarnessSupport.java", "ConfigurationKeysTests.java", "CodeRulesTests.java", "DesignRulesTests.java",
+             "BuildSetupTests.java", "UnusedCodeTests.java"]
     if modules:
         tests.append("ModuleBoundariesTests.java")
         if existing_boundary_test:
@@ -1646,8 +1837,14 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         text = render((ASSETS / "tests" / test).read_text(encoding="utf-8"))
         if test in RULE_TEST_FILES and rule_areas is not None:
             text = keep_rules(text, test.removesuffix(".java"), rule_areas)
+            if not rule_areas & {"tests", "design"}:
+                # Only those parts read the test classes, which takes seconds: not worth it for this one rule.
+                text = text.replace("HarnessSupport.all().that(HarnessSupport.HANDWRITTEN)", "MAIN")
         if boot3:
             text = keep_rules(text, test.removesuffix(".java"), frozenset(AREAS), BOOT4_ONLY_RULES)
+        if test in RULE_TEST_FILES and "@Test" not in text:
+            changes.disown((test_dir / test).as_posix(), text, "none of the areas chosen has a rule in it")
+            continue
         changes.own((test_dir / test).as_posix(), text, ASSETS / "tests" / test)
     for relative, text in seeded.items():
         changes.write(relative, text, "patched" if (project / relative).exists() else "added")
@@ -1678,7 +1875,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                        if runs_gates(path.read_text(encoding="utf-8", errors="replace"), gradle, folder)), None)
     partial = [path.name for path in found if path != runs_build and re.search(
         r"\bgradlew?\b" if gradle else r"\bmvnw?\b", path.read_text(encoding="utf-8", errors="replace"))]
-    for integrity in INTEGRITY:
+    for integrity in INTEGRITY if guardrails else ():
         changes.own(at_root(integrity), (ASSETS / "project" / integrity).read_text(encoding="utf-8"),
                     ASSETS / "project" / integrity)
     if ours:
@@ -1701,16 +1898,24 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         text = render((ASSETS / "project-skills" / "add-module" / "SKILL.md").read_text(encoding="utf-8"), True)
         for skills_dir in SKILL_DIRS:
             changes.disown(f"{skills_dir}/add-module/SKILL.md", text, "--no-modules doesn't use it")
-    skills = ((["add-module"] if modules else []) + ["move-code", "add-rule", "fix-audit"]
-              + (["db-migration"] if "flyway" in declared.lower() else []))
-    for skill in skills:
+    for skills_dir in SKILL_DIRS:
+        for skill in RETIRED_SKILLS:
+            if (relative := f"{skills_dir}/{skill}/SKILL.md") in {Path(os.path.relpath(root / key, project)).as_posix()
+                                                                   for key in changes.lock}:
+                changes.disown(relative, "", "the harness no longer copies it into projects")
+    for skill in (["add-module"] if modules else []) + ["add-rule"]:
         text = render((ASSETS / "project-skills" / skill / "SKILL.md").read_text(encoding="utf-8"))
         for skills_dir in SKILL_DIRS:
             changes.own(f"{skills_dir}/{skill}/SKILL.md", text, ASSETS / "project-skills" / skill / "SKILL.md")
     apply_leak_check(project, changes, render, True if parallel else (False if parallel_tests is False else None))
     if observability:
+        if asked_for_pack:
+            changes.asked |= set(changes.lock)  # Only the pack's files are written from here on.
         apply_observability(project, changes, render, declared)
     changes.save_lock()
+    if subprocess.run(["git", "-C", str(root), "check-ignore", "-q", LOCK], capture_output=True).returncode == 0:
+        changes.lines.append(f"{'note':8} .gitignore leaves out {LOCK}, which says which files are the harness's: without "
+                             f"it in git, a rerun from another clone updates none of them. Commit it with git add -f {LOCK}")
     return changes.lines
 
 
@@ -1723,13 +1928,24 @@ def main():
                         help="--no-modules skips Spring Modulith boundaries, for layered or hexagonal projects whose "
                              "subpackages are layers. A rerun without either flag keeps the last install's choice")
     parser.add_argument("--nullaway", choices=("all", "marked"),
-                        help="'all' (default for a new install) checks every class under the base package; 'marked' "
+                        help="Adds null checks at compile: 'all' checks every class under the base package; 'marked' "
                              "checks only packages with @NullMarked, so an existing codebase adopts it package by "
-                             "package. A rerun without the flag keeps the pom's current mode")
+                             "package. A first install without the flag leaves them out, and a rerun without it keeps the "
+                             "pom's current mode")
     parser.add_argument("--observability", action=argparse.BooleanOptionalAction,
                         help="--observability adds the observability pack, which a first install leaves out; "
                              "--no-observability doesn't add it, and a rerun with it leaves an installed "
                              "pack in place. A rerun without either flag keeps the last install's choice")
+    parser.add_argument("--guardrails", action=argparse.BooleanOptionalAction,
+                        help="--guardrails adds the Claude Code and Codex hooks, which run the fast gates when a turn ends "
+                             "and refuse destructive git commands and edits to the rules, this plugin's entry in the "
+                             "shared settings, and the CI check that fails a pull request which weakens a rule; "
+                             "--no-guardrails removes them. A first install leaves them out, and a rerun without "
+                             "either flag keeps what is there")
+    parser.add_argument("--formatter", action=argparse.BooleanOptionalAction,
+                        help="--formatter adds Spotless with palantir-java-format to a build that has no formatter; "
+                             "--no-formatter doesn't. Without either flag a first install adds it, unless --areas "
+                             "names parts, and a rerun keeps what is there. A build's own formatter always stays")
     parser.add_argument("--parallel-tests", action=argparse.BooleanOptionalAction,
                         help="--parallel-tests runs test classes side by side in one JVM, with Spring tests taking "
                              "turns (junit-platform.properties); off by default. --no-parallel-tests turns it off. A "
@@ -1754,22 +1970,25 @@ def main():
     if args.boot3:
         args.observability = False
     for line in apply(Path(args.project).resolve(), args.base_package, args.dry_run, args.modules,
-                      args.nullaway, args.observability, areas, args.boot3, args.parallel_tests, args.replace_areas):
+                      args.nullaway, args.observability, areas, args.boot3, args.parallel_tests, args.replace_areas,
+                      args.guardrails, args.formatter):
         print(line)
     project = Path(args.project).resolve()
     tool, build_file = build_of(project)
     if tool == "gradle":
         wrapper, verify, add_wrapper = "./gradlew", "./gradlew build", "gradle wrapper"
-        goal = gradle_formatter(gradle_declared(project, build_file))[1]
+        script = project / GRADLE_SCRIPT
+        goal = gradle_formatter(gradle_declared(project, build_file),
+                                script.read_text(encoding="utf-8") if script.exists() else "")[1]
     else:
         wrapper, verify, add_wrapper = "./mvnw", "./mvnw verify", "mvn wrapper:wrapper"
         goal = formatter(build_file.read_text(encoding="utf-8"))[1]
     if not (project / wrapper[2:]).exists():
-        print(f"\nWARNING: no {tool.capitalize()} wrapper here, and AGENTS.md, the Stop hook and CI all call {wrapper}. "
+        print(f"\nWARNING: no {tool.capitalize()} wrapper here, and AGENTS.md and CI call {wrapper}. "
               f"Add it with: {add_wrapper}")
     if not args.dry_run:
         built = (project / GRADLE_SCRIPT if tool == "gradle" else build_file).read_text(encoding="utf-8")
-        print(f"\nNext: {wrapper} {goal}, then {verify}"
+        print("\nNext: " + (f"{wrapper} {goal}, then " if goal else "") + verify
               + (", and fix what NullAway reports." if "NullAway" in built else "."))
 
 

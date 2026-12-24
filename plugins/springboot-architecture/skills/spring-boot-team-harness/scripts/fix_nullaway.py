@@ -524,7 +524,7 @@ def main():
                       f"{len(new_marks)} of them passing before")
                 print("Fix these diagnostics and any remaining legacy errors before removing the marks:")
                 print(diagnostic_lines(project, after_marks(added, inserted)))
-            if changed and not formatter:
+            if changed and not formatter and baseline.format_goal(project):
                 print(f"Format with {baseline.wrapper_and_verify(project)[0]} {baseline.format_goal(project)}.")
             print(f"Next: {baseline.wrapper_and_verify(project)[1]}, then commit.")
         if rest:

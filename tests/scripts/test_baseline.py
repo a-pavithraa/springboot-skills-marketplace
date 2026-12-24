@@ -217,9 +217,12 @@ class MainTests(unittest.TestCase):
                 return spotless_code, "[ERROR] spotless: bad formatter config"
             return 0, ""
 
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, True)
+        (project / "pom.xml").write_text("<project><artifactId>spotless-maven-plugin</artifactId></project>\n")
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")  # main() calls reconfigure, which StringIO lacks
-        with mock.patch.object(baseline, "build", maven), mock.patch.object(sys, "argv", ["baseline.py", "."]), \
-                contextlib.redirect_stdout(out):
+        with mock.patch.object(baseline, "build", maven), \
+                mock.patch.object(sys, "argv", ["baseline.py", str(project)]), contextlib.redirect_stdout(out):
             try:
                 baseline.main()
             finally:
@@ -348,6 +351,7 @@ class MainTests(unittest.TestCase):
 
     def test_recording_steps_skip_the_format_check_and_the_final_step_formats(self):
         project = Path(tempfile.mkdtemp())
+        (project / "pom.xml").write_text("<project><artifactId>spotless-maven-plugin</artifactId></project>\n")
         with mock.patch.object(baseline.Path, "resolve", lambda self: project):
             calls, _ = self.run_main(0)
         *recording, formatting = calls
@@ -404,6 +408,7 @@ class MainTests(unittest.TestCase):
         test = project / "src/test/java/com/acme/ModuleBoundariesTests.java"
         test.parent.mkdir(parents=True)
         test.write_text("class ModuleBoundariesTests {}\n")
+        test.with_name("CodeRulesTests.java").write_text("class CodeRulesTests {}\n")
         return project
 
     def test_on_gradle_it_runs_the_harness_tasks_and_records_through_the_harness_property(self):
@@ -415,6 +420,26 @@ class MainTests(unittest.TestCase):
                                  ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", "-Pharness.record=true"),
                                  ("spotlessApply",)])
         self.assertIn("Next: ./gradlew build", printed)
+
+    def test_a_project_without_a_formatter_has_no_goal_to_format_it(self):
+        self.assertEqual("", baseline.format_goal(self.gradle_project(script="// The harness adds no formatter here.\n")))
+        maven = Path(tempfile.mkdtemp())
+        (maven / "pom.xml").write_text("<project></project>\n")
+        self.assertEqual("", baseline.format_goal(maven))
+        (maven / "pom.xml").write_text("<project><build><pluginManagement><plugins><plugin>"
+                                       "<artifactId>spotless-maven-plugin</artifactId>"
+                                       "</plugin></plugins></pluginManagement></build></project>\n")
+        self.assertEqual("", baseline.format_goal(maven), "a managed plugin doesn't run")
+
+    def test_an_install_without_rule_tests_records_only_the_modules(self):
+        project = self.gradle_project()
+        (project / "src/test/java/com/acme/CodeRulesTests.java").unlink()
+        with mock.patch.object(baseline.Path, "resolve", lambda self: project):
+            calls, printed = self.run_main(0)
+        self.assertEqual([("compileJava",),
+                          ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", "-Pharness.record=true"),
+                          ("spotlessApply",)], calls)
+        self.assertNotIn("ArchUnit: recorded", printed)
 
     def test_on_gradle_with_spring_java_format_it_formats_with_its_task(self):
         project = self.gradle_project("plugins { alias(libs.plugins.spring.javaformat) }\n",

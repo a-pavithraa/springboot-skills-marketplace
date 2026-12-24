@@ -15,7 +15,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
-import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.env.PropertiesPropertySourceLoader;
 import org.springframework.boot.env.PropertySourceLoader;
@@ -116,8 +115,11 @@ class ConfigurationKeysTests {
                     .filter(placeholder -> STAND_IN_DEFAULTS.contains(placeholder.group(2).strip().toLowerCase()))
                     .forEach(placeholder -> problems.add(file.getFilename() + ": " + key + " falls back to "
                             + placeholder.group(2).strip() + " when " + placeholder.group(1) + " is unset, so a "
-                            + "deploy that forgets it runs on a stand-in. Remove the default, or move it to a local "
-                            + "profile")));
+                            + "deploy that forgets it runs on a stand-in. Keep the key and drop only the default: "
+                            + "without the key, a bean with matchIfMissing = true still picks the stand-in. A local "
+                            + "profile or a demo that wants the stand-in sets it by name. Where only "
+                            + "@ConfigurationProperties reads the key, an unset variable binds as the text ${"
+                            + placeholder.group(1) + "}: reject that there")));
         }
         assertThat(problems).as("A shipped config file defaults to a stand-in").isEmpty();
     }
@@ -133,7 +135,7 @@ class ConfigurationKeysTests {
     }
 
     /** The literal port, or the default of a ${VAR:default} placeholder; null when the file doesn't decide it. */
-    private static @Nullable String port(@Nullable String value) {
+    private static String port(String value) {
         if (value == null) {
             return null;
         }
@@ -252,7 +254,7 @@ class ConfigurationKeysTests {
             this.text = text;
         }
 
-        @Nullable Object value() {
+        Object value() {
             skipSpace();
             char c = text.charAt(at);
             if (c == '{') {

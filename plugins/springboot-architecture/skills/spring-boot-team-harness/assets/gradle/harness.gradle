@@ -73,6 +73,9 @@ spotless {
     }
 }
 // spotless:end
+// no-formatter:begin
+// The harness adds no formatter here: rerun it with --formatter for Spotless.
+// no-formatter:end
 // own-spotless:begin
 // The build's own Spotless formats; the harness narrows it to the session's files for the Stop hook only.
 if (harnessFiles) {

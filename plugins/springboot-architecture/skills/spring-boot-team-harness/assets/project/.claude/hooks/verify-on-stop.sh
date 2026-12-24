@@ -39,6 +39,14 @@ else
   BUILD_FILES="pom.xml"
   BUILD_FILE_LINE='pom\.xml: '
 fi
+# An agent's shell doesn't activate mise, so its default Java can be older than the one the project pins.
+if command -v mise > /dev/null; then
+  for pin in mise.toml .mise.toml .tool-versions .java-version; do
+    cat "$pin" "$(git rev-parse --show-toplevel)/$pin" 2> /dev/null | grep -q "$([ "$pin" = .java-version ] && echo . || echo java)" || continue
+    pinned=$(mise where java 2> /dev/null) && [ -n "$pinned" ] && export JAVA_HOME="$pinned"
+    break
+  done
+fi
 STAMPS="$(git rev-parse --git-dir)/harness"
 mkdir -p "$STAMPS"
 session=$(printf '%s' "$input" | grep -o '"session_id" *: *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
@@ -129,13 +137,28 @@ errors() {
     | awk '!seen[$0]++'
 }
 
+# stdin as the inside of a JSON string.
+json_text() {
+  awk 'BEGIN { ORS = "" }
+       { gsub(/\r/, ""); gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
+}
+
 block() {
   printf '%s\n' "$state" > "$FAILED"
   record blocked "$3" "$count"
-  { echo "$1"; printf '%s\n' "$2" | head -60; } \
-    | awk 'BEGIN { ORS = ""; printf "{\"decision\":\"block\",\"reason\":\"" }
-           { gsub(/\r/, ""); gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }
-           END { print "\"}\n" }'
+  printf '{"decision":"block","reason":"%s"}\n' "$({ echo "$1"; printf '%s\n' "$2" | head -60; } | json_text)"
+  exit 0
+}
+
+# stop_if_not_run <output>: a build that never reached the code, such as one on too old a JDK, is not the agent's to fix.
+stop_if_not_run() {
+  printf '%s\n' "$1" | grep -qE 'There were failing tests|Tests run: .*(Failures|Errors): [1-9]' && return 0
+  [ -z "$(printf '%s\n' "$1" | errors)" ] \
+    || printf '%s\n' "$1" | grep -qE 'release version [0-9.]+ not supported|invalid target release|UnsupportedClassVersionError' \
+    || return 0
+  record unverified environment "$count"
+  printf '{"systemMessage":"%s"}\n' "$({ echo "Harness: the build could not run, so this turn's changes were not checked. Check its output first, then the JDK: JAVA_HOME=${JAVA_HOME:-unset}. It printed:"
+    printf '%s\n' "$1" | grep . | head -10; } | json_text)"
   exit 0
 }
 
@@ -164,7 +187,7 @@ java_files=$(printf '%s\n' "$changed" | grep '\.java$' | while IFS= read -r file
   [ -f "$file" ] && printf '%s\n' "$file"
 done | paste -sd, -)
 if $GRADLE; then
-  if [ -z "$java_files" ]; then
+  if [ -z "$java_files" ] || grep -qs 'adds no formatter' gradle/harness.gradle; then
     :
   # apply_harness.py resolved the formatter, catalog aliases included, and configured Spotless only for it.
   elif ! grep -Eqs '^[[:space:]]*spotless[[:space:]]*\{' gradle/harness.gradle; then
@@ -173,9 +196,11 @@ if $GRADLE; then
       [ -z "$mine" ] || block "Code isn't formatted. Run ./gradlew format, then finish:" "$mine" format
     fi
   else
-    output=$(./gradlew -q spotlessApply -PharnessFiles="$java_files" 2>&1) \
-      || block "Formatting with ./gradlew spotlessApply failed. Fix the cause, then finish:" \
+    output=$(./gradlew -q spotlessApply -PharnessFiles="$java_files" 2>&1) || {
+      stop_if_not_run "$output"
+      block "Formatting with ./gradlew spotlessApply failed. Fix the cause, then finish:" \
         "$(printf '%s\n' "$output" | errors)" format
+    }
   fi
 elif [ -n "$to_format" ] && grep -Eq '<artifactId>[[:space:]]*(spring-javaformat|formatter)-maven-plugin' pom.xml 2> /dev/null; then
   # The team's own formatter formats the whole project or nothing, so the session's files are only checked.
@@ -189,10 +214,13 @@ elif [ -n "$to_format" ] && grep -Eq '<artifactId>[[:space:]]*(spring-javaformat
     mine=$(session_unformatted "$output")
     [ -z "$mine" ] || block "Code isn't formatted. Run ./mvnw $fix, then finish:" "$mine" format
   fi
-elif [ -n "$to_format" ]; then
-  output=$("$MAVEN" -q -B spotless:apply -DspotlessFiles="$to_format" 2>&1) \
-    || block "Formatting with ./mvnw spotless:apply failed. Fix the cause, then finish:" "$(printf '%s\n' "$output" | errors)" \
-      format
+elif [ -n "$to_format" ] && sed '/<pluginManagement>/,/<\/pluginManagement>/d' pom.xml 2> /dev/null \
+    | grep -Eq '<artifactId>[[:space:]]*spotless-maven-plugin'; then
+  output=$("$MAVEN" -q -B spotless:apply -DspotlessFiles="$to_format" 2>&1) || {
+    stop_if_not_run "$output"
+    block "Formatting with ./mvnw spotless:apply failed. Fix the cause, then finish:" \
+      "$(printf '%s\n' "$output" | errors)" format
+  }
 fi
 state=$(manifest | git hash-object --stdin)
 size_check="$(git rev-parse --show-toplevel)/.github/harness/check-file-size.sh"
@@ -211,6 +239,8 @@ if output=$(run_gates 2>&1); then
   record passed "" "$count"
   exit 0
 fi
+
+stop_if_not_run "$output"
 
 # How a diagnostic names a file: compiler errors by path, ArchUnit by class name, other checks by file name.
 names() {

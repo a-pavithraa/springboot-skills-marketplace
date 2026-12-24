@@ -10,7 +10,7 @@ input=$(cat)
 root=${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2> /dev/null || pwd)}
 # A test the team names *ArchRuleTests (see the add-rule skill) or *PropertyTests (a rule over every input, see
 # writing-springboot-tests) holds a rule of its own, and is protected like the harness's.
-rule_tests='CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
+rule_tests='HarnessSupport|CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
 
 # block <reason> <rule>
 block() {
@@ -66,7 +66,7 @@ check_path() {
       block "src/test/resources/modulith_store records the module-boundary violations that existed before the harness, so they're tolerated. Fix the new violation instead. To accept one on purpose, ask the user." modulith-store ;;
     */archunit.properties)
       block "archunit.properties sets how the freeze record works; with store creation allowed, new violations would be recorded as accepted. Fix the violation instead, or ask the user." archunit-properties ;;
-    */CodeRulesTests.java | */DesignRulesTests.java | */ConfigurationKeysTests.java | */BuildSetupTests.java | */UnusedCodeTests.java | */ModuleBoundariesTests.java \
+    */HarnessSupport.java | */CodeRulesTests.java | */DesignRulesTests.java | */ConfigurationKeysTests.java | */BuildSetupTests.java | */UnusedCodeTests.java | */ModuleBoundariesTests.java \
       | */ModularityTests.java | */ArchUnitTests.java | */ArchitectureRulesTest.java | */LogLeakCheck.java | *ArchRuleTests.java | *PropertyTests.java)
       [ -e "$path" ] && block "${path##*/} holds the team's build rules, and a change to it changes what every developer's build accepts. Fix the code the rule reports. To change a rule, ask the user." rule-test
       return 0 ;;
@@ -86,7 +86,7 @@ check_path() {
   for ref in origin/main origin/master main master; do
     if git -C "$root" rev-parse --verify -q "$ref" > /dev/null; then
       git -C "$root" cat-file -e "$ref:$relative" 2> /dev/null \
-        && block "$relative is on $ref, so it may already have run on a shared database, and Flyway fails when its checksum changes. Write a new migration instead (see the db-migration skill)." applied-migration
+        && block "$relative is on $ref, so it may already have run on a shared database, and Flyway fails when its checksum changes. Write a new migration instead." applied-migration
       return 0
     fi
   done

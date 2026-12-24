@@ -4,7 +4,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.codeUnits;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
-import static com.tngtech.archunit.library.freeze.FreezingArchRule.freeze;
+import static {{TEST_PACKAGE}}.HarnessSupport.frozenIfRecorded;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
@@ -14,29 +14,17 @@ import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.domain.JavaModifier;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchCondition;
-import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
-import com.tngtech.archunit.library.freeze.TextFileBasedViolationStore;
-import com.tngtech.archunit.library.freeze.ViolationStore;
-import java.io.IOException;
-import java.io.Reader;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -44,26 +32,13 @@ import org.junit.jupiter.api.Test;
 /**
  * Structure rules from the design books, checked on the compiled classes: where dependencies may point, what a type
  * may hold, how much a method takes. Each rule names its source and says how to fix the code. Like CodeRulesTests,
- * violations baseline.py recorded in src/test/resources/archunit_store are tolerated and new ones fail. The freeze and
- * generated-source helpers at the end are copies of CodeRulesTests's, since each test file stands alone in a project;
- * change both.
+ * violations baseline.py recorded in src/test/resources/archunit_store are tolerated and new ones fail.
  */
 class DesignRulesTests {
 
     private static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";
 
-    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
-
-    private static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
-
-    private static final JavaClasses MAIN = new ClassFileImporter()
-            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-            .importPackages(BASE_PACKAGE)
-            .that(HANDWRITTEN);
-
-    private static final boolean RECORDING = Boolean.getBoolean("archunit.freeze.store.default.allowStoreCreation");
-
-    private static final Set<String> RECORDED_RULES = recordedRules();
+    private static final JavaClasses MAIN = HarnessSupport.main().that(HarnessSupport.HANDWRITTEN);
 
     private static final String COMPONENT = "org.springframework.stereotype.Component";
 
@@ -438,105 +413,5 @@ class DesignRulesTests {
         String rest = type.getPackageName().substring(Math.min(type.getPackageName().length(), BASE_PACKAGE.length() + 1));
         int dot = rest.indexOf('.');
         return rest.isEmpty() ? "(root)" : dot < 0 ? rest : rest.substring(0, dot);
-    }
-
-    /**
-     * Leaves out classes compiled from target/generated-sources or build/generated, such as OpenAPI models and MapStruct
-     * mappers: the generator writes them, so its configuration is where they change. Their class files sit beside the
-     * team's and @Generated isn't kept in bytecode, so they're named from the generated source files.
-     */
-    private static DescribedPredicate<JavaClass> handwritten() {
-        Set<String> generated = Stream.of(Path.of("target/generated-sources"), Path.of("build/generated"))
-                .filter(Files::isDirectory)
-                .flatMap(DesignRulesTests::javaFiles)
-                .map(DesignRulesTests::className)
-                .collect(Collectors.toSet());
-        return DescribedPredicate.describe("are written by hand", type -> {
-            String name = type.getName();
-            return !generated.contains(name.contains("$") ? name.substring(0, name.indexOf('$')) : name);
-        });
-    }
-
-    private static Stream<Path> javaFiles(Path root) {
-        try (Stream<Path> files = Files.walk(root)) {
-            return files.filter(file -> file.toString().endsWith(".java")).toList().stream();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static String className(Path source) {
-        String simpleName = source.getFileName().toString().replaceFirst("\\.java$", "");
-        try {
-            return PACKAGE.matcher(Files.readString(source)).results().findFirst()
-                    .map(found -> found.group(1) + "." + simpleName)
-                    .orElse(simpleName);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static ArchRule frozenIfRecorded(ArchRule rule) {
-        if (RECORDING || RECORDED_RULES.contains(rule.getDescription())) {
-            return freeze(rule);
-        }
-        return recordedBeforeRewording(rule.getDescription())
-                .<ArchRule>map(recorded -> freeze(rule).persistIn(new StoredAs(recorded)))
-                .orElse(rule);
-    }
-
-    /**
-     * The store keys a rule by its whole description, so rewording a rule's reason in a harness update would orphan
-     * its record and fail on every recorded violation. What the rule checks, the text before "because", still matches.
-     */
-    private static Optional<String> recordedBeforeRewording(String description) {
-        int reason = description.indexOf(", because ");
-        if (reason < 0) {
-            return Optional.empty();
-        }
-        String checks = description.substring(0, reason + ", because ".length());
-        return RECORDED_RULES.stream().filter(recorded -> recorded.startsWith(checks)).findFirst();
-    }
-
-    /** Reads and updates a rule's record under the description it was recorded with. */
-    private record StoredAs(String description, ViolationStore store) implements ViolationStore {
-        StoredAs(String description) {
-            this(description, new TextFileBasedViolationStore());
-        }
-
-        @Override
-        public void initialize(Properties properties) {
-            store.initialize(properties);
-        }
-
-        @Override
-        public boolean contains(ArchRule rule) {
-            return store.contains(rule.as(description));
-        }
-
-        @Override
-        public void save(ArchRule rule, List<String> violations) {
-            store.save(rule.as(description), violations);
-        }
-
-        @Override
-        public List<String> getViolations(ArchRule rule) {
-            return store.getViolations(rule.as(description));
-        }
-    }
-
-    /** The store files each rule under its description, in this properties file. */
-    private static Set<String> recordedRules() {
-        Path index = Path.of("src/test/resources/archunit_store/stored.rules");
-        if (!Files.isRegularFile(index)) {
-            return Set.of();
-        }
-        Properties rules = new Properties();
-        try (Reader reader = Files.newBufferedReader(index)) {
-            rules.load(reader);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return rules.stringPropertyNames();
     }
 }

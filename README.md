@@ -1,6 +1,6 @@
 # Spring Boot Skills Marketplace
 
-**Spring Modulith checks your module boundaries. The team harness runs it as a gate, adds the Spring runtime, null-safety and test rules it doesn't cover, and uses hooks so coding agents can't get around them.**
+**Spring Modulith checks your module boundaries. The team harness runs it as a gate, adds the Spring runtime, null-safety and test rules it doesn't cover, and, if you ask, hooks so coding agents can't get around them.**
 
 Claude Code and Codex skills for **Spring Boot 4 and Java 25**, on Maven or Gradle. The main one, `spring-boot-team-harness`, gives every developer on a team the same agent setup and makes `./mvnw verify` (or `./gradlew build`) fail on the mistakes agents make. It also installs on Spring Boot 3, without the rules that only hold on Boot 4. The others create, migrate, test and review Spring Boot projects.
 
@@ -30,6 +30,7 @@ Then ask your agent:
 
 | Goal | Ask |
 | --- | --- |
+| Improve a service | "Assess this repo with the team harness, fix the runtime bugs with tests, and make the test suite faster. Show me the numbers before and after." |
 | Adopt the checks | "Assess this repo with the team harness and serve the report." |
 | Review a branch | "Review this diff for Spring proxy and transaction bugs. Trace one failure from the request to the data it persists. Leave files unchanged." |
 | Test a change | "Prove that a failed second write rolls back the first. Show the test failing before the fix." |
@@ -40,7 +41,9 @@ Then ask your agent:
 
 | Skill | Use it to |
 | --- | --- |
-| `spring-boot-team-harness` | Add `AGENTS.md`, build gates, hooks and CI to a project ([below](#the-team-harness)) |
+| `spring-boot-team-harness` | Improve an existing codebase, then keep it that way: find and fix runtime bugs, add missing tests, speed up the suite, then add build gates, `AGENTS.md` and CI ([below](#the-team-harness)) |
+| `fix-audit` | Fix causes from an assessment report, one branch each. A cause counts as fixed only when `assess.py --check` confirms it |
+| `move-code` | Move classes between packages or modules with OpenRewrite `ChangeType` and `ChangePackage`, since agents can't call IntelliJ's move refactoring |
 | `creating-springboot-projects` | Start a service: asks about the domain and team, picks an architecture, generates the project with Spring Initializr, applies the harness |
 | `springboot-migration` | Upgrade to Boot 4, Java 25, Spring Modulith 2 and Testcontainers 2: scan, then dependencies, code, config |
 | `writing-springboot-tests` | Test HTTP clients, retries, timeouts, transactions and Kafka listeners against real Postgres, Kafka and WireMock; route access with the app's own role mapping; domain rules as properties |
@@ -56,7 +59,7 @@ One minute on a real Spring Boot app: assess, prove, guard, enforce (sped up).
 
 https://github.com/user-attachments/assets/ba81a3ee-21d8-4ac9-a767-3bdf21892e82
 
-`scripts/apply_harness.py` adds the harness to a Maven project or a single-project Gradle build (Groovy or Kotlin DSL). It adds only what's missing, so it works on existing services, on a project in a subfolder, and on top of Spotless or Spring Modulith. On Gradle the gates live in `gradle/harness.gradle`, applied with one line. Rerun it after updating the plugin.
+`scripts/apply_harness.py` adds the harness to a Maven project or a single-project Gradle build (Groovy or Kotlin DSL). A first install adds the rule tests, `AGENTS.md` and CI; `--guardrails` adds the agent hooks and the integrity check, `--nullaway` null checks, and `--areas` picks the rules. It adds only what's missing, so it works on existing services, on a project in a subfolder, and on top of Spotless or Spring Modulith. On Gradle the gates live in `gradle/harness.gradle`, applied with one line. Rerun it after updating the plugin.
 
 ### Where it steers the agent
 
@@ -75,9 +78,9 @@ flowchart LR
 | Point | What does it | Notes |
 | --- | --- | --- |
 | **Before it starts** | `AGENTS.md` (Claude Code reads it through `CLAUDE.md`) | The agent drafts the repo-specific sections from the code; the team corrects them. Asks for a plan on larger changes, a failing test first for bugs |
-| **While it works** | PreToolUse hook | Refuses force-pushes, `git reset --hard`, `git clean -f`, edits to applied Flyway migrations, rule tests, violation records and `package-info.java` |
-| **Before it says done** | Stop hook | Runs the Docker-free gates on changed code and sends errors back. Blocks only on files the session changed. Fails a source file over 20 KB and numbered copies such as `OrderService2` |
-| **Before merge** | CI: `verify` + integrity check | The integrity check fails a PR that weakens a rule, grows a violation record, widens a module's `allowedDependencies` or edits an applied migration. Label `harness-rule-change` accepts an intended change |
+| **While it works** | PreToolUse hook (`--guardrails`) | Refuses force-pushes, `git reset --hard`, `git clean -f`, edits to applied Flyway migrations, rule tests, violation records and `package-info.java` |
+| **Before it says done** | Stop hook (`--guardrails`) | Runs the Docker-free gates on changed code and sends errors back. Blocks only on files the session changed. Fails a source file over 20 KB and numbered copies such as `OrderService2` |
+| **Before merge** | CI: `verify`, and the integrity check (`--guardrails`) | The integrity check fails a PR that weakens a rule, grows a violation record, widens a module's `allowedDependencies` or edits an applied migration. Label `harness-rule-change` accepts an intended change |
 | **In review** | `REVIEW.md` | The team's failure rules, high-risk changes, what not to report. At most five findings, each traced from an entry point to a wrong result. In a trial, reviewers with the rules found a planted break in 6 of 6 reviews, against 0 of 6 without, at the same cost |
 
 > [!IMPORTANT]
@@ -89,12 +92,13 @@ Every failure message says how to fix it.
 
 | Gate | Checked by | For example |
 | --- | --- | --- |
-| Null safety | NullAway + JSpecify | a nullable value returned where non-null is declared |
+| Null safety (`--nullaway`) | NullAway + JSpecify | a nullable value returned where non-null is declared |
 | Module boundaries | Spring Modulith | another module's internal type, a cycle, an undeclared or unused dependency |
 | Property keys | `ConfigurationKeysTests` | a misspelt or deprecated Boot key, which Boot ignores silently |
 | Runtime traps | ArchUnit `CodeRulesTests` | a self-call to `@Transactional`, an HTTP client with no timeouts, `@ManyToOne` left eager |
 | Design rules | ArchUnit `DesignRulesTests` | a bean built with `new`, mail sent inside a transaction, more than 7 parameters |
 | Lessons from a real codebase | ArchUnit | `@RequestBody` without `@Valid`, a mutable static, a record whose `toString` prints a credential |
+| Features wired up halfway | ArchUnit `UnusedCodeTests` | a setting nothing reads, a column nothing fills, a flag nothing checks, a status nothing sets, a method only tests call |
 | Build shortcuts | `BuildSetupTests` | a starter in `test` scope, a schema from `ddl-auto`, Flyway migrations Boot 4 never runs, tests on H2 while production runs PostgreSQL, a JVM per test class, JUnit's parallel keys in the build file |
 | Formatting | Spotless (or Spring Java Format) | unformatted code |
 | Log leaks | `LogLeakCheck` | an email or credential logged during a test |
@@ -103,15 +107,16 @@ Every failure message says how to fix it.
 <details>
 <summary>Full list of rules</summary>
 
-- **Null safety:** NullAway with JSpecify.
+- **Null safety, with `--nullaway`:** NullAway with JSpecify.
 - **Module boundaries (Spring Modulith):** a module using another's internal type, a published type whose public constructor takes an internal one, a dependency cycle, a dependency its `allowedDependencies` leave out, or an allowed dependency it no longer uses; and the ways around the check: an `OPEN` module that is more than a shared kernel, a named interface named after a layer, a `::*` allowance, three or more interfaces of one module, or a module that publishes most of its types.
 - **Property keys:** a Boot key that no dependency defines, or a deprecated one.
 - **Compiles but breaks at runtime (ArchUnit):** a class calling its own `@Transactional` or `@Cacheable` method, controllers using repositories, `JdbcClient` or `EntityManager`, or returning JPA entities, `@Retryable` or `@Async` that nothing switches on, a transaction held open across an HTTP call, HTTP clients with no timeouts, `@ManyToOne` left eager, enums stored by position, `@ManyToMany` mapped as a `List`, an `@ExceptionHandler` in a controller instead of the `@ControllerAdvice`, code that reads the system clock instead of an injected `Clock`, `@Autowired` fields, Jackson 2 code that Boot 4 ignores, and JUnit 4 or `@Disabled` tests that never run.
 - **Design rules from the classic books**, each failure naming its source: an `@Async @EventListener` (Kleppmann: dual writes), checked exceptions and `Optional` fields or parameters (Bloch), hand-started threads, more than 7 parameters or collaborators (McConnell, Fowler), a domain type that depends on web, service, repository or infrastructure code (Martin: the Dependency Rule), and a vendor SDK used from two modules (Ports and Adapters).
 - **Mistakes a real codebase's fix history showed slip past unit tests:** a `@RequestBody` whose constraints never run (no `@Valid`), a counter or flag kept in a bean while a second instance has its own, a mutable static, a record whose generated `toString` prints a credential, `@Transactional` that doesn't name its manager when there are several databases, and a `@Scheduled` job without the distributed lock the rest of the project uses.
-- **Build shortcuts that pass tests while production lacks the feature:** a starter in `test` scope, `spring-boot-autoconfigure-classic`, Flyway migrations that Boot 4 never runs, a schema from `ddl-auto` instead of the migrations, several `@Scheduled` jobs on Boot's one scheduler thread, and a scheduler or `@Async` executor that a deploy interrupts mid-job.
+- **Build shortcuts that pass tests while production lacks the feature:** a starter in `test` scope, `spring-boot-autoconfigure-classic`, Flyway migrations that Boot 4 never runs, a schema from `ddl-auto` instead of the migrations, and several `@Scheduled` jobs on Boot's one scheduler thread; and a test class whose name Surefire never runs.
+- **Features wired up halfway (ArchUnit):** a setting nothing reads, a column nothing fills, a flag that is stored and at most shown again, a status nothing sets, and a method only tests call.
 - **Tests (ArchUnit):** JUnit 4 or `@Disabled` tests, `Thread.sleep` and waits with no deadline, `@DirtiesContext`, a Spring test starting its own containers, a standalone `MockMvc`, a full-application test that mocks the services under a controller, a `@WebMvcTest` without the app's security, a `@SpringBootTest` with its own context settings, a rollback on a real port; with `--parallel-tests`, a Spring test without `@ResourceLock("spring-context")` and a test that changes JVM-wide state without its lock (never recorded).
-- **Formatting:** Spotless, or the project's own Spring Java Format.
+- **Formatting:** Spotless, or the project's own Spring Java Format. A team that adopts only some parts keeps its code as it is unless it asks for a formatter.
 - **Logging:** an email address or credential the app logs during a test (`LogLeakCheck`); `printStackTrace`, or a catch-all handler that reads the exception message.
 - **Exposure:** Actuator endpoints such as `env` on the public port, and a `${VAR:default}` that falls back to a stand-in such as `mock` outside a local profile.
 
@@ -121,14 +126,15 @@ Every failure message says how to fix it.
 
 ```mermaid
 flowchart LR
-    A["assess.py<br/>runs the harness and baseline<br/>in a temporary worktree"] --> B["Agent reads the code<br/>behind each cause:<br/>bug · real · guarded · unknown"]
-    B --> C["report.html<br/>serve.py adds an Agent panel"]
-    C --> D["apply_harness.py --areas …<br/>the parts the team picked"]
-    D --> E["baseline.py<br/>verify passes on day one"]
-    E --> F["fix-audit<br/>one branch per cause,<br/>assess.py --check proves it"]
+    A["assess.py<br/>finds causes, times the suite,<br/>in temporary worktrees"] --> B["Agent reads the code<br/>behind each cause:<br/>bug · real · guarded · unknown"]
+    B --> C["fix-audit<br/>fixes the runtime bugs,<br/>each with a test"]
+    C --> D["Missing tests added,<br/>slow tests moved<br/>to shared slices"]
+    D --> E["apply_harness.py --areas …<br/>the rules the team will act on"]
+    E --> F["baseline.py<br/>records what is left,<br/>verify passes"]
+    F --> G["Result: bugs, tests<br/>and suite time,<br/>before and after"]
 ```
 
-The assessment never changes the project.
+The rules come last: a rule added on top of an unfixed bug only records the bug. The assessment never changes the project.
 
 - **Prove it before you adopt.** Doubt a finding? `serve.py` opens the report with an Agent panel: click **Prove it** on a card and the agent runs the relevant test in a throwaway worktree and replies with what it printed, for example `retryPending tasks registered = 0` when `@EnableScheduling` is missing.
 - **Green build on day one.** `baseline.py` records today's violations (NullAway `@NullUnmarked` marks, ArchUnit `FreezingArchRule`, Spring Modulith `modulith_store`), so `verify` passes before anything is fixed. Fixed violations drop out.
@@ -137,8 +143,8 @@ The page it draws has these tabs:
 
 | Tab | Shows |
 | --- | --- |
-| **Fix first** | The agent's verdict, its first items with the code at each, a `/fix-audit` command or a prompt to copy and a **Prove it** button per item, and every cause it checked by verdict |
-| **Findings** | Causes grouped by harm, worst first: confirmed bugs, runtime misbehaviour, boundaries, null safety, tests, shape, comments. Filter by module, harm, action or search; tick cards to build one `/fix-audit` command |
+| **Fix first** | The agent's verdict, its first items with the code at each, a `fix-audit` command or a prompt to copy and a **Prove it** button per item, and every cause it checked by verdict |
+| **Findings** | Causes grouped by harm, worst first: confirmed bugs, runtime misbehaviour, boundaries, null safety, tests, shape, comments. Filter by module, harm, action or search; tick cards to build one `fix-audit` command |
 | **Tests** | Flagged test methods with their bodies, slow or flaky tests, Spring contexts |
 | **Modules** | Findings per module and part, beside churn; a click filters Findings |
 | **Set up** | Each part of the harness, what it would flag here, and the `apply_harness.py --areas` command for the ticked parts |
@@ -146,8 +152,8 @@ The page it draws has these tabs:
 
 | Script | What it does |
 | --- | --- |
-| `apply_harness.py` | Adds the harness. `--areas` picks the parts, `--observability` adds the [observability pack](#observability), `--parallel-tests` (experimental) runs unit tests side by side and Spring tests one at a time |
-| `assess.py` | Records what the harness would find, by rule and module, with comment, test-context and churn signals. `--render` draws the page from the agent's `conclusions.json`; `--check` proves a cause fixed |
+| `apply_harness.py` | Adds the harness. `--areas` picks the parts, `--guardrails` adds the hooks and integrity check, `--nullaway` null checks, `--observability` adds the [observability pack](#observability), `--parallel-tests` (experimental) runs unit tests side by side and Spring tests one at a time |
+| `assess.py` | Records what the harness would find, by rule and module, with comment, test-context and churn signals. `--measure-contexts` times the project's own test suite before the harness is in it. `--render` draws the page from the agent's `conclusions.json`; `--check` proves a cause fixed |
 | `serve.py` | Serves the page locally with an Agent panel: ask about a finding, click **Prove it**, or ask about a module or any selected text |
 | `baseline.py` | Makes `verify` pass on day one: marks methods NullAway rejects `@NullUnmarked`, freezes ArchUnit violations with `FreezingArchRule`, records Modulith violations in `modulith_store` by module and type, so the record survives edits. Fixed violations drop out |
 | `fix_nullaway.py` | Previews record components that may need `@Nullable` and groups findings with their call sites. `--apply` updates code and removes marks it no longer needs; `--mark-new` keeps fixes and re-marks newly failing code |
@@ -161,15 +167,12 @@ The page it draws has these tabs:
 | --- | --- |
 | `add-module` | Adds a module named from the project's glossary, with its allowed dependencies declared up front |
 | `add-rule` | Turns a project rule ("only one module reads this database") into an `*ArchRuleTests` ArchUnit test, protected like the harness's own |
-| `move-code` | Moves classes between modules with OpenRewrite `ChangeType` and `ChangePackage`, since agents can't call IntelliJ's move refactoring |
-| `fix-audit` | Takes causes from an `assess.py` report, one branch each, and counts one fixed only when `assess.py --check` confirms it |
-| `db-migration` | Writes a Flyway migration |
 
-It also enables this plugin for every teammate through `enabledPlugins`, and adds no MCP servers.
+With `--guardrails` it also lists this plugin in the shared settings (`enabledPlugins`); each teammate still installs it once. It adds no MCP servers.
 
 ### Claude Code and Codex
 
-Both run the same two hook scripts: `.claude/settings.json` registers them for Claude Code, `.codex/hooks.json` for Codex.
+With `--guardrails`, both run the same two hook scripts: `.claude/settings.json` registers them for Claude Code, `.codex/hooks.json` for Codex.
 
 | | Claude Code | Codex |
 | --- | :---: | :---: |
