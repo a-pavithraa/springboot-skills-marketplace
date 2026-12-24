@@ -2472,13 +2472,34 @@ cat > src/test/java/com/acme/shop/LeakyTests.java <<'JAVA'
 package com.acme.shop;
 
 class LeakyTests {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(LeakyTests.class);
+
     @org.junit.jupiter.api.Test
     void logsAnEmail() {
-        org.slf4j.LoggerFactory.getLogger(LeakyTests.class).info("signed in {}", "person@example.com");
+        log.info("signed in {}", "person@example.com");
+    }
+
+    @org.junit.jupiter.api.Test
+    void logsAJsonBody() {
+        log.info("sent {}", "{\"password\":\"example\"}");
+    }
+
+    @org.junit.jupiter.api.Test
+    void joinsATokenIntoTheMessage() {
+        log.info("joined password=" + "two words");
+    }
+
+    @org.junit.jupiter.api.Test
+    void logsAJsonBodyWithoutItsToken() {
+        log.info("sent {}", "{\"token\":null}");
     }
 }
 JAVA
-expect_failure "LogLeakCheck: email in a log line" 'logged an email address' test -Dtest=LeakyTests -Dsurefire.failIfNoSpecifiedTests=false
+expect_failures test -Dtest=LeakyTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "LogLeakCheck: email in a log line" 'LeakyTests.logsAnEmail.* logged an email address' \
+  "LogLeakCheck: password in a JSON body" 'LeakyTests.logsAJsonBody.* logged a credential' \
+  "LogLeakCheck: a secret joined into the message stays out of the failure" 'they are: \(left out: the value is joined into the message\)' \
+  "LogLeakCheck: a null token in a JSON body is no leak" 'Tests run: 4, Failures: 3, Errors: 0'
 
 perl -pi -e 's|return catalog|new IllegalStateException().printStackTrace();\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: printStackTrace" 'printStackTrace' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false

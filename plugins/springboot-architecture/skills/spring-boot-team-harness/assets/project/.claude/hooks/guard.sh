@@ -54,7 +54,7 @@ fi
 
 # check_path <path>: refuses an edit to a protected file, and returns when the edit is fine.
 check_path() {
-  local path=$1 relative ref
+  local path=$1 relative ref remote
   case "$path" in
     /* | [A-Za-z]:/*) ;;
     *) path="$PWD/$path" ;;
@@ -83,13 +83,17 @@ check_path() {
 
   relative=$(git -C "$root" ls-files --full-name -- "$path" 2> /dev/null)
   [ -n "$relative" ] || return 0
-  for ref in origin/main origin/master main master; do
-    if git -C "$root" rev-parse --verify -q "$ref" > /dev/null; then
-      git -C "$root" cat-file -e "$ref:$relative" 2> /dev/null \
-        && block "$relative is on $ref, so it may already have run on a shared database, and Flyway fails when its checksum changes. Write a new migration instead." applied-migration
-      return 0
-    fi
+  remote=
+  for ref in origin/main origin/master origin/develop "$(git -C "$root" symbolic-ref -q --short refs/remotes/origin/HEAD)" \
+    main master develop; do
+    # Local branches count only when the remote has none of these: they can hold migrations nobody has pushed.
+    case "$ref" in origin/*) ;; *) [ -z "$remote" ] || return 0 ;; esac
+    git -C "$root" rev-parse --verify -q "$ref" > /dev/null || continue
+    case "$ref" in origin/*) remote=true ;; esac
+    git -C "$root" cat-file -e "$ref:$relative" 2> /dev/null \
+      && block "$relative is on $ref, so it may already have run on a shared database, and Flyway fails when its checksum changes. Write a new migration instead." applied-migration
   done
+  return 0
 }
 
 # Codex edits files with apply_patch: the patch text names each file it updates, deletes or moves to. Adding a file

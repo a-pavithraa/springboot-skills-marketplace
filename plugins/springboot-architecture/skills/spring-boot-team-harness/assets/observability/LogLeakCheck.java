@@ -38,11 +38,15 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
 
     private static final ExtensionContext.Namespace NAMESPACE = ExtensionContext.Namespace.create(LogLeakCheck.class);
 
+    /** Around a name or a value in JSON, with a backslash when the JSON is itself inside a string. */
+    private static final String QUOTE = "\\\\?[\"']?";
+
     private static final Map<String, Pattern> SENSITIVE = Map.of(
             "an email address", Pattern.compile("[\\w.+-]+@[\\w-]+\\.[\\w.-]+"),
             "a JWT", Pattern.compile("eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"),
             "a bearer token", Pattern.compile("(?i)bearer\\s+[\\w.~+/-]{8,}"),
-            "a credential", Pattern.compile("(?i)(password|passwd|secret|api[_-]?key|token)\\s*[=:]\\s*[^\\s,{}\\[\\]]+"));
+            "a credential", Pattern.compile("(?i)(password|passwd|secret|api[_-]?key|token)" + QUOTE + "\\s*[=:]\\s*"
+                    + QUOTE + "(?!null\\b)[^\\s,{}\\[\\]\"']+"));
 
     @Override
     public void beforeEach(ExtensionContext context) {
@@ -67,6 +71,13 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
             text.append(' ').append(cause.getMessage());
         }
         return text.toString();
+    }
+
+    /** The failure ends up in test reports, so a message that holds the value itself stays out of it. */
+    private static String withoutValue(String message) {
+        return SENSITIVE.values().stream().anyMatch(kind -> kind.matcher(message).find())
+                ? "(left out: the value is joined into the message)"
+                : message;
     }
 
     private static Logger root() {
@@ -147,7 +158,7 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
                                 + "instead, or give the type a toString that leaves the value out. Logs are exported as "
                                 + "they are: %s", event.getLoggerName(), kind.getKey(), event.getThreadName(),
                                 tests.isEmpty() ? "no test" : String.join(", ", new TreeSet<>(tests)),
-                                event.getMessage()), tests));
+                                withoutValue(event.getMessage())), tests));
                     });
         }
 

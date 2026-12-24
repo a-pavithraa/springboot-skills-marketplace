@@ -58,7 +58,7 @@ In Claude Code, a hook runs the gates that need no Docker whenever a turn ends w
 - When you change what an endpoint returns or accepts, add or update a full-API test for it (the whole app with Testcontainers; `writing-springboot-tests`), one request for the case you built and one it must refuse.
 - In a project with Spring Security, keep the route access test from `writing-springboot-tests` (`route-access-test.java`). When you add a route, add it to that test's list with who may call it.
 <!-- flyway:begin -->
-- Never edit a migration that is on the main branch: a shared database may have run it, and Flyway fails when its checksum changes. Write a new one. Rename a column over several releases: add the new one and write both, copy the old values into the rows nobody has written since, read the new one, and drop the old one once no running version reads or writes it.
+- Never edit a migration that is on the main branch or `develop`: a shared database may have run it, and Flyway fails when its checksum changes. Write a new one. Rename a column over several releases: add the new one and write both, copy the old values into the rows nobody has written since, read the new one, and drop the old one once no running version reads or writes it.
 <!-- flyway:end -->
 
 ## How to work here

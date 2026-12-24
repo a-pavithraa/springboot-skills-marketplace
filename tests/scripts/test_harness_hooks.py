@@ -83,6 +83,33 @@ class GuardHookTests(unittest.TestCase):
         self.assertEqual(edit("V2__lines.sql").refused, False)
         self.assertEqual(edit("V3__notes.sql").refused, False)
 
+    def test_blocks_edits_to_migrations_on_any_shared_branch_of_the_remote(self):
+        for shared, default in (("develop", "main"), ("trunk", "trunk")):
+            with self.subTest(shared=shared), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                root = Path(folder)
+                (root / MIGRATIONS).mkdir(parents=True)
+                git(root, "init", "-q", "-b", "main")
+
+                def commit(name: str) -> str:
+                    (root / MIGRATIONS / name).write_text("select 1;\n")
+                    git(root, "add", "-A")
+                    git(root, "commit", "-qm", name)
+                    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
+                                          text=True).stdout.strip()
+
+                git(root, "update-ref", "refs/remotes/origin/main", commit("V1__on_main.sql"))
+                git(root, "update-ref", f"refs/remotes/origin/{shared}", commit("V2__shared.sql"))
+                git(root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{default}")
+                commit("V3__only_on_local_main.sql")
+
+                def edit(name: str) -> SimpleNamespace:
+                    return self.guard({"tool_name": "Edit",
+                                       "tool_input": {"file_path": str(root / MIGRATIONS / name)}}, root)
+
+                self.assertIn("is on origin/main", edit("V1__on_main.sql").reason)
+                self.assertIn(f"is on origin/{shared}", edit("V2__shared.sql").reason)
+                self.assertEqual(edit("V3__only_on_local_main.sql").refused, False)
+
     def test_blocks_edits_to_the_archunit_freeze_record(self):
         record = Path("src/test/resources/archunit_store/stored.rules").resolve()
         for tool in ("Edit", "Write"):
