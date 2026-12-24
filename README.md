@@ -6,7 +6,7 @@ Claude Code and Codex skills for **Spring Boot 4 and Java 25**, on Maven or Grad
 
 Each skill was trialled with and without it, and content that made no difference was cut ([results](#trial-results)).
 
-![What the team harness adds on top of Spring Modulith: an assessment report, findings the agent proves live, a PreToolUse guard hook and a Stop hook](docs/images/harness-capabilities.png)
+![The team harness on a sample app, in four steps: the assessment report finds two bugs, the agent proves one with a test run, a failing test comes before the fix, and the build fails when the same mistake comes back](docs/images/harness-capabilities.png)
 
 ## Quick start
 
@@ -55,9 +55,9 @@ A skill loads when a request matches its description. To force one, name it: `$c
 
 ## The team harness
 
-One minute on a real Spring Boot app: assess, prove, guard, enforce (sped up).
+75 seconds on a small sample app: assess, prove, fix, speed up the tests, enforce. The output is from real runs, shortened, with the waits cut.
 
-https://github.com/user-attachments/assets/ba81a3ee-21d8-4ac9-a767-3bdf21892e82
+https://github.com/user-attachments/assets/805f0a2a-88cd-4d43-ab56-abfdc9c89f63
 
 `scripts/apply_harness.py` adds the harness to a Maven project or a single-project Gradle build (Groovy or Kotlin DSL). A first install adds the rule tests, `AGENTS.md` and CI; `--guardrails` adds the agent hooks and the integrity check, `--nullaway` null checks, and `--areas` picks the rules. It adds only what's missing, so it works on existing services, on a project in a subfolder, and on top of Spotless or Spring Modulith. On Gradle the gates live in `gradle/harness.gradle`, applied with one line. Rerun it after updating the plugin.
 

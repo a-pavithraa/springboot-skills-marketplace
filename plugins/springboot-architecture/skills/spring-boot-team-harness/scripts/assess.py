@@ -1906,6 +1906,8 @@ background:var(--paper);padding:6px 10px}.ap-starters button:hover{background:va
 .msg.owner .meta{color:#D9DEFF}
 .msg.agent{align-self:flex-start;background:var(--paper);border:1px solid var(--line);border-bottom-left-radius:4px}
 .msg ul{margin:6px 0 0;padding-left:18px;white-space:normal}
+.msg .md,.msg .scroll{max-width:100%}.msg .scroll{margin:8px 0;white-space:normal}.msg table{font-size:13px}
+.msg th,.msg td{padding:5px 12px 5px 0;white-space:normal;overflow-wrap:normal;vertical-align:top}.msg td code{white-space:nowrap}
 .msg .meta{display:block;font-size:11.5px;color:var(--muted);margin-top:6px;white-space:normal}
 .msg .meta.answered{color:var(--accent);font-weight:600}
 .ap-compose{border-top:1px solid var(--line);padding:14px 18px;display:grid;gap:10px}
@@ -2078,7 +2080,21 @@ if (agent) {
       if (list) html += '</' + list + '>';
       para = []; list = '';
     };
-    for (const line of source.trim().split('\n')) {
+    const cells = row => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/)
+      .map(cell => inline(cell.trim().replace(/\\\|/g, '|')));
+    const row = (tag, line) => '<tr>' + cells(line).map(cell => `<${tag}>${cell}</${tag}>`).join('') + '</tr>';
+    const rule = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+    const lines = source.trim().split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i], next = lines[i + 1] || '';
+      if (line.includes('|') && next.includes('|') && rule.test(next) && cells(line).length === cells(next).length) {
+        flush();
+        html += '<div class="scroll"><table><thead>' + row('th', line) + '</thead><tbody>';
+        for (i += 2; i < lines.length && lines[i].includes('|'); i++) html += row('td', lines[i]);
+        html += '</tbody></table></div>';
+        i--;
+        continue;
+      }
       const item = line.match(/^\s*([-*]|\d+\.) (.*)$/);
       if (!line.trim()) { flush(); continue; }
       if (item) {
