@@ -61,7 +61,7 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | `CodeRulesTests.dependenciesAreInjectedThroughConstructors` | 0 | 0 | n/a | `78103e0`, first ArchUnit rules; no finding cited; fires on a public sample app, below | Keep |
 | `CodeRulesTests.beansHaveAConstructorSpringCanChoose` | 0 | 0 | 0 | `d85ea7f`, an agent building one service with the skills | Keep: guards a known mistake |
 | `CodeRulesTests.codeLogsInsteadOfPrinting` | n/a | n/a | n/a | `78103e0`, first ArchUnit rules; no finding cited; eval: scenario 19: System.out without AGENTS.md | Keep: guards a known mistake |
-| `CodeRulesTests.nullnessUsesJSpecify` | n/a | 10 | 0 | `78103e0`, first ArchUnit rules; no finding cited | Keep |
+| `CodeRulesTests.nullnessUsesJSpecify` | n/a | 10 | 0 | `78103e0`, first ArchUnit rules; no finding cited | Keep on Boot 4; left out on Boot 3, where Spring's own annotations are not deprecated |
 | `CodeRulesTests.testsAreNotDisabled` | n/a | n/a | n/a | `21a944a`, shortcuts sources show agents taking | Insufficient evidence |
 | `CodeRulesTests.testsWaitForWhatTheyNeed` | n/a | 1 | 1 | `4d52f52`, a hygiene checklist; no finding cited | Keep |
 | `CodeRulesTests.unitTestsRunTheirOwnModulesServices` | n/a | 75 | n/a | `4d52f52`, a hygiene checklist; no finding cited | Keep |
@@ -100,7 +100,7 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | `BuildSetupTests.flywayMigrationsRun` | 0 | 0 | 0 | `21a944a`, shortcuts sources show agents taking | Keep: guards a known mistake |
 | `BuildSetupTests.schemaComesFromMigrations` | 0 | 1 | 0 | `21a944a`, shortcuts sources show agents taking | Keep |
 | `BuildSetupTests.scheduledJobsDontShareOneThread` | 1 | 0 | n/a | `2619ab5`, a review of a real codebase | Keep |
-| `BuildSetupTests.backgroundWorkFinishesOnShutdown` | 2 | 0 | n/a | `8c05d8b`, design books; no finding cited; eval: Haiku without `AGENTS.md`, below | Keep |
+| `BuildSetupTests.backgroundWorkFinishesOnShutdown` | 2 | 0 | n/a | `8c05d8b`, design books; no finding cited; eval: Haiku without `AGENTS.md`, below | Removed 24 December: `spring.task.execution.shutdown.await-termination` closes the connection pool under running `@Async` work (measured on Boot 3.5.6, 4.1.4 and 4.2.1), and the default already waits |
 | `BuildSetupTests.completedEventPublicationsAreRemoved` | n/a | n/a | n/a | `d85ea7f`, an agent building one service with the skills; eval: Haiku without `AGENTS.md`, below | Keep: guards a known mistake |
 | `BuildSetupTests.constraintsHaveAValidator` | 0 | 0 | 0 | `8c05d8b`, design books; no finding cited | Candidate: remove |
 | `BuildSetupTests.testJvmsAreReused` | 0 | 0 | 0 | `9dab95b`, two real codebases | Keep: guards a known mistake |
@@ -110,6 +110,11 @@ None of the counts says whether the fix kept a codebase's tests passing, which `
 | `ConfigurationKeysTests.shippedConfigKeepsActuatorPrivate` | n/a | n/a | 0 | `43ef902`, the observability pack; no finding cited; fires on eight services of two more public codebases, below | Keep |
 | `ConfigurationKeysTests.shippedConfigHasNoStandInDefaults` | 1 | 10 | 0 | `2619ab5`, a review of a real codebase | Keep |
 | `UnusedCodeTests.productionMethodsAreNotThereOnlyForTests` | 4 | 7 | 1 | `1ba1737`, an agent trial | Keep |
+| `UnusedCodeTests.settingsAreRead` | 0 | 2 | not run | added 24 December: codebase 2's own sweep found 16 features wired up halfway, below | Keep |
+| `UnusedCodeTests.columnsAreFilled` | n/a | 12 | not run | same | Keep |
+| `UnusedCodeTests.flagsAreChecked` | n/a | 5 | not run | same | Keep |
+| `UnusedCodeTests.statusesAreReached` | n/a | 2 | not run | same | Keep |
+| `BuildSetupTests.testsRunInTheBuild` | 0 | 0 | not run | added 24 December: a test class in codebase 2 that never ran, fixed in September | Keep: guards a known mistake |
 | `ModuleBoundariesTests.modulesRespectTheirBoundaries` | 17 | 5548 | 1 | `b8e5633`, the harness's first gates | Keep |
 
 ## What this shows
@@ -225,6 +230,45 @@ Each candidate's recommended decision, from all the evidence above. A rule that 
 | `constraintsHaveAValidator` | asked for Bean Validation by name, Sonnet and Haiku each wrote the constraints and added `spring-boot-starter-validation`; the text search's hits were false | Remove |
 
 **The fix keeps the tests passing.** The three rules that moved to Keep on spring-petclinic-rest have the thinnest codebase evidence of any Keep, one app written by people, so their findings were fixed in a copy of it: `@Transactional` taken off the five delete endpoints, whose service methods already open a transaction; the two `@Autowired` fields made constructor parameters; and `printStackTrace` replaced by an SLF4J logger. The app's own tests, `mvn -B test` in `maven:3.9-eclipse-temurin-25`, printed `Tests run: 323, Failures: 0, Errors: 0, Skipped: 0` before and after, and `assess.py` on the fixed copy reported none of the three rules, its gate findings down from 276 to 266.
+
+## Features wired up halfway
+
+Added 24 December. In August 2026 a manual sweep of codebase 2 listed 16 features that were stored, shown or declared and did nothing. On the commit before the fixes the four new rules report 29 members, which cover ten of the 16; the other six are in the frontend, in log levels, in permissions named only in strings, or in settings read on the wrong path. On the current commit they reported 20, each read in the code: 17 are dead, unfinished or ignored, one is a switch the screen shows as disabled on purpose, and two are right as they are (evidence kept on a webhook receipt, and a state only the screen needs).
+
+Run on five more codebases with compiled classes, they report two members, both real: a setting nothing reads and an audit column nothing writes. A third, a status set in a JPQL string, was a false alarm and is now left out. None of the five has more than five entities, so the column rules rest mostly on codebase 2.
+
+Two reviews then found cases the rules got wrong, now in `tests/harness-sample/check.sh`: a query that only reads a column counted as filling it, `EntityManager.find(Ticket.class, id)` hid the whole entity, and a flag a method both checks and shows was reported. With those fixed the current commit has 21, the new one a customer segment that is always `STANDARD`.
+
+The same run narrowed two older rules. `recordsKeepSecretsOutOfToString` no longer matches a name that ends in what it says about the secret (`tokenUrl`, `apiKeyHeader`): 4 of its 29 findings on codebase 2 had no secret in them. `proxiedMethodsAreNotCalledFromTheirOwnClass` no longer matches a call that joins a `TransactionTemplate` in the same method, or one between `@Async` overloads.
+
+## What applying it to a real codebase showed
+
+**24 December 2026.** Codebase 2, on Spring Boot 3.5 with about 1,300 Java files, got the harness with `--areas correctness --no-modules`, on a private copy.
+
+| Fault in the harness | What happened | Change |
+|---|---|---|
+| An install that named one part still added Spotless | the first `spotless:apply` changed 1,188 files, 19,528 lines added and 11,815 removed | such an install adds a formatter only with `--formatter` |
+| `recordsKeepSecretsOutOfToString` listed a record's secrets in ArchUnit's order, which changes between runs | right after `baseline.py`, 5 of 25 recorded records failed the build with nothing changed | the message sorts them, and `requestBodiesAreValidated` picks the type it names by name |
+| `nullnessUsesJSpecify` and the `jspecify` dependency came with Boot 3 and no NullAway | 10 findings for annotations Boot 3 doesn't deprecate, and a production dependency nothing used | both stay out there |
+
+The install then changed 13 lines of existing files and recorded 79 violations, and two more runs of the gates left the record as it was. Two findings can't be recorded and wait for the team: ten settings that fall back to `mock`, and a test profile that lets Hibernate create the schema.
+
+The ten are deliberate, for demos without the paid subscriptions, but 32 stand-in beans also have `matchIfMissing = true`: deleting the setting would satisfy `shippedConfigHasNoStandInDefaults` and leave the stand-in on. The failure message now says to keep the key and drop only the default. No rule was added for the beans: one that matched their names was removed in `7a09c30`.
+
+`LogLeakCheck` failed 8 of the project's own tests, each on production code that logs a user's email address. `SKILL.md` said nothing about that, and now does. Logging the id instead took 18 log calls in six classes.
+
+Ten mistakes planted in one new package, of the kinds this codebase's agents had made: nine failed the build. The tenth, a test class whose name the build never runs, belongs to the `tests` part, which this install left out.
+
+## A mistake no rule catches yet
+
+**24 December 2026.** `nanotaboada/java.samples.spring.boot` at `1e60bd5` (Boot 4.0, one entity, 41 tests, an 80% coverage gate) was assessed with `assess.py . --measure-contexts`: 44 gate findings in 7 causes, among them tests that run on their own `ddl.sql` with Flyway off and health details shown to anyone. Reading its code found two bugs the assessment missed, both shown with a test over HTTP or on its own service:
+
+- A player without `league`, `abbrPosition` or `starting11` passes validation, and the `NOT NULL` column then fails the commit: 500, not the documented 422.
+- `create` catches `DataIntegrityViolationException` around `save` to answer 409 when two requests race. The insert runs at commit, after the `catch`, so the caller gets the exception. Its unit test passes because a mocked `save` throws at once.
+
+Codebase 2 has the second mistake twice, each also covered by a mock that throws. There the insert runs inside the `try` and the `catch` is reached, but the failed repository call has already marked the transaction for rollback. A test on H2 with Boot 4.0 printed, for `save`, `caught=false, commit threw DataIntegrityViolationException`, and for `saveAndFlush`, `caught=true, commit threw UnexpectedRollbackException`.
+
+That is three cases in two codebases: a candidate for a rule on a method that catches this exception around a repository write inside its own transaction.
 
 ## Limits
 

@@ -18,7 +18,7 @@ cd "$WORK"
 # The hooks and baseline.py call ./mvnw; this one runs the Maven in use.
 printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$(command -v "$MVN")" > mvnw && chmod +x mvnw
 git init -q && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm sample
-python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" --observability
+python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" --guardrails --observability
 "$MVN" -B -q spotless:apply
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm harness
 
@@ -339,14 +339,42 @@ JAVA
 cat > src/main/java/com/acme/shop/orders/Ledger.java <<'JAVA'
 package com.acme.shop.orders;
 
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class Ledger {
     public void close() {
         post();
+    }
+
+    public void carryOver(TransactionTemplate transactions) {
+        transactions.executeWithoutResult(status -> post());
+    }
+
+    public void correct(TransactionTemplate transactions) {
+        transactions.executeWithoutResult(status -> journal());
+    }
+
+    public void reopen(TransactionTemplate transactions) {
+        transactions.executeWithoutResult(status -> {});
+        post();
+    }
+
+    @Async
+    public void export() {
+        export("all");
+    }
+
+    @Async
+    public void export(String account) {}
+
+    @Async
+    public void archive() {
+        export("old");
     }
 
     @Transactional
@@ -378,12 +406,14 @@ public class Ledger {
 }
 JAVA
 "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-for caller in close audit reverse; do
-  if grep -qF "Ledger.$caller()> calls method" out.log; then pass "CodeRulesTests: Ledger.$caller skips the callee's transaction"
+for caller in close audit reverse correct reopen archive; do
+  if grep -qE "Ledger\.$caller\([^)]*\)> calls method" out.log; then pass "CodeRulesTests: Ledger.$caller skips the callee's proxy"
   else fail "CodeRulesTests: Ledger.$caller's self-call was not reported"; fi
 done
 if grep -qF "Ledger.settle()> calls method" out.log; then fail "CodeRulesTests: a self-call that joins the caller's transaction was rejected"
 else pass "CodeRulesTests: a self-call that joins the caller's transaction passes"; fi
+if grep -qE "Ledger\.(carryOver|export)\([^)]*\)> calls method" out.log; then fail "CodeRulesTests: a self-call inside a TransactionTemplate or between @Async overloads was rejected"
+else pass "CodeRulesTests: a self-call inside a TransactionTemplate and one between @Async overloads pass"; fi
 for rule in catchAllHandlersKeepTheExceptionServerSide httpClientsComeFromTheBuilder transactionsDontWaitOnRemoteCalls proxiedMethodsCanBeIntercepted \
     asyncAndSchedulingAreSwitchedOn oldCodeIsDeletedNotDeprecated servicesDontUseHttpTypes toOneAssociationsAreLazy \
     enumColumnsAreStoredByName controllersDontUseRepositories exceptionHandlersLiveInControllerAdvice \
@@ -435,7 +465,8 @@ import jakarta.validation.constraints.NotBlank;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("shop.carrier")
-record CarrierProperties(@NotBlank String url, String apiKey) {}
+record CarrierProperties(
+        @NotBlank String url, String webhookSecret, String apiKey, String accessToken, String authorizationHeader) {}
 JAVA
 cat > src/main/java/com/acme/shop/orders/Throttle.java <<'JAVA'
 package com.acme.shop.orders;
@@ -522,12 +553,9 @@ for rule in requestBodiesAreValidated recordsKeepSecretsOutOfToString \
     scheduledJobsRunOnOneInstanceAtATime; do
   if grep -q "CodeRulesTests.$rule" out.log; then pass "CodeRulesTests: $rule"; else fail "CodeRulesTests: $rule did not fail"; fi
 done
-for rule in backgroundWorkFinishesOnShutdown; do
-  if grep -q "BuildSetupTests.$rule" out.log; then pass "BuildSetupTests: $rule"; else fail "BuildSetupTests: $rule did not fail"; fi
-done
 for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Throttle.instances> does not have modifier FINAL" \
     "Ledger.post()> is @Transactional without a transactionManager" "Throttle.sweep()> is @Scheduled without a distributed lock" \
-    "generated toString that prints apiKey" "takes ReturnRequest, which declares constraints, without @Valid"; do
+    "generated toString that prints accessToken, apiKey, authorizationHeader, webhookSecret" "takes ReturnRequest, which declares constraints, without @Valid"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
 if grep -qF "Ledger.named()" out.log; then fail "CodeRulesTests: a @Transactional that names its manager was rejected"
@@ -538,7 +566,7 @@ if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
 # The same code with each mistake fixed passes: @Valid, @Validated and a toString on the record, a Lifecycle bean's
-# flag, a constant, one TransactionManager bean, @SchedulerLock, the validation starter and await-termination. Healthy
+# flag, a constant, one TransactionManager bean, @SchedulerLock, and the validation starter. Healthy
 # code the rules must not touch: a @Value field and a field set in the constructor, a boolean named passwordExpired, a
 # @Scheduled job that takes the lock in the method, and a job in a project that uses Spring Integration without a lock.
 replicas_pom
@@ -683,7 +711,7 @@ JAVA
 cat > src/main/java/com/acme/shop/orders/Account.java <<'JAVA'
 package com.acme.shop.orders;
 
-record Account(String id, boolean passwordExpired, int tokenCount) {}
+record Account(String id, boolean passwordExpired, int tokenCount, String tokenUrl, String apiKeyHeader) {}
 JAVA
 cat > src/main/java/com/acme/shop/orders/PerInstance.java <<'JAVA'
 package com.acme.shop.orders;
@@ -731,7 +759,7 @@ class LockConfig {
     }
 }
 JAVA
-printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\nspring.task.scheduling.pool.size=2\n' >> src/main/resources/application.properties
+printf 'spring.task.scheduling.pool.size=2\n' >> src/main/resources/application.properties
 if "$MVN" -B test -Dtest=CodeRulesTests,BuildSetupTests,ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   pass "CodeRulesTests and BuildSetupTests: the fixed code passes"
 else fail "CodeRulesTests or BuildSetupTests: the fixed code was rejected"; grep -E 'FAIL|was violated|^(Method|Field|Class) <|Expecting' out.log | head -20; fi
@@ -740,7 +768,6 @@ reset
 # Spring Integration on the classpath is not a decision to lock jobs: a bare @Scheduled job passes without a LockRegistry bean.
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.integration</groupId><artifactId>spring-integration-core</artifactId></dependency>|' pom.xml
 printf 'package com.acme.shop.orders;\n\nimport org.springframework.scheduling.annotation.EnableScheduling;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\n@EnableScheduling\nclass Sweep {\n    @Scheduled(fixedDelay = 60000)\n    void run() {}\n}\n' > src/main/java/com/acme/shop/orders/Sweep.java
-printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\n' >> src/main/resources/application.properties
 if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   pass "CodeRulesTests: a @Scheduled job with Spring Integration on the classpath but no lock bean passes"
 else fail "CodeRulesTests: a @Scheduled job was rejected because Spring Integration is on the classpath"; grep -E 'was violated|^Method <' out.log | head -5; fi
@@ -2011,7 +2038,7 @@ printf 'payments.mode=${PAYMENTS_MODE:fake}\n' >> src/main/resources/application
 printf 'management.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties
 expect_failures test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "ConfigurationKeysTests: unknown key" 'spring\.aplication\.name' \
-  "ConfigurationKeysTests: a stand-in default in shipped config" 'payments.mode falls back to fake' \
+  "ConfigurationKeysTests: a stand-in default in shipped config" 'payments.mode falls back to fake .*Keep the key and drop only the default' \
   "ConfigurationKeysTests: env exposed on the public port" 'exposes env'
 
 mkdir -p src/main/java/com/acme/shop/catalog/internal
@@ -2047,10 +2074,284 @@ if "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false
 else fail "UnusedCodeTests: a setter only a test calls was rejected"; tail -40 out.log; fi
 reset
 
-jobs() {  # the annotation line of the second job; the shutdown settings keep backgroundWorkFinishesOnShutdown out of these cases
+# Features wired up halfway, each beside one that only looks like it.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>|' pom.xml
+mkdir -p src/main/java/com/acme/shop/support src/main/resources/db/migration
+printf "CREATE TABLE ticket (id BIGINT, due_date DATE, region VARCHAR(9));\nINSERT INTO ticket (id, region) VALUES (1, 'EU');\n" \
+  > src/main/resources/db/migration/V1__ticket.sql
+cat > src/main/java/com/acme/shop/support/SupportSettings.java <<'JAVA'
+package com.acme.shop.support;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties("shop.support")
+public record SupportSettings(int maxOpen, int unreadLimit, String mode, Retry retry, Retry backup) {
+    public record Retry(int attempts, int unreadDelay) {}
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/TicketStatus.java <<'JAVA'
+package com.acme.shop.support;
+
+enum TicketStatus {
+    OPEN,
+    WAITING,
+    CANCELLED
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/Ticket.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.OneToOne;
+import java.time.LocalDate;
+import java.util.UUID;
+
+@Entity
+class Ticket {
+    @Id
+    private Long id;
+
+    private LocalDate dueDate;
+    private String region;
+    private String subject;
+    private boolean closed;
+    private boolean locked;
+    private boolean escalated;
+    private TicketStatus status = TicketStatus.OPEN;
+    private UUID reference = UUID.randomUUID();
+    private boolean blocked;
+    private boolean archived;
+
+    @OneToOne(mappedBy = "ticket")
+    private Invoice invoice;
+
+    UUID getReference() {
+        return reference;
+    }
+
+    Invoice getInvoice() {
+        return invoice;
+    }
+
+    boolean isBlocked() {
+        return blocked;
+    }
+
+    void setBlocked(boolean blocked) {
+        this.blocked = blocked;
+    }
+
+    boolean isArchived() {
+        return archived;
+    }
+
+    void setArchived(boolean archived) {
+        this.archived = archived;
+    }
+
+    LocalDate getDueDate() {
+        return dueDate;
+    }
+
+    String getRegion() {
+        return region;
+    }
+
+    String getSubject() {
+        return subject;
+    }
+
+    void setSubject(String subject) {
+        this.subject = subject;
+    }
+
+    boolean isClosed() {
+        return closed;
+    }
+
+    void setClosed(boolean closed) {
+        this.closed = closed;
+    }
+
+    boolean isLocked() {
+        return locked;
+    }
+
+    void setLocked(boolean locked) {
+        this.locked = locked;
+    }
+
+    boolean isEscalated() {
+        return escalated;
+    }
+
+    void setEscalated(boolean escalated) {
+        this.escalated = escalated;
+    }
+
+    TicketStatus getStatus() {
+        return status;
+    }
+
+    void setStatus(TicketStatus status) {
+        this.status = status;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/Invoice.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.OneToOne;
+
+/** Another system writes the payment column. */
+@Entity
+class Invoice {
+    enum Payment {
+        SENT,
+        SETTLED
+    }
+
+    @Id
+    private Long id;
+
+    @OneToOne
+    private Ticket ticket;
+
+    @Column(insertable = false, updatable = false)
+    private Payment payment;
+
+    void setTicket(Ticket ticket) {
+        this.ticket = ticket;
+    }
+
+    boolean settled() {
+        return payment == Payment.SETTLED;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/TicketRepository.java <<'JAVA'
+package com.acme.shop.support;
+
+import java.time.LocalDate;
+import java.util.List;
+
+interface TicketRepository {
+    String DUE = "select t.dueDate from Ticket t";
+
+    interface Filed {
+        boolean isArchived();
+    }
+
+    List<Filed> findByDueDateBefore(LocalDate cutoff);
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/Tickets.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.persistence.EntityManager;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Service;
+
+@Service
+@ConditionalOnProperty(prefix = "shop.support", name = "mode", havingValue = "desk")
+class Tickets {
+    static final String CANCEL = "update Ticket t set t.status = 'CANCELLED' where t.id = ?1";
+
+    record View(String subject, String region, Object dueDate, boolean escalated, boolean locked, TicketStatus status) {}
+
+    private final SupportSettings settings;
+
+    Tickets(SupportSettings settings) {
+        this.settings = settings;
+    }
+
+    Ticket open(String subject, int open) {
+        if (open >= settings.maxOpen() * settings.retry().attempts()) {
+            throw new IllegalStateException("too many");
+        }
+        Ticket ticket = new Ticket();
+        ticket.setSubject(subject);
+        ticket.setStatus(TicketStatus.OPEN);
+        ticket.setEscalated(true);
+        ticket.setLocked(true);
+        ticket.setClosed(false);
+        ticket.setBlocked(false);
+        ticket.setArchived(false);
+        new Invoice().setTicket(ticket);
+        return ticket;
+    }
+
+    record Badge(boolean blocked) {}
+
+    Badge badge(EntityManager tickets, Long id) {
+        Ticket ticket = tickets.find(Ticket.class, id);
+        if (ticket.isBlocked()) {
+            throw new IllegalStateException("blocked");
+        }
+        return new Badge(ticket.isBlocked());
+    }
+
+    long filed(TicketRepository tickets, java.time.LocalDate cutoff) {
+        return tickets.findByDueDateBefore(cutoff).stream().filter(TicketRepository.Filed::isArchived).count();
+    }
+
+    int backupAttempts() {
+        return settings.backup().attempts();
+    }
+
+    View show(Ticket ticket) {
+        View view = new View(ticket.getSubject(), ticket.getRegion(), ticket.getDueDate(), ticket.isEscalated(),
+                ticket.isLocked(), ticket.getStatus());
+        if (ticket.isClosed() || view.locked()) {
+            throw new IllegalStateException("closed");
+        }
+        return view;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/TicketController.java <<'JAVA'
+package com.acme.shop.support;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class TicketController {
+    @GetMapping("/tickets")
+    String list(TicketStatus status) {
+        return "none";
+    }
+}
+JAVA
+if "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+  fail "UnusedCodeTests: features wired up halfway passed"
+else
+  for half in SupportSettings.unreadLimit 'SupportSettings\$Retry.unreadDelay' Ticket.dueDate Ticket.escalated TicketStatus.WAITING; do
+    if grep -q "Field <com.acme.shop.support.$half>" out.log; then pass "UnusedCodeTests: $half is wired up halfway"
+    else fail "UnusedCodeTests: $half wasn't reported"; tail -40 out.log; fi
+  done
+  wired=$(grep -o 'Field <com.acme.shop.support.[^>]*>' out.log | sort -u | wc -l)
+  if [ "$wired" -eq 5 ]; then pass "UnusedCodeTests: a seeded, generated or mapped column, a status a query or another system sets, a key a condition names and a flag the code checks pass"
+  else fail "UnusedCodeTests: reported $wired members, not 5"; grep 'Field <' out.log | sort -u; fi
+  # baseline.py matches the recorded text, so a type two settings share must be named the same way on every run.
+  if grep -qF "shop.support.backup.unread-delay is bound and nothing reads it" out.log; then pass "UnusedCodeTests: a shared settings type is reported under its first key"
+  else fail "UnusedCodeTests: a shared settings type was reported under another key"; grep 'unread-delay' out.log | sort -u; fi
+fi
+reset
+
+printf 'package com.acme.shop;\n\nclass CatalogIT {\n    @org.junit.jupiter.api.Test\n    void runs() {}\n}\n' > src/test/java/com/acme/shop/CatalogIT.java
+# A profile nobody switches on doesn't run it either.
+perl -0pi -e 's|(</project>)|  <profiles><profile><id>it</id><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId></plugin></plugins></build></profile></profiles>\n$1|' pom.xml
+expect_failure "BuildSetupTests: a test class Surefire never runs" 'CatalogIT.java: the build never runs its tests' \
+  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
+
+jobs() {  # the annotation line of the second job
   printf 'package com.acme.shop.orders;\n\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass Jobs {\n    @Scheduled(fixedRate = 60000)\n    void prices() {}\n\n    %s\n    void stock() {}\n}\n' "$1" \
     > src/main/java/com/acme/shop/orders/Jobs.java
-  printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\n' >> src/main/resources/application.properties
 }
 build_setup() {
   "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1
@@ -2061,7 +2362,6 @@ event_registry() {
 event_registry
 printf 'package com.acme.shop.orders;\n\nimport java.time.Duration;\nimport org.springframework.modulith.events.CompletedEventPublications;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass EventCleanup {\n    private final CompletedEventPublications completed;\n\n    EventCleanup(CompletedEventPublications completed) {\n        this.completed = completed;\n    }\n\n    @Scheduled(cron = "0 0 3 * * *")\n    void purge() {\n        completed.deletePublicationsOlderThan(Duration.ofDays(7));\n    }\n}\n' \
   > src/main/java/com/acme/shop/orders/EventCleanup.java
-printf 'spring.task.scheduling.shutdown.await-termination=true\nspring.task.scheduling.shutdown.await-termination-period=20s\n' >> src/main/resources/application.properties
 if build_setup; then pass "BuildSetupTests: a job that deletes old completed publications"
 else fail "BuildSetupTests: a job that deletes old completed publications was rejected"; tail -40 out.log; fi
 reset
@@ -2458,14 +2758,14 @@ if (
     && python3 "$HARNESS/apply_harness.py" . --areas modules,design,determinism \
     && rules=$(find src/test/java -name CodeRulesTests.java) \
     && grep -q "void timeComesFromAClock" "$rules" && ! grep -q "void testsWaitForWhatTheyNeed" "$rules" \
-    && "$MVN" -B -q spotless:apply \
+    && ! grep -q spotless pom.xml \
     && "$MVN" -B verify
-) > partial.log 2>&1; then pass "--areas: only the chosen parts' rules are installed, and verify passes"
-else fail "--areas: wrong rules installed or verify failed"; tail -40 partial.log; fi
+) > partial.log 2>&1; then pass "--areas: only the chosen parts' rules are installed, with no formatter, and verify passes"
+else fail "--areas: wrong rules or a formatter installed, or verify failed"; tail -40 partial.log; fi
 # Adding a part later keeps the ones installed: --areas tests leaves the determinism rules and the module checks.
 if (
   cd "$PARTIAL" \
-    && python3 "$HARNESS/apply_harness.py" . --areas tests | grep -q "kept the installed" \
+    && python3 "$HARNESS/apply_harness.py" . --areas tests --formatter | grep -q "kept the installed" \
     && rules=$(find src/test/java -name CodeRulesTests.java) \
     && grep -q "void timeComesFromAClock" "$rules" && grep -q "void testsWaitForWhatTheyNeed" "$rules" \
     && test -n "$(find src/test/java -name ModuleBoundariesTests.java)" \

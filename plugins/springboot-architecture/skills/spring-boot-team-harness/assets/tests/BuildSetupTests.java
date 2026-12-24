@@ -2,15 +2,10 @@ package {{TEST_PACKAGE}};
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAnnotation;
-import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaMethod;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -62,22 +57,11 @@ class BuildSetupTests {
 
     private static final String BUILD_FILE = System.getProperty("harness.buildFile", "pom.xml");
 
-    private static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";
-
-    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
-
-    private static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
-
-    private static final JavaClasses MAIN = new ClassFileImporter()
-            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-            .importPackages(BASE_PACKAGE)
-            .that(HANDWRITTEN);
+    private static final JavaClasses MAIN = HarnessSupport.main().that(HarnessSupport.HANDWRITTEN);
 
     private static final String SCHEDULED = "org.springframework.scheduling.annotation.Scheduled";
 
     private static final String SCHEDULES = "org.springframework.scheduling.annotation.Schedules";
-
-    private static final String ASYNC = "org.springframework.scheduling.annotation.Async";
 
     private static final List<String> EVENT_REGISTRIES = List.of(
             "org.springframework.modulith.events.jdbc.JdbcEventPublicationRepository",
@@ -98,6 +82,9 @@ class BuildSetupTests {
      * each junit.jupiter.execution.parallel.* system property the task sets, as key=value.
      */
     private static final String TEST_FORKS = System.getProperty("harness.testForks");
+
+    private static final Pattern TEST_METHOD =
+            Pattern.compile("@(?:[\\w.]+\\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|Property)\\b");
 
     private static final Set<String> SERVER_DRIVERS = Set.of("org.postgresql:postgresql", "com.mysql:mysql-connector-j",
             "org.mariadb.jdbc:mariadb-java-client", "com.microsoft.sqlserver:mssql-jdbc", "com.oracle.database.jdbc:ojdbc");
@@ -235,29 +222,6 @@ class BuildSetupTests {
     }
 
     /**
-     * On shutdown, Boot's scheduler and @Async executor interrupt the work that is running, so a deploy cuts a job off
-     * halfway through its writes. With await-termination the context waits for it, up to the period.
-     */
-    @Test
-    void backgroundWorkFinishesOnShutdown() throws IOException {
-        List<String> problems = new ArrayList<>();
-        boolean jobs = MAIN.stream()
-                .flatMap(type -> type.getMethods().stream())
-                .flatMap(BuildSetupTests::jobsOf)
-                .findAny()
-                .isPresent();
-        boolean async = MAIN.stream().anyMatch(type -> type.isMetaAnnotatedWith(ASYNC)
-                || type.getMethods().stream().anyMatch(method -> method.isMetaAnnotatedWith(ASYNC)));
-        if (jobs && !runsItsOwnScheduler()) {
-            awaitsTermination("spring.task.scheduling.shutdown", "@Scheduled jobs", "scheduler").ifPresent(problems::add);
-        }
-        if (async && !runsItsOwnExecutor()) {
-            awaitsTermination("spring.task.execution.shutdown", "@Async methods", "executor").ifPresent(problems::add);
-        }
-        assertThat(problems).isEmpty();
-    }
-
-    /**
      * Spring Modulith's event publication registry keeps each completed publication by default (completion-mode
      * update, and archive moves it to another table), so the table only grows.
      */
@@ -296,44 +260,6 @@ class BuildSetupTests {
             }
         }
         return Optional.empty();
-    }
-
-    private Optional<String> awaitsTermination(String prefix, String work, String pool) throws IOException {
-        boolean awaits = false;
-        boolean bounded = false;
-        for (Path file : configFiles()) {
-            if (!file.startsWith(Path.of("src/main/resources"))) {
-                continue;
-            }
-            for (PropertySource<?> source : load(file)) {
-                if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
-                    continue;
-                }
-                for (String key : enumerable.getPropertyNames()) {
-                    String canonical = key.toLowerCase().replaceAll("[-_]", "");
-                    String value = String.valueOf(enumerable.getProperty(key));
-                    String wanted = prefix.replace("-", "") + ".awaittermination";
-                    awaits |= canonical.equals(wanted) && chosen(value, "true"::equalsIgnoreCase);
-                    bounded |= canonical.equals(wanted + "period") && chosen(value, period -> !period.isBlank());
-                }
-            }
-        }
-        if (awaits && bounded) {
-            return Optional.empty();
-        }
-        return Optional.of("src/main/java has " + work + ", and on shutdown Boot's " + pool + " interrupts the one "
-                + "that is running, so a deploy cuts it off halfway. Set " + prefix + ".await-termination=true and "
-                + prefix + ".await-termination-period to less than the platform's stop grace period (Kubernetes and "
-                + "ECS give 30s by default)");
-    }
-
-    private static boolean runsItsOwnExecutor() {
-        return MAIN.stream().anyMatch(type ->
-                type.isAssignableTo("org.springframework.scheduling.annotation.AsyncConfigurer")
-                        || type.getMethods().stream()
-                                .filter(method -> method.isAnnotatedWith("org.springframework.context.annotation.Bean"))
-                                .anyMatch(method -> method.getRawReturnType()
-                                        .isAssignableTo("java.util.concurrent.Executor")));
     }
 
     private record Job(JavaMethod method, JavaAnnotation<?> scheduled) {
@@ -513,6 +439,45 @@ class BuildSetupTests {
         assertThat(problems).isEmpty();
     }
 
+    /** Surefire picks test classes by file name and says nothing about the ones it leaves out. Gradle runs them all. */
+    @Test
+    void testsRunInTheBuild() throws Exception {
+        if (DECLARED != null || !Files.isDirectory(Path.of("src/test/java")) || !children(pom(), "parent").stream()
+                .allMatch(parent -> text(parent, "artifactId").equals("spring-boot-starter-parent"))) {
+            return;
+        }
+        boolean failsafe = false;
+        var plugins = pom().getElementsByTagName("plugin");
+        for (int i = 0; i < plugins.getLength(); i++) {
+            Element plugin = (Element) plugins.item(i);
+            if (inside(plugin, "profile")) {
+                continue;
+            }
+            boolean surefire = text(plugin, "artifactId").equals("maven-surefire-plugin");
+            boolean failsafePlugin = text(plugin, "artifactId").equals("maven-failsafe-plugin");
+            if ((surefire || failsafePlugin) && plugin.getElementsByTagName("include").getLength() > 0) {
+                return;
+            }
+            failsafe |= failsafePlugin && !inside(plugin, "pluginManagement");
+        }
+        List<String> problems = new ArrayList<>();
+        try (Stream<Path> sources = Files.walk(Path.of("src/test/java"))) {
+            for (Path source : sources.filter(path -> path.toString().endsWith(".java")).sorted().toList()) {
+                String name = source.getFileName().toString().replace(".java", "");
+                String code = Files.readString(source).replaceAll("/\\*[\\s\\S]*?\\*/|//.*", "");
+                if (!name.matches("Test.*|.*(Test|Tests|TestCase)")
+                        && !(failsafe && name.matches("IT.*|.*(IT|ITCase)"))
+                        && TEST_METHOD.matcher(code).find()
+                        && !code.matches("(?s).*\\b(abstract\\s+class|interface|@interface)\\s+" + name + "\\b.*")) {
+                    problems.add(source + ": the build never runs its tests, since Surefire runs only classes named "
+                            + "*Test, *Tests, *TestCase or Test*. Rename it to " + name.replaceFirst("(IT|ITCase)$", "")
+                            + "Tests" + (failsafe ? "" : ", or run *IT classes with maven-failsafe-plugin"));
+                }
+            }
+        }
+        assertThat(problems).isEmpty();
+    }
+
     private static boolean driverIn(Set<String> drivers, Dependency dependency) {
         String module = dependency.group() + ":" + dependency.artifact();
         return drivers.stream().anyMatch(module::startsWith);
@@ -559,6 +524,11 @@ class BuildSetupTests {
             }
         }
         return found;
+    }
+
+    private static boolean inside(Element element, String name) {
+        return element.getParentNode() instanceof Element parent
+                && (parent.getTagName().equals(name) || inside(parent, name));
     }
 
     private static String text(Element parent, String name) {
@@ -618,42 +588,6 @@ class BuildSetupTests {
         PropertySourceLoader loader =
                 name.endsWith(".properties") ? new PropertiesPropertySourceLoader() : new YamlPropertySourceLoader();
         return loader.load(name, new FileSystemResource(file));
-    }
-
-    /**
-     * Leaves out classes compiled from target/generated-sources or build/generated, such as OpenAPI models and MapStruct
-     * mappers: the generator writes them, so its configuration is where they change. Their class files sit beside the
-     * team's and @Generated isn't kept in bytecode, so they're named from the generated source files.
-     */
-    private static DescribedPredicate<JavaClass> handwritten() {
-        Set<String> generated = Stream.of(Path.of("target/generated-sources"), Path.of("build/generated"))
-                .filter(Files::isDirectory)
-                .flatMap(BuildSetupTests::javaFiles)
-                .map(BuildSetupTests::className)
-                .collect(Collectors.toSet());
-        return DescribedPredicate.describe("are written by hand", type -> {
-            String name = type.getName();
-            return !generated.contains(name.contains("$") ? name.substring(0, name.indexOf('$')) : name);
-        });
-    }
-
-    private static Stream<Path> javaFiles(Path root) {
-        try (Stream<Path> files = Files.walk(root)) {
-            return files.filter(file -> file.toString().endsWith(".java")).toList().stream();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static String className(Path source) {
-        String simpleName = source.getFileName().toString().replaceFirst("\\.java$", "");
-        try {
-            return PACKAGE.matcher(Files.readString(source)).results().findFirst()
-                    .map(found -> found.group(1) + "." + simpleName)
-                    .orElse(simpleName);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 
     private static String read(Path path) {

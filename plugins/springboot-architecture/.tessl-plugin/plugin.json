@@ -4,6 +4,8 @@
   "skills": [
     "skills/code-reviewer",
     "skills/creating-springboot-projects",
+    "skills/fix-audit",
+    "skills/move-code",
     "skills/springboot-migration",
     "skills/spring-boot-team-harness",
     "skills/writing-springboot-tests"

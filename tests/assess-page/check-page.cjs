@@ -42,11 +42,11 @@ function playwright() {
   const shown = await page.locator('#filter-shown').innerText();
   check(shown.startsWith(awaiting + ' of '), `"not checked yet" opens its ${awaiting} causes (${shown})`);
 
-  // Each fix shows its own /fix-audit command where it is read.
+  // Each fix shows its own fix-audit command where it is read.
   await go(page, '');
   const fix = page.locator('#fix-1');
   if (await fix.count()) {
-    check(await fix.isVisible() && /\/fix-audit .+ \S+$/.test(await fix.innerText()), 'Fix 1 shows its /fix-audit command');
+    check(await fix.isVisible() && /\/springboot-architecture:fix-audit .+ \S+$/.test(await fix.innerText()), 'Fix 1 shows its fix-audit command');
   }
   // A link to a cause lands on it, even when the cause holds a thousand findings.
   await go(page, '');

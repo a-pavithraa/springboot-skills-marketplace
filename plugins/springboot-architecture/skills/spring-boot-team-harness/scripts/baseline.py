@@ -48,6 +48,7 @@ TYPE_DECLARATION = re.compile(
     r"^(?:(?:public|protected|private|abstract|final|sealed|non-sealed|static|strictfp)\s+)*"
     r"(?:class|interface|enum|record)\s+\w", re.M)
 MAX_ROUNDS = 10
+RULE_TESTS = ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java")
 BOUNDARY_TEST = "ModuleBoundariesTests.java"
 RECORD_FLAG = "modulith.store.record=true"
 # The recording steps build code the formatter hasn't run on yet (the harness's own tests, the @NullUnmarked marks);
@@ -74,11 +75,14 @@ def gradle_build_file(project: Path) -> Path | None:
 
 
 def format_goal(project: Path) -> str:
-    """The goal that formats the project: apply_harness.py keeps Spring Java Format or formatter-maven-plugin where the build uses one."""
+    """The goal that formats the project, or "" without a formatter: apply_harness.py keeps Spring Java Format or
+    formatter-maven-plugin where the build uses one."""
     if gradle_build_file(project):
         # apply_harness.py resolved the formatter, catalog aliases included, and configured Spotless only for it.
         script = project / "gradle" / "harness.gradle"
         text = script.read_text(encoding="utf-8") if script.exists() else ""
+        if "adds no formatter" in text:
+            return ""
         return "spotlessApply" if re.search(r"^\s*spotless\s*\{", text, re.M) else "format"
     pom = project / "pom.xml"
     text = re.sub(r"<!--.*?-->", "", pom.read_text(encoding="utf-8"), flags=re.S) if pom.exists() else ""
@@ -86,7 +90,8 @@ def format_goal(project: Path) -> str:
         return "spring-javaformat:apply"
     if re.search(r"<artifactId>\s*formatter-maven-plugin\s*</artifactId>", text):
         return "formatter:format"
-    return "spotless:apply"
+    text = re.sub(r"<pluginManagement>.*?</pluginManagement>", "", text, flags=re.S)
+    return "spotless:apply" if re.search(r"<artifactId>\s*spotless-maven-plugin\s*</artifactId>", text) else ""
 
 
 def nullaway_errors(output: str) -> dict[Path, list[str]]:
@@ -339,6 +344,21 @@ def record_module_violations(project: Path):
     print(f"Spring Modulith: recorded {count} module-boundary violations in {MODULITH_STORE}")
 
 
+def record_rule_violations(project: Path):
+    # Gradle, unlike Surefire here, fails a run whose --tests match no class.
+    if gradle_build_file(project) and not any(any((project / "src" / "test").rglob(name)) for name in RULE_TESTS):
+        return
+    code, output = build(project, *steps(project)["rules"])
+    unrecorded = never_recorded_failures(output) if code != 0 else []
+    if code != 0 and not unrecorded:
+        sys.exit(failure(project, "the ArchUnit rule tests failed while recording today's violations.", output))
+    if unrecorded:
+        print(f"Not recorded (fix these): {', '.join(unrecorded)}")
+        for rule, violation in unrecorded_violations(output):
+            print(f"  {rule}: {violation}")
+    print("ArchUnit: recorded today's violations in src/test/resources/archunit_store")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("project")
@@ -385,19 +405,11 @@ def main():
     if code != 0:
         sys.exit(failure(project, "the project still doesn't compile, for reasons other than NullAway.", output))
 
-    code, output = build(project, *steps(project)["rules"])
-    unrecorded = never_recorded_failures(output) if code != 0 else []
-    if code != 0 and not unrecorded:
-        sys.exit(failure(project, "the ArchUnit rule tests failed while recording today's violations.", output))
-    if unrecorded:
-        print(f"Not recorded (fix these): {', '.join(unrecorded)}")
-        for rule, violation in unrecorded_violations(output):
-            print(f"  {rule}: {violation}")
-    print("ArchUnit: recorded today's violations in src/test/resources/archunit_store")
+    record_rule_violations(project)
     record_module_violations(project)
     goal = format_goal(project)
     wrapper, verify = wrapper_and_verify(project)
-    code, output = build(project, goal)
+    code, output = build(project, goal) if goal else (0, "")
     if code != 0:
         sys.exit(failure(project, f"{goal} failed, so the marked classes may not be formatted. The NullAway marks "
                          f"and the ArchUnit record are in place; fix the formatter error, rerun {wrapper} {goal}, then "

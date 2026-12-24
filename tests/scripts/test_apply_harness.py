@@ -23,6 +23,10 @@ SCRIPT = SKILL / "scripts/apply_harness.py"
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 
 
+# What a first install leaves out until asked.
+FULL = ("--guardrails", "--nullaway", "all")
+
+
 def fake_jdk(version: str) -> str:
     """A JAVA_HOME whose release file names this version, for the installer's look at the machine's JDK."""
     home = Path(tempfile.mkdtemp())
@@ -127,7 +131,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_adds_gates_to_the_project_level_sections(self):
         root = self.project(STANDARD)
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, *FULL).returncode, 0)
         project = self.model(root)
         artifacts = [a.text for a in project.findall("m:dependencies/m:dependency/m:artifactId", NS)]
         self.assertIn("spring-modulith-starter-test", artifacts)
@@ -168,7 +172,7 @@ class ApplyHarnessTests(unittest.TestCase):
     </dependency>
   </dependencies>
 """))
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, *FULL).returncode, 0)
         project = self.model(root)
         managed = [a.text for a in project.findall("m:dependencyManagement/m:dependencies/m:dependency/m:artifactId", NS)]
         self.assertEqual(managed, ["testcontainers-bom", "spring-modulith-bom"])
@@ -180,7 +184,7 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_the_projects_compiler_plugin_moves_to_plugin_management_and_keeps_its_processors(self):
         root = self.project(add_after(STANDARD, "<artifactId>spring-boot-maven-plugin</artifactId>\n    </plugin>\n",
                                       MAPSTRUCT_COMPILER))
-        result = self.run_script(root)
+        result = self.run_script(root, *FULL)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("moved your maven-compiler-plugin to <pluginManagement>", result.stdout)
         build = ET.fromstring((root / "pom.xml").read_text(encoding="utf-8")).find("m:build", NS)
@@ -206,7 +210,7 @@ class ApplyHarnessTests(unittest.TestCase):
                                       "      <artifactId>mapstruct-processor</artifactId>\n"
                                       "      <version>1.6.3</version>\n      <scope>provided</scope>\n"
                                       "    </dependency>\n"))
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, "--nullaway", "all").returncode, 0)
         compiler = next(p for p in ET.fromstring((root / "pom.xml").read_text(encoding="utf-8"))
                         .findall("m:build/m:plugins/m:plugin", NS)
                         if p.find("m:artifactId", NS).text == "maven-compiler-plugin")
@@ -223,7 +227,7 @@ class ApplyHarnessTests(unittest.TestCase):
         pom_text = add_after(pom_text, "<build>\n", "<pluginManagement>\n<plugins>\n" + MAPSTRUCT_COMPILER
                              + "</plugins>\n</pluginManagement>\n")
         root = self.project(pom_text)
-        result = self.run_script(root)
+        result = self.run_script(root, *FULL)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("maven-compiler-plugin", result.stderr)
         self.assertNotIn("harness:begin", (root / "pom.xml").read_text(encoding="utf-8"))
@@ -238,7 +242,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_second_run_changes_nothing(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
         result = self.run_script(root)
         self.assertEqual(result.returncode, 0)
@@ -271,7 +275,7 @@ class ApplyHarnessTests(unittest.TestCase):
 """)
         root = self.project(existing_pom, {
             "src/test/java/com/acme/orders/ModularityTests.java": "class ModularityTests { void v() { ApplicationModules.of(X.class).verify(); } }\n"})
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, *FULL).returncode, 0)
         pom_text = (root / "pom.xml").read_text(encoding="utf-8")
         self.assertEqual(pom_text.count("<artifactId>spotless-maven-plugin</artifactId>"), 1)
         self.assertEqual(pom_text.count("<artifactId>spring-modulith-starter-test</artifactId>"), 1)
@@ -314,7 +318,7 @@ class ApplyHarnessTests(unittest.TestCase):
                     STANDARD.replace("</project>", "  <profiles><profile><id>errorprone</id><build><plugins>\n"
                                      + error_prone + "</plugins></build></profile></profiles>\n</project>")):
             root = self.project(pom)
-            result = self.run_script(root)
+            result = self.run_script(root, *FULL)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("pom.xml already runs Error Prone", result.stderr)
             self.assertEqual((root / "pom.xml").read_text(encoding="utf-8"), pom)
@@ -326,7 +330,7 @@ class ApplyHarnessTests(unittest.TestCase):
       </plugin>
 """)
         root = self.project(pom)
-        result = self.run_script(root)
+        result = self.run_script(root, *FULL)
         pom_text = (root / "pom.xml").read_text(encoding="utf-8")
         self.assertNotIn("spotless", pom_text)
         self.assertNotIn("palantir", pom_text)
@@ -341,14 +345,63 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("| Spotless | Code isn't formatted | Run `./mvnw spotless:apply` |",
                       (root / "AGENTS.md").read_text(encoding="utf-8"))
 
+    def test_a_team_that_adopts_some_parts_gets_no_new_formatter_unless_it_asks(self):
+        root = self.project(STANDARD)
+        result = self.run_script(root, "--areas", "correctness")
+        self.assertNotIn("spotless", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertNotIn("palantir", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertNotIn("Code isn't formatted", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertNotIn("Formatting and import order", (root / "REVIEW.md").read_text(encoding="utf-8"))
+        self.assertIn("left the formatter out: --formatter adds Spotless", result.stdout)
+        self.assertIn("Next: ./mvnw verify", result.stdout)
+
+        self.run_script(root)
+        self.assertNotIn("spotless", (root / "pom.xml").read_text(encoding="utf-8"), "a plain rerun adds none either")
+
+        result = self.run_script(root, "--formatter")
+        self.assertIn("<artifactId>spotless-maven-plugin</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertIn("| Spotless | Code isn't formatted | Run `./mvnw spotless:apply` |",
+                      (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("Next: ./mvnw spotless:apply", result.stdout)
+        result = self.run_script(root, "--areas", "tests")
+        self.assertIn("<artifactId>spotless-maven-plugin</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertNotIn("left the formatter out", result.stdout)
+
+    def test_spotless_that_is_only_managed_formats_nothing_and_stays_that_way(self):
+        managed = STANDARD.replace("<build>", """<build>
+    <pluginManagement><plugins><plugin>
+      <groupId>com.diffplug.spotless</groupId>
+      <artifactId>spotless-maven-plugin</artifactId>
+      <version>3.0.0</version>
+    </plugin></plugins></pluginManagement>""", 1)
+        self.assertIn("pluginManagement", managed)
+        root = self.project(managed)
+        result = self.run_script(root, "--areas", "correctness", "--no-formatter")
+        self.assertEqual(1, (root / "pom.xml").read_text(encoding="utf-8").count("spotless-maven-plugin"))
+        self.assertIn("Next: ./mvnw verify", result.stdout)
+
+    def test_the_second_project_of_a_repository_gets_the_formatter_of_a_first_install(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        for name in ("one", "two"):
+            shutil.copytree(self.project(STANDARD), root / name, ignore=shutil.ignore_patterns(".git"))
+            self.run_script(root / name)
+            self.assertIn("spotless-maven-plugin", (root / name / "pom.xml").read_text(encoding="utf-8"), name)
+
+    def test_no_formatter_leaves_spotless_out_of_a_whole_install(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--no-formatter")
+        self.assertNotIn("spotless", (root / "pom.xml").read_text(encoding="utf-8"))
+
     def test_templates_are_rendered_with_the_application_package(self):
         root = self.project(STANDARD)
         self.run_script(root)
         boundaries = (root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").read_text(encoding="utf-8")
         self.assertIn("package com.acme.orders;", boundaries)
         self.assertIn("ApplicationModules.of(com.acme.orders.OrdersApplication.class)", boundaries)
-        build_setup = (root / "src/test/java/com/acme/orders/BuildSetupTests.java").read_text(encoding="utf-8")
-        self.assertIn('BASE_PACKAGE = "com.acme.orders";', build_setup)
+        support = (root / "src/test/java/com/acme/orders/HarnessSupport.java").read_text(encoding="utf-8")
+        self.assertIn('BASE_PACKAGE = "com.acme.orders";', support)
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("# orders", agents)
         self.assertIn("Spring Boot 4.1.1 on Java 25", agents)
@@ -362,20 +415,9 @@ class ApplyHarnessTests(unittest.TestCase):
         for skills_dir in (".claude/skills", ".agents/skills"):
             skill = (root / skills_dir / "add-module/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("src/test/java/com/acme/orders/<module>", skill)
-            self.assertFalse((root / skills_dir / "db-migration").exists())
-            move = (root / skills_dir / "move-code/SKILL.md").read_text(encoding="utf-8")
-            self.assertIn("com.acme.orders.orders.internal.Discounts", move)
             rule = (root / skills_dir / "add-rule/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("src/test/java/com/acme/orders/<Rule>ArchRuleTests.java", rule)
             self.assertIn('resideOutsideOfPackage("com.acme.orders.access..")', rule)
-            audit = (root / skills_dir / "fix-audit/SKILL.md").read_text(encoding="utf-8")
-            self.assertIn("Run `./mvnw verify`.", audit)
-
-    def test_migration_skill_is_added_only_for_flyway_projects(self):
-        root = self.project(STANDARD.replace("spring-boot-starter-webmvc", "spring-boot-starter-flyway"))
-        self.run_script(root)
-        self.assertTrue((root / ".claude/skills/db-migration/SKILL.md").exists())
-        self.assertTrue((root / ".agents/skills/db-migration/SKILL.md").exists())
 
     def test_an_unknown_boot_line_keeps_the_shipped_appender_and_says_so(self):
         root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>4.9.0</version>"))
@@ -836,7 +878,7 @@ class ApplyHarnessTests(unittest.TestCase):
                                        re.M)))
         self.assertFalse((tests / "ModuleBoundariesTests.java").exists())
         self.assertFalse((root / "compose.observability.yml").exists())
-        self.assertIn("NullAway:OnlyNullMarked=true", (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertNotIn("NullAway", (root / "pom.xml").read_text(encoding="utf-8"))
         self.run_script(root, "--no-modules", "--no-observability")
         self.assertEqual(code_rules, (tests / "CodeRulesTests.java").read_text(encoding="utf-8"),
                          "a rerun without --areas keeps the rule areas installed")
@@ -857,7 +899,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_a_rerun_with_areas_keeps_modules_and_null_safety_it_doesnt_name(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         pom = root / "pom.xml"
         self.assertNotIn("NullAway:OnlyNullMarked=true", pom.read_text(encoding="utf-8"))
         self.run_script(root, "--areas", "tests")
@@ -882,6 +924,300 @@ class ApplyHarnessTests(unittest.TestCase):
         for rule in ("testsLeaveTheContextClean", "springTestsTakeContainersFromTheContext"):
             self.assertIn(f"void {rule}()", code_rules.read_text(encoding="utf-8"))
 
+    def installed_files(self, root: Path) -> set[str]:
+        return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    def test_a_first_install_adds_rules_and_no_agent_or_null_checks(self):
+        root = self.project(STANDARD)
+        before = self.installed_files(root)
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        added = self.installed_files(root) - before
+        self.assertIn("src/test/java/com/acme/orders/CodeRulesTests.java", added)
+        self.assertIn("src/test/java/com/acme/orders/LogLeakCheck.java", added)
+        for unasked in (".claude/settings.json", ".claude/hooks/guard.sh", ".claude/hooks/verify-on-stop.sh",
+                        ".codex/hooks.json", ".github/workflows/harness-integrity.yml", ".mvn/jvm.config",
+                        ".github/harness/check-protected.sh", ".github/harness/check-file-size.sh", ".gitattributes"):
+            self.assertNotIn(unasked, added)
+        self.assertNotIn("NullAway", (root / "pom.xml").read_text(encoding="utf-8"))
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        for absent in ("NullAway", "File size", "Stop hook", "a hook runs", "harness blocks edits", "guardrails:"):
+            self.assertNotIn(absent, agents)
+        self.assertIn("--guardrails", result.stdout)
+        self.assertIn("--nullaway", result.stdout)
+        files = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+        self.run_script(root)
+        self.assertEqual(files, {path: path.read_bytes() for path in root.rglob("*") if path.is_file()})
+
+    def test_guardrails_come_when_asked_stay_on_a_rerun_and_go_when_refused(self):
+        root = self.project(STANDARD, {".claude/settings.json": json.dumps(
+            {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify.sh"}]}]}})})
+        self.run_script(root)
+        self.assertNotIn("guard.sh", (root / ".claude/settings.json").read_text(encoding="utf-8"))
+        self.run_script(root, "--guardrails")
+        parts = [".claude/hooks/guard.sh", ".claude/hooks/verify-on-stop.sh", ".codex/hooks.json",
+                 ".github/workflows/harness-integrity.yml", ".github/harness/check-file-size.sh"]
+        self.run_script(root)
+        self.assertEqual([part for part in parts if not (root / part).exists()], [])
+        result = self.run_script(root, "--no-guardrails")
+        self.assertEqual([part for part in parts if part != ".codex/hooks.json" and (root / part).exists()], [], result.stdout)
+        for settings in (".claude/settings.json", ".codex/hooks.json"):
+            self.assertNotIn(".claude/hooks/", (root / settings).read_text(encoding="utf-8"), settings)
+        self.assertIn("notify.sh", (root / ".claude/settings.json").read_text(encoding="utf-8"))
+        self.run_script(root)
+        self.assertFalse((root / ".claude/hooks/guard.sh").exists())
+
+    def test_a_rerun_never_brings_back_what_the_team_deleted(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--guardrails")
+        gone = [root / name for name in (".github/workflows/harness-integrity.yml", ".claude/skills/add-rule/SKILL.md",
+                                         "src/test/java/com/acme/orders/DesignRulesTests.java")]
+        for path in gone:
+            path.unlink()
+        result = self.run_script(root)
+        self.assertEqual([path.name for path in gone if path.exists()], [])
+        self.assertIn("harness-integrity.yml", result.stdout)
+        self.assertIn("deleted since", result.stdout)
+        self.run_script(root, "--guardrails")
+        self.assertTrue(gone[0].exists(), "asking for a part again brings it back")
+
+    def test_a_partial_install_holds_and_describes_only_its_rules(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--areas", "correctness,determinism")
+        tests = root / "src/test/java/com/acme/orders"
+        unused = (tests / "UnusedCodeTests.java").read_text(encoding="utf-8")
+        self.assertIn("settingsAreRead", unused)
+        for left_out in ("productionMethodsAreNotThereOnlyForTests", "HarnessSupport.all()", "ENTRY_POINTS"):
+            self.assertNotIn(left_out, unused)
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        for absent in ("called only from tests", "@DirtiesContext", "more than 7 parameters", "JVM per test class", "-area:"):
+            self.assertNotIn(absent, agents)
+        for present in ("calls its own `@Transactional`", "code starts its own threads", "a setting nothing reads"):
+            self.assertIn(present, agents)
+        self.assertNotRegex(agents, r"; \|")
+        code_rules = (tests / "CodeRulesTests.java").read_text(encoding="utf-8")
+        self.assertNotIn("DirtiesContext", code_rules, "a helper only a rule left out uses")
+        self.assertIn("notCallRemoteClientsInsideATransaction", code_rules)
+        self.assertNotIn("HarnessSupport.all()", code_rules, "reads the test classes for one rule")
+        self.run_script(root, "--areas", "design,tests")
+        self.assertIn("productionMethodsAreNotThereOnlyForTests", (tests / "UnusedCodeTests.java").read_text(encoding="utf-8"))
+        self.assertIn("called only from tests", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("HarnessSupport.all()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+
+    def test_a_row_the_team_changed_keeps_its_text_when_a_part_is_added(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--areas", "correctness")
+        agents = root / "AGENTS.md"
+        text = agents.read_text(encoding="utf-8")
+        agents.write_text(text.replace("a setting nothing reads", "a tenant setting nothing reads"), encoding="utf-8",
+                          newline="\n")
+        self.run_script(root, "--areas", "design")
+        updated = agents.read_text(encoding="utf-8")
+        self.assertIn("a tenant setting nothing reads", updated)
+        self.assertNotIn("called only from tests", updated)
+
+    def test_asking_for_a_part_leaves_another_part_deleted(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        tests = root / "src/test/java/com/acme/orders"
+        for name in ("DesignRulesTests.java", "HarnessSupport.java"):
+            (tests / name).unlink()
+        self.run_script(root, "--areas", "tests")
+        self.assertFalse((tests / "DesignRulesTests.java").exists())
+        self.assertTrue((tests / "HarnessSupport.java").exists(), "the other rule tests don't compile without it")
+        self.run_script(root, "--areas", "design")
+        self.assertTrue((tests / "DesignRulesTests.java").exists())
+
+    def test_a_deleted_file_takes_its_registration_with_it(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--guardrails")
+        extension = root / "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension"
+        for path in (root / "src/test/java/com/acme/orders/LogLeakCheck.java", extension,
+                     root / ".claude/hooks/verify-on-stop.sh"):
+            path.unlink()
+        self.run_script(root)
+        self.assertFalse(extension.exists())
+        for settings in (".claude/settings.json", ".codex/hooks.json"):
+            text = (root / settings).read_text(encoding="utf-8")
+            self.assertNotIn("verify-on-stop.sh", text)
+            self.assertIn("guard.sh", text)
+
+    def test_a_leak_check_deleted_alone_is_unregistered_and_other_extensions_stay(self):
+        extension = "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension"
+        root = self.project(STANDARD, {extension: "com.acme.Own\n"})
+        self.run_script(root)
+        (root / "src/test/java/com/acme/orders/LogLeakCheck.java").unlink()
+        self.run_script(root, "--parallel-tests")
+        self.assertEqual((root / extension).read_text(encoding="utf-8"), "com.acme.Own\n")
+        self.assertIn("parallel.enabled=true",
+                      (root / "src/test/resources/junit-platform.properties").read_text(encoding="utf-8"))
+
+    def test_only_the_harnesss_hooks_are_unregistered(self):
+        settings = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "bash .claude/hooks/guard.sh"}]}]}})
+        root = self.project(STANDARD, {".claude/hooks/guard.sh": "echo ours\n", ".claude/settings.json": settings})
+        self.run_script(root, "--no-guardrails")
+        self.assertEqual((root / ".claude/settings.json").read_text(encoding="utf-8"), settings)
+        root = self.project(STANDARD)
+        self.run_script(root, "--guardrails")
+        for hook in ("guard.sh", "verify-on-stop.sh"):
+            (root / ".claude/hooks" / hook).unlink()
+        self.run_script(root)
+        self.assertNotIn(".claude/hooks/", (root / ".claude/settings.json").read_text(encoding="utf-8"))
+        self.assertTrue((root / ".github/workflows/harness-integrity.yml").exists())
+
+    def test_a_modules_only_install_stays_that_way_and_asking_again_restores_its_test(self):
+        driver = """    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+    </dependency>
+"""
+        root = self.project(add_after(STANDARD, "<dependencies>\n", driver))
+        self.run_script(root, "--areas", "modules")
+        files = self.installed_files(root)
+        self.run_script(root)
+        self.assertEqual(files, self.installed_files(root))
+        self.assertNotIn("| `CodeRulesTests`", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        gate = root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java"
+        gate.unlink()
+        self.run_script(root)
+        self.assertFalse(gate.exists())
+        self.run_script(root, "--modules")
+        self.assertTrue(gate.exists())
+
+    def test_null_checks_added_later_keep_the_classpath_processors(self):
+        lombok = """    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <optional>true</optional>
+    </dependency>
+"""
+        root = self.project(add_after(STANDARD, "<dependencies>\n", lombok))
+        self.run_script(root)
+        self.run_script(root, "--nullaway", "all")
+        paths = ET.parse(root / "pom.xml").getroot().findall(".//m:annotationProcessorPaths/m:path/m:artifactId", NS)
+        self.assertEqual([path.text for path in paths], ["lombok", "error_prone_core", "nullaway"])
+
+    def test_no_guardrails_cleans_up_after_hooks_deleted_by_hand(self):
+        root = self.project(STANDARD, {".codex/hooks.json": "{}"})
+        self.run_script(root, "--no-guardrails")
+        self.assertEqual((root / ".codex/hooks.json").read_text(encoding="utf-8"), "{}")
+        self.run_script(root, "--guardrails")
+        for hook in ("guard.sh", "verify-on-stop.sh"):
+            (root / ".claude/hooks" / hook).unlink()
+        self.run_script(root, "--no-guardrails")
+        self.assertFalse((root / ".github/workflows/harness-integrity.yml").exists())
+        self.assertNotIn("guard.sh", (root / ".claude/settings.json").read_text(encoding="utf-8"))
+
+    def test_a_hook_named_like_the_harnesss_is_the_teams(self):
+        own = {"type": "command", "command": "bash .claude/hooks/guard.sh.local"}
+        settings = {"hooks": {"Stop": [{"hooks": [own]}]}}
+        root = self.project(STANDARD, {".claude/settings.json": json.dumps(settings)})
+        self.run_script(root, "--guardrails")
+        self.assertIn("guard.sh.local", (root / ".claude/settings.json").read_text(encoding="utf-8"))
+
+    def test_null_checks_can_be_added_to_a_project_with_its_own_compiler_plugin_later(self):
+        root = self.project(add_after(STANDARD, "<artifactId>spring-boot-maven-plugin</artifactId>\n    </plugin>\n",
+                                      MAPSTRUCT_COMPILER))
+        self.run_script(root)
+        self.assertNotIn("NullAway", (root / "pom.xml").read_text(encoding="utf-8"))
+        result = self.run_script(root, "--nullaway", "all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pom = (root / "pom.xml").read_text(encoding="utf-8")
+        ET.fromstring(pom)
+        self.assertIn("-XepOpt:NullAway:AnnotatedPackages=", pom)
+        self.run_script(root, "--nullaway", "marked")
+        self.assertIn("OnlyNullMarked=true", (root / "pom.xml").read_text(encoding="utf-8"))
+        marked = (root / "pom.xml").read_text(encoding="utf-8")
+        self.run_script(root)
+        self.assertEqual(marked, (root / "pom.xml").read_text(encoding="utf-8"), "a plain rerun keeps the mode")
+
+    def test_the_lock_doesnt_take_null_checks_nobody_asked_for_as_impossible(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        self.assertTrue(json.loads((root / ".claude/harness.lock").read_text(encoding="utf-8"))["options"]["nullaway"])
+
+    def test_an_update_from_2_6_keeps_the_migration_rule_and_drops_the_withdrawn_one(self):
+        flyway = """    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+    </dependency>
+"""
+        root = self.project(add_after(STANDARD, "<dependencies>\n", flyway))
+        self.run_script(root)
+        agents = root / "AGENTS.md"
+        text = agents.read_text(encoding="utf-8")
+        old = re.sub(r"^- Never edit a migration.*\n", "", text, flags=re.M)
+        old = old.replace("share Boot's one scheduler thread;", "share Boot's one scheduler thread; a deploy would interrupt "
+                          "a running `@Scheduled` or `@Async` job;")
+        old = old.replace("## Skills\n", "## Skills\n\n- Writing a migration: `db-migration`\n")
+        self.assertIn("a deploy would interrupt", old)
+        agents.write_text(old, encoding="utf-8")
+        self.run_script(root)
+        updated = agents.read_text(encoding="utf-8")
+        self.assertEqual(updated.count("Never edit a migration that is on the main branch"), 1)
+        self.assertNotIn("a deploy would interrupt", updated)
+        self.assertNotIn("`db-migration`", updated)
+        self.run_script(root)
+        self.assertEqual(updated, agents.read_text(encoding="utf-8"))
+
+    def test_the_agents_file_has_no_row_for_a_rule_test_left_out(self):
+        for areas, absent in (("correctness", "DesignRulesTests"), ("design", "CodeRulesTests")):
+            with self.subTest(areas):
+                root = self.project(STANDARD)
+                self.run_script(root, "--areas", areas)
+                self.assertNotIn(f"| `{absent}`", (root / "AGENTS.md").read_text(encoding="utf-8"))
+
+    def test_an_existing_agents_file_gets_the_gates_and_test_guidance_but_no_working_habits(self):
+        root = self.project(STANDARD, {"AGENTS.md": "# Orders\n\nOur own process.\n"})
+        self.run_script(root)
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("Our own process.", agents)
+        self.assertIn("## Done means verify passes", agents)
+        self.assertIn("Tests that start Spring", agents)
+        for habit in ("## How to work here", "agree a plan with the user", "Never commit on `main`"):
+            self.assertNotIn(habit, agents)
+
+    def test_generic_skills_stay_in_the_plugin(self):
+        root = self.project(add_after(STANDARD, "<dependencies>\n", """    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+    </dependency>
+"""))
+        self.run_script(root)
+        self.assertEqual({path.name for path in (root / ".claude/skills").iterdir()}, {"add-module", "add-rule"})
+        self.assertIn("Never edit a migration that is on the main branch", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        for skill in ("fix-audit", "move-code"):
+            text = (SKILL.parent / skill / "SKILL.md").read_text(encoding="utf-8")
+            self.assertNotIn("{{", text)
+        old = root / ".claude/skills/move-code/SKILL.md"
+        edited = root / ".agents/skills/fix-audit/SKILL.md"
+        lock = json.loads((root / ".claude/harness.lock").read_text(encoding="utf-8"))
+        for path in (old, edited):
+            path.parent.mkdir(parents=True)
+            path.write_text("from an older harness\n", encoding="utf-8", newline="\n")
+            lock[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        edited.write_text("the team's changes\n", encoding="utf-8", newline="\n")
+        (root / ".claude/harness.lock").write_text(json.dumps(lock), encoding="utf-8")
+        self.run_script(root)
+        self.assertFalse(old.exists())
+        self.assertTrue(edited.exists())
+
+    def test_every_rule_test_shares_one_import_of_the_classes_and_one_copy_of_the_record_helpers(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        tests = root / "src/test/java/com/acme/orders"
+        rules = {path.name: path.read_text(encoding="utf-8") for path in tests.glob("*Tests.java")}
+        support = (tests / "HarnessSupport.java").read_text(encoding="utf-8")
+        self.assertNotIn("{{", support)
+        for helper in ("new ClassFileImporter()", "record StoredAs(", "Set<String> recordedRules()", "handwritten() {"):
+            self.assertIn(helper, support)
+            self.assertEqual([name for name, text in rules.items() if helper in text], [], helper)
+
+    def test_the_shared_support_file_is_protected_like_the_rules_that_use_it(self):
+        for script in (".claude/hooks/guard.sh", ".github/harness/check-protected.sh"):
+            text = (SKILL / "assets/project" / script).read_text(encoding="utf-8")
+            self.assertRegex(text, r"rule_tests='[^']*\bHarnessSupport\b", script)
+
     def test_areas_without_tests_leave_out_the_shared_test_guidance(self):
         root = self.project(STANDARD)
         self.run_script(root, "--areas", "design,correctness")
@@ -895,8 +1231,9 @@ class ApplyHarnessTests(unittest.TestCase):
 
     BUILD_SETUP_RULES = {"bootDependenciesAreNotTestOnly", "bootAutoConfigurationIsModular", "flywayMigrationsRun",
                          "schemaComesFromMigrations", "scheduledJobsDontShareOneThread",
-                         "backgroundWorkFinishesOnShutdown", "completedEventPublicationsAreRemoved"}
-    BUILD_SETUP_TEST_RULES = {"testJvmsAreReused", "testsRunOnTheProductionDatabase", "parallelSettingsLiveInOneFile"}
+                         "completedEventPublicationsAreRemoved"}
+    BUILD_SETUP_TEST_RULES = {"testJvmsAreReused", "testsRunOnTheProductionDatabase", "parallelSettingsLiveInOneFile",
+                              "testsRunInTheBuild"}
 
     @staticmethod
     def harness_module():
@@ -1090,8 +1427,9 @@ class ApplyHarnessTests(unittest.TestCase):
                 root = self.project(self.POSTGRES, {name: source})
                 result = self.run_script(root)
                 self.assertEqual(set(), set(self.seeded(root)) - {Path(name).name})
-                self.assertIn(Path(name).stem,
-                              result.stdout)
+                self.assertIn(Path(name).stem, result.stdout)
+                self.assertEqual("@DataJpaTest" not in source,
+                                 "persistence-test-annotation.java is a shared one" in result.stdout)
 
     INITIALIZR_TESTS = {
         "src/test/java/com/acme/orders/OrdersApplicationTests.java":
@@ -1179,6 +1517,8 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("void jsonUsesJackson3()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
         self.assertIn("void timeComesFromAClock()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
         build_setup = (tests / "BuildSetupTests.java").read_text(encoding="utf-8")
+        self.assertNotIn("void nullnessUsesJSpecify()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+        self.assertNotIn("jspecify", (root / "pom.xml").read_text(encoding="utf-8"))
         self.assertNotIn("void flywayMigrationsRun()", build_setup)
         self.assertIn("void schemaComesFromMigrations()", build_setup)
         patched = (root / "pom.xml").read_text(encoding="utf-8")
@@ -1282,9 +1622,9 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unknown areas speed", result.stderr)
 
-    def test_nullaway_checks_the_whole_base_package_by_default(self):
+    def test_nullaway_all_checks_the_whole_base_package(self):
         root = self.project(STANDARD)
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, "--nullaway", "all").returncode, 0)
         text = (root / "pom.xml").read_text(encoding="utf-8")
         self.assertIn("-XepOpt:NullAway:AnnotatedPackages=${harness.base-package}", text)
         self.assertNotIn("OnlyNullMarked", text)
@@ -1293,7 +1633,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_the_compiler_reports_every_nullaway_error(self):
         root = self.project(STANDARD)
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, *FULL).returncode, 0)
         self.assertRegex((root / "pom.xml").read_text(encoding="utf-8"), r"<arg>-Xmaxerrs</arg>\s*<arg>100000</arg>")
 
     def test_nullaway_marked_checks_only_null_marked_packages_and_reports_coverage(self):
@@ -1321,7 +1661,7 @@ class ApplyHarnessTests(unittest.TestCase):
         <extensions>true</extensions>
       </plugin>
 """))
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, "--areas", "null-safety").returncode, 0)
         text = (root / "pom.xml").read_text(encoding="utf-8")
         self.assertIn("-XepOpt:NullAway:OnlyNullMarked=true", text)
         self.assertNotIn("AnnotatedPackages", text)
@@ -1365,7 +1705,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_rerun_fills_in_an_agents_file_copied_from_the_template_by_hand(self):
         root = self.project(STANDARD)
-        self.run_script(root, "--no-modules")
+        self.run_script(root, "--no-modules", "--nullaway", "all")
         (root / "AGENTS.md").write_text((SKILL / "assets/project/AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
 
         result = self.run_script(root, "--no-modules")
@@ -1395,13 +1735,17 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_rerun_on_an_older_harness_adds_only_the_new_pieces(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         pom_path = root / "pom.xml"
         harnessed = pom_path.read_text(encoding="utf-8")
         start = harnessed.index("    <!-- harness:begin rules-dependencies -->")
         end = harnessed.index("<!-- harness:end rules-dependencies -->\n") + len("<!-- harness:end rules-dependencies -->\n")
         pom_path.write_text(harnessed[:start] + harnessed[end:], encoding="utf-8")
-        (root / "src/test/java/com/acme/orders/CodeRulesTests.java").unlink()
+        code_rules = "src/test/java/com/acme/orders/CodeRulesTests.java"
+        (root / code_rules).unlink()
+        lock = json.loads((root / ".claude/harness.lock").read_text(encoding="utf-8"))
+        del lock[code_rules]
+        (root / ".claude/harness.lock").write_text(json.dumps(lock), encoding="utf-8")
 
         self.assertEqual(self.run_script(root).returncode, 0)
         self.assertEqual(pom_path.read_text(encoding="utf-8"), harnessed)
@@ -1409,7 +1753,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_a_rerun_raises_the_versions_the_harness_pinned_and_keeps_newer_ones(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         pom_path = root / "pom.xml"
         shipped = pom_path.read_text(encoding="utf-8")
         error_prone = re.search(r"<error-prone.version>([^<]+)<", shipped).group(1)
@@ -1432,7 +1776,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_hooks_are_added_and_ci_workflow_only_when_no_workflow_runs_mvnw(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         workflow = (root / ".github/workflows/verify.yml").read_text(encoding="utf-8")
         self.assertIn('java-version: "25"', workflow)
         self.assertIn("./mvnw -B verify", workflow)
@@ -1529,15 +1873,10 @@ class ApplyHarnessTests(unittest.TestCase):
         run("25.0.1", "--areas", "modules,design,correctness,tests,determinism")
         self.assertNotIn("NullAway", pom())
         self.assertIn('java-version: "17"', (root / ".github/workflows/verify.yml").read_text(encoding="utf-8"))
-        # Asking decides it, and so does a Java target the build declares.
+        # Asking decides it, whoever reruns it.
         run("25.0.1", "--nullaway", "all")
         self.assertIn("-Xep:NullAway:ERROR", pom())
         self.assertNotIn("left NullAway out", run("17.0.12"))
-        root = self.project(STANDARD.replace("  <java.version>25</java.version>\n", ""))
-        run("17.0.12")
-        (root / "pom.xml").write_text(pom().replace("<properties>", "<properties>\n    <java.version>21</java.version>", 1),
-                                      encoding="utf-8")
-        run("17.0.12")
         self.assertIn("-Xep:NullAway:ERROR", pom())
 
     def test_the_jdk_a_repository_asks_its_jdk_manager_for_is_read(self):
@@ -1570,7 +1909,6 @@ class ApplyHarnessTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(SCRIPT), str(root)], capture_output=True, text=True,
                                     encoding="utf-8", env={**os.environ, "JAVA_HOME": home})
             self.assertEqual(left_out, f"left NullAway out: {name} asks for JDK" in result.stdout, result.stdout)
-            self.assertEqual(not left_out, "-Xep:NullAway:ERROR" in (root / "pom.xml").read_text(encoding="utf-8"))
 
     def test_a_java_target_comes_from_the_compiler_release_or_else_the_machines_jdk(self):
         release17 = STANDARD.replace("<java.version>25</java.version>",
@@ -1585,7 +1923,6 @@ class ApplyHarnessTests(unittest.TestCase):
             shutil.rmtree(home)
             self.assertEqual(left_out, f"left NullAway out: the build runs on JDK {version}," in result.stdout,
                              result.stdout)
-            self.assertEqual(not left_out, "-Xep:NullAway:ERROR" in (root / "pom.xml").read_text(encoding="utf-8"))
             self.assertIn("Spring Boot 4.1.1 on Java 17, built on JDK", (root / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_archunit_freeze_store_is_configured_without_dropping_existing_properties(self):
@@ -1612,7 +1949,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_rerun_updates_harness_files_nobody_edited_and_keeps_edited_ones(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         hook = root / ".claude/hooks/verify-on-stop.sh"
         rules = root / "src/test/java/com/acme/orders/CodeRulesTests.java"
         current_hook = hook.read_text(encoding="utf-8")
@@ -1640,7 +1977,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_unused_code_tests_run_in_verify_but_not_at_the_end_of_a_turn(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         self.assertTrue((root / "src/test/java/com/acme/orders/UnusedCodeTests.java").exists())
         hook = (root / ".claude/hooks/verify-on-stop.sh").read_text(encoding="utf-8")
         self.assertIn("FAST_TESTS=", hook)
@@ -1648,7 +1985,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_design_rules_are_added_and_run_at_the_end_of_a_turn(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         design = (root / "src/test/java/com/acme/orders/DesignRulesTests.java").read_text(encoding="utf-8")
         self.assertIn('BASE_PACKAGE = "com.acme.orders"', design)
         hook = (root / ".claude/hooks/verify-on-stop.sh").read_text(encoding="utf-8")
@@ -1657,7 +1994,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_running_the_formatter_on_a_harness_test_is_not_an_edit(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         rules = root / "src/test/java/com/acme/orders/CodeRulesTests.java"
         rules.write_text(self.formatted(rules.read_text(encoding="utf-8")), encoding="utf-8")
 
@@ -1740,7 +2077,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_a_harness_file_from_before_the_lock_is_kept_with_instructions(self):
         root = self.project(STANDARD, {".claude/hooks/guard.sh": "#!/usr/bin/env bash\n# older harness\n"})
-        result = self.run_script(root)
+        result = self.run_script(root, *FULL)
         self.assertIn("kept     .claude/hooks/guard.sh", result.stdout)
         self.assertIn("delete it and rerun", result.stdout)
         self.assertEqual((root / ".claude/hooks/guard.sh").read_text(encoding="utf-8"),
@@ -1788,7 +2125,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_the_integrity_check_is_added_even_when_ci_already_runs_maven(self):
         root = self.project(STANDARD, {".github/workflows/verify.yml": "on: pull_request\nsteps:\n  - run: mvn -B verify\n"})
-        self.run_script(root)
+        self.run_script(root, *FULL)
         workflow = (root / ".github/workflows/harness-integrity.yml").read_text(encoding="utf-8")
         self.assertIn("harness-rule-change", workflow)
         self.assertIn("${{ github.event.pull_request.base.sha }}", workflow)
@@ -1802,7 +2139,7 @@ class ApplyHarnessTests(unittest.TestCase):
             "model": "opus",
         }
         root = self.project(STANDARD, {".claude/settings.json": json.dumps(own, indent=2)})
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, *FULL).returncode, 0)
         settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
         self.assertEqual(settings["model"], "opus")
         self.assertIn("Bash(gh pr view *)", settings["permissions"]["allow"])
@@ -1823,7 +2160,7 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_an_existing_codex_hooks_file_keeps_its_hooks_and_gets_the_harness_ones(self):
         own = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 notify.py"}]}]}}
         root = self.project(STANDARD, {".codex/hooks.json": json.dumps(own, indent=2)})
-        self.assertIn("patched  .codex/hooks.json", self.run_script(root).stdout)
+        self.assertIn("patched  .codex/hooks.json", self.run_script(root, *FULL).stdout)
         hooks = json.loads((root / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
         stop = [hook["command"] for group in hooks["Stop"] for hook in group["hooks"]]
         self.assertIn("python3 notify.py", stop)
@@ -1841,14 +2178,13 @@ class ApplyHarnessTests(unittest.TestCase):
                 {"type": "command", "command": old + 'verify-on-stop.sh" --session-start', "timeout": 30}]}],
             "Stop": [{"hooks": [team]},
                      {"hooks": [{"type": "command", "command": old + 'verify-on-stop.sh"', "timeout": 120}]}],
-            "PostToolUse": [{"hooks": [{"type": "command", "command": old + 'retired.sh"'}]}],
         }}
         codex = {"hooks": {"Stop": [{"hooks": [
             {"type": "command", "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/verify-on-stop.sh\"",
              "timeout": 60}]}]}}
         root = self.project(STANDARD, {".claude/settings.json": json.dumps(settings),
                                        ".codex/hooks.json": json.dumps(codex)})
-        result = self.run_script(root)
+        result = self.run_script(root, *FULL)
         self.assertIn("patched  .claude/settings.json", result.stdout)
         template = json.loads((SKILL / "assets/project/.claude/settings.json").read_text(encoding="utf-8"))["hooks"]
         hooks = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
@@ -1856,7 +2192,6 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertEqual(hooks["SessionStart"], template["SessionStart"])
         self.assertEqual(hooks["PreToolUse"],
                          template["PreToolUse"] + [{"matcher": "Bash", "hooks": [{"type": "command", "command": "audit.sh"}]}])
-        self.assertNotIn("PostToolUse", hooks)
         codex_template = json.loads((SKILL / "assets/project/.codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
         self.assertEqual(json.loads((root / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"], codex_template)
 
@@ -1864,22 +2199,26 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("kept     .claude/settings.json", result.stdout)
         self.assertIn("kept     .codex/hooks.json", result.stdout)
 
-    def test_the_marketplace_updates_itself_and_an_older_entry_gains_auto_update(self):
-        older = {"extraKnownMarketplaces": {"springboot-skills-marketplace": {
-            "source": {"source": "github", "repo": "a-pavithraa/springboot-skills-marketplace"}}}}
-        for extra in ({}, {".claude/settings.json": json.dumps(older)}):
-            root = self.project(STANDARD, extra)
-            self.run_script(root)
-            settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
-            self.assertIs(settings["extraKnownMarketplaces"]["springboot-skills-marketplace"]["autoUpdate"], True)
+    def test_a_team_script_in_the_hooks_folder_is_not_the_harnesss(self):
+        team = {"type": "command", "command": 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/notify-team.sh"'}
+        root = self.project(STANDARD, {".claude/settings.json": json.dumps({"hooks": {"Stop": [{"hooks": [team]}]}})})
+        for _ in range(2):
+            self.run_script(root, *FULL)
+            hooks = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
+            self.assertIn({"hooks": [team]}, hooks["Stop"])
 
-    def test_a_team_that_turned_auto_update_off_keeps_it_off(self):
-        off = {"extraKnownMarketplaces": {"springboot-skills-marketplace": {
-            "source": {"source": "github", "repo": "a-pavithraa/springboot-skills-marketplace"}, "autoUpdate": False}}}
-        root = self.project(STANDARD, {".claude/settings.json": json.dumps(off)})
-        self.run_script(root)
-        settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
-        self.assertIs(settings["extraKnownMarketplaces"]["springboot-skills-marketplace"]["autoUpdate"], False)
+    def test_the_install_leaves_auto_update_to_the_team(self):
+        marketplace = {"source": {"source": "github", "repo": "a-pavithraa/springboot-skills-marketplace"}}
+        for chosen in (None, True, False):
+            entry = marketplace if chosen is None else {**marketplace, "autoUpdate": chosen}
+            root = self.project(STANDARD, {".claude/settings.json": json.dumps(
+                {"extraKnownMarketplaces": {"springboot-skills-marketplace": entry}})})
+            self.run_script(root, *FULL)
+            settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(settings["extraKnownMarketplaces"]["springboot-skills-marketplace"], entry)
+        fresh = self.project(STANDARD)
+        self.run_script(fresh, *FULL)
+        self.assertNotIn("autoUpdate", (fresh / ".claude/settings.json").read_text(encoding="utf-8"))
 
     def test_managed_dependencies_are_not_mistaken_for_declared_ones(self):
         managed_only = pom("""
@@ -1924,7 +2263,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_project_in_a_subfolder_gets_ci_settings_and_hooks_at_the_repository_root(self):
         root, backend = self.monorepo()
-        self.assertEqual(self.run_script(backend).returncode, 0)
+        self.assertEqual(self.run_script(backend, *FULL).returncode, 0)
 
         workflow = (root / ".github/workflows/verify.yml").read_text(encoding="utf-8")
         self.assertIn("working-directory: backend", workflow)
@@ -1957,7 +2296,7 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_subfolder_project_keeps_a_root_workflow_that_builds_it(self):
         ci = "on:\n  pull_request:\njobs:\n  build:\n    steps:\n      - run: cd backend && ./mvnw -B verify\n"
         root, backend = self.monorepo({".github/workflows/ci.yml": ci, "AGENTS.md": "# Repo\n"})
-        result = self.run_script(backend)
+        result = self.run_script(backend, *FULL)
         self.assertIn("../.github/workflows/ci.yml", result.stdout)
         self.assertEqual(sorted(p.name for p in (root / ".github/workflows").iterdir()),
                          ["ci.yml", "harness-integrity.yml"])
@@ -2052,7 +2391,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
 
     def test_writes_the_gate_script_and_applies_it_from_a_groovy_build(self):
         root = self.project(GROOVY_BUILD)
-        result = self.run_script(root)
+        result = self.run_script(root, *FULL)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.read(root, "build.gradle").endswith('\napply from: "gradle/harness.gradle"\n'))
         script = self.read(root, "gradle/harness.gradle")
@@ -2097,7 +2436,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
 
     def test_templates_name_the_gradle_commands(self):
         root = self.project(GROOVY_BUILD)
-        self.run_script(root, "--observability")
+        self.run_script(root, "--observability", *FULL)
         agents = self.read(root, "AGENTS.md")
         self.assertIn("Run `./gradlew build` (`gradlew.bat build` on Windows)", agents)
         self.assertIn("Run `./gradlew spotlessApply`", agents)
@@ -2107,16 +2446,12 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertIn("- run: ./gradlew build", workflow)
         allowed = json.loads(self.read(root, ".claude/settings.json"))["permissions"]["allow"]
         self.assertEqual(allowed, ["Bash(./gradlew *)", "Bash(./gradlew.bat *)"])
-        move = self.read(root, ".claude/skills/move-code/SKILL.md")
-        self.assertIn("rewriteDryRun", move)
-        self.assertNotIn("rewrite-maven-plugin", move)
-        self.assertNotIn("<!--", move)
         self.assertIn("./gradlew bootRun", self.read(root, "docs/observability.md"))
         self.assertIn("`build.gradle`", self.read(root, "REVIEW.md"))
 
     def test_a_rerun_changes_nothing(self):
         root = self.project(GROOVY_BUILD)
-        self.run_script(root)
+        self.run_script(root, *FULL)
         second = self.run_script(root)
         self.assertEqual(second.returncode, 0)
         self.assertNotRegex(second.stdout, r"(?m)^(added|patched|updated) ")
@@ -2138,7 +2473,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
 
     def test_the_compiler_reports_every_nullaway_error(self):
         root = self.project(GROOVY_BUILD)
-        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual(self.run_script(root, *FULL).returncode, 0)
         self.assertIn('"-Xmaxerrs", "100000"', self.read(root, "gradle/harness.gradle"))
 
     def test_marked_mode_is_kept_on_a_rerun_without_the_flag(self):
@@ -2148,6 +2483,23 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         script = self.read(root, "gradle/harness.gradle")
         self.assertIn('option("NullAway:OnlyNullMarked", "true")', script)
         self.assertNotIn("AnnotatedPackages", script)
+
+    def test_a_team_that_adopts_some_parts_gets_no_new_formatter_unless_it_asks(self):
+        root = self.project(GROOVY_BUILD)
+        result = self.run_script(root, "--areas", "correctness")
+        script = self.read(root, "gradle/harness.gradle")
+        self.assertNotIn("SpotlessPlugin", script)
+        self.assertNotIn("spotless {", script)
+        self.assertIn("adds no formatter", script)
+        self.assertNotIn("Code isn't formatted", self.read(root, "AGENTS.md"))
+        self.assertIn("Next: ./gradlew build", result.stdout)
+
+        self.run_script(root)
+        self.assertNotIn("SpotlessPlugin", self.read(root, "gradle/harness.gradle"))
+        self.assertIn("Next: ./gradlew spotlessApply", self.run_script(root, "--formatter").stdout)
+        self.assertNotIn("adds no formatter", self.read(root, "gradle/harness.gradle"))
+        self.run_script(root)
+        self.assertIn("SpotlessPlugin", self.read(root, "gradle/harness.gradle"))
 
     def test_spring_java_format_keeps_spotless_out(self):
         build = GROOVY_BUILD.replace("plugins {\n", "plugins {\n    id 'io.spring.javaformat' version '0.0.47'\n")
@@ -2242,7 +2594,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertNotEqual(with_modules.returncode, 0)
         self.assertIn("rerun with --no-modules", with_modules.stderr)
         self.assertFalse((root / "gradle/harness.gradle").exists())
-        result = self.run_script(root, "--base-package", "com.acme.orders", "--no-modules")
+        result = self.run_script(root, "--base-package", "com.acme.orders", "--no-modules", *FULL)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
         self.assertIn("com.acme.orders", self.read(root, "gradle/harness.gradle"))

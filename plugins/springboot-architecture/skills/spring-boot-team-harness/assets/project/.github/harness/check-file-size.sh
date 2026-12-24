@@ -9,7 +9,8 @@
 #        check-file-size.sh <commit> - < files   checks the files listed on stdin, one per line, against <commit>
 #
 # A file already over the limit at the base passes unless the change makes it larger, so old code needs no baseline.
-# Generated code, build output, dependencies and Flyway migrations are skipped: nobody splits those by hand.
+# Generated code, build output, dependencies and Flyway migrations are skipped: nobody splits those by hand. So is
+# everything outside src/ of the projects .claude/harness.lock names: a frontend beside the backend has its own limits.
 
 set -u
 LIMIT=20000
@@ -28,7 +29,14 @@ if [ "${2:-}" = - ]; then
   files=$(cat)
 else
   base=$(git merge-base "$base" HEAD)
-  files=$(git diff --name-only --diff-filter=AMR "$base" HEAD)
+  sources=$(grep -oE '"options(:[^"]+)?"' .claude/harness.lock 2> /dev/null | tr -d '"' | sed 's/^options:\{0,1\}//; s#\(.\)$#\1/#; s#$#src/#')
+  files=$(git diff --name-only --diff-filter=AMR "$base" HEAD | while IFS= read -r file; do
+    # A lock from before it named the projects says nothing of where they are.
+    [ -n "$sources" ] || case "$file" in src/* | */src/*) printf '%s\n' "$file" ;; esac
+    while IFS= read -r source; do
+      [ -n "$source" ] && [ "${file#"$source"}" != "$file" ] && printf '%s\n' "$file" && break
+    done <<< "$sources"
+  done)
 fi
 
 numbered_copy() {
@@ -41,6 +49,8 @@ named=()
 while IFS= read -r file; do
   file=${file%$'\r'}
   [ -n "$file" ] && [ -f "$file" ] && checked "$file" || continue
+  # The harness's own files, which the team doesn't split.
+  grep -qF "\"$(git rev-parse --show-prefix)$file\":" "$(git rev-parse --show-toplevel)/.claude/harness.lock" 2> /dev/null && continue
   size=$(wc -c < "$file" | tr -d ' ')
   before=$(git cat-file -s "$base:./$file" 2> /dev/null)
   if [ -z "$before" ] && numbered_copy "$file"; then

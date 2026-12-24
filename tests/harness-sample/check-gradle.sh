@@ -81,7 +81,7 @@ fi
 printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$(command -v "$GRADLE")" > gradlew && chmod +x gradlew
 printf '.gradle/\nbuild/\n' > .gitignore
 git init -q && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm sample
-python3 "$HARNESS/apply_harness.py" . > apply.log
+python3 "$HARNESS/apply_harness.py" . --nullaway all --guardrails > apply.log
 ./gradlew -q spotlessApply
 rm apply.log
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm harness
@@ -248,7 +248,7 @@ elif grep -q "::error file=gradle/harness.gradle::" out.log; then pass "integrit
 else fail "integrity check: failed for another reason"; cat out.log; fi
 rm -f out.log
 
-# The move-code skill's OpenRewrite init script, as the project skill gives it to the agent.
+# The move-code skill's OpenRewrite init script, as the skill gives it to the agent.
 tmp=$(mktemp -d)
 cat > "$tmp/move.yml" <<'YAML'
 type: specs.openrewrite.org/v1beta/recipe
@@ -258,12 +258,24 @@ recipeList:
       oldFullyQualifiedTypeName: com.acme.shop.orders.Orders
       newFullyQualifiedTypeName: com.acme.shop.orders.sales.Orders
 YAML
-sed -n '/^   ```groovy$/,/^   ```$/p' .claude/skills/move-code/SKILL.md | sed '1d;$d; s/^   //' > "$tmp/rewrite.gradle"
+sed -n '/^   ```groovy$/,/^   ```$/p' "$REPO/plugins/springboot-architecture/skills/move-code/SKILL.md" | sed '1d;$d; s/^   //' > "$tmp/rewrite.gradle"
 if ./gradlew -q rewriteDryRun --init-script "$tmp/rewrite.gradle" -DmoveRecipe="$tmp/move.yml" > out.log 2>&1 \
   && grep -q "com.acme.shop.orders.sales" build/reports/rewrite/rewrite.patch; then
   pass "move-code: the init script previews the move without changing the build"
 else fail "move-code: the init script dry run failed"; tail -30 out.log; fi
 rm -rf "$tmp" out.log
+
+# A team that adopts some parts gets no formatter, and the build still configures and runs the rules it has.
+partial=$(mktemp -d)
+git archive "$(git rev-list --max-parents=0 HEAD)" | tar -x -C "$partial"
+if (
+  cd "$partial" && git init -q \
+    && python3 "$HARNESS/apply_harness.py" . --areas modules,correctness \
+    && ! grep -q "SpotlessPlugin" gradle/harness.gradle \
+    && ./gradlew harnessCheck
+) > out.log 2>&1; then pass "--areas: no formatter is added, and the rules run"
+else fail "--areas: a formatter was added or the rules failed"; tail -40 out.log; fi
+rm -rf "$partial" out.log
 
 echo
 if [ "$failures" -eq 0 ]; then echo "All Gradle harness checks passed ($DSL DSL)."; else echo "$failures Gradle harness check(s) failed ($DSL DSL)."; exit 1; fi

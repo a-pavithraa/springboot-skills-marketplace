@@ -16,6 +16,7 @@
 #   - changes or deletes an existing rule test (adding a new one is fine)
 #   - changes or deletes a migration that is on the base branch (adding a new one is fine)
 #   - changes or deletes the harness hooks, this script or its workflow, or the verify workflow the harness added
+#   - changes or deletes .claude/harness.lock
 #   - unregisters a harness hook, or narrows when it runs, in .claude/settings.json or .codex/hooks.json
 #   - changes the harness's plugin block in a pom.xml (NullAway, Spotless), or removes a line from .mvn/jvm.config
 #   - changes or deletes gradle/harness.gradle, or stops a Gradle build file applying it
@@ -26,7 +27,7 @@ set -u
 base=${1:?usage: check-protected.sh <base-commit>}
 # A test the team names *ArchRuleTests (see the add-rule skill) or *PropertyTests (a rule over every input, see
 # writing-springboot-tests) holds a rule of its own, and is protected like the harness's.
-rule_tests='CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
+rule_tests='HarnessSupport|CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
 extensions=META-INF/services/org.junit.jupiter.api.extension.Extension
 fork=$(git merge-base "$base" HEAD)
 problems=()
@@ -148,6 +149,8 @@ while IFS=$'\t' read -r status path; do
       problem "$path" "is part of the harness's own enforcement." ;;
     .github/workflows/verify.yml | .github/workflows/harness-verify.yml)
       harness_owned "$fork" "$path" && problem "$path" "runs the build on every pull request, so the gates hold for code nobody ran locally." ;;
+    .claude/harness.lock)
+      [ "$status" = A ] || problem "$path" "lists the files the harness owns, which the file-size check leaves out. Only a rerun of the harness changes it." ;;
     .claude/settings.json | .codex/hooks.json)
       [ -z "$(comm -23 <(hook_entries "$fork" "$path") <(hook_entries HEAD "$path"))" ] \
         || problem "$path" "unregisters a harness hook or narrows when it runs, so agents' changes go unchecked." ;;

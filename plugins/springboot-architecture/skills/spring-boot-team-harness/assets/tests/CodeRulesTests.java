@@ -12,7 +12,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noFields;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMembers;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods;
 import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS;
-import static com.tngtech.archunit.library.freeze.FreezingArchRule.freeze;
+import static {{TEST_PACKAGE}}.HarnessSupport.frozenIfRecorded;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAnnotation;
@@ -30,20 +30,13 @@ import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.domain.JavaParameter;
 import com.tngtech.archunit.core.domain.JavaType;
 import com.tngtech.archunit.core.domain.properties.HasAnnotations;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchCondition;
-import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
-import com.tngtech.archunit.library.freeze.TextFileBasedViolationStore;
-import com.tngtech.archunit.library.freeze.ViolationStore;
 import java.io.IOException;
-import java.io.Reader;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -69,23 +62,9 @@ class CodeRulesTests {
 
     private static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";
 
-    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
+    private static final JavaClasses MAIN = HarnessSupport.main().that(HarnessSupport.HANDWRITTEN);
 
-    private static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
-
-    private static final JavaClasses MAIN = new ClassFileImporter()
-            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-            .importPackages(BASE_PACKAGE)
-            .that(HANDWRITTEN);
-
-    private static final JavaClasses TESTS = new ClassFileImporter()
-            .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
-            .importPackages(BASE_PACKAGE)
-            .that(HANDWRITTEN);
-
-    private static final boolean RECORDING = Boolean.getBoolean("archunit.freeze.store.default.allowStoreCreation");
-
-    private static final Set<String> RECORDED_RULES = recordedRules();
+    private static final JavaClasses TESTS = HarnessSupport.tests().that(HarnessSupport.HANDWRITTEN);
 
     /** junit-platform.properties turns on parallel execution: --parallel-tests, or the team's own setting. */
     private static final boolean PARALLEL = parallelExecution();
@@ -313,6 +292,9 @@ class CodeRulesTests {
     /** Words in a component name that say its value is a credential; matched on whole camelCase words. */
     private static final Set<String> SECRET_WORDS = Set.of("password", "passwd", "secret", "secrets", "apikey",
             "credential", "credentials", "privatekey", "token", "jwt", "authorization", "bearer");
+
+    private static final Set<String> ABOUT_A_SECRET =
+            Set.of("url", "uri", "endpoint", "header", "hint", "type", "name", "id", "expiry", "policy");
 
     private static final Pattern CAMEL_CASE_BOUNDARY = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])|[_-]");
 
@@ -668,7 +650,7 @@ class CodeRulesTests {
                         + "ObjectMappers. Use tools.jackson.databind and tools.jackson.core; annotations stay in "
                         + "com.fasterxml.jackson.annotation")
                 .allowEmptyShould(true))
-                .check(new ClassFileImporter().importPackages(BASE_PACKAGE).that(HANDWRITTEN));
+                .check(HarnessSupport.all().that(HarnessSupport.HANDWRITTEN));
     }
 
     @Test
@@ -1010,7 +992,7 @@ class CodeRulesTests {
                     parameter.getType().getAllInvolvedRawTypes().stream()
                             .filter(type -> type.getPackageName().startsWith(BASE_PACKAGE))
                             .filter(CodeRulesTests::declaresConstraints)
-                            .findFirst()
+                            .min(Comparator.comparing(JavaClass::getName))
                             .ifPresent(constrained -> events.add(SimpleConditionEvent.violated(method,
                                     method.getDescription() + " takes " + constrained.getSimpleName()
                                             + ", which declares constraints, without @Valid")));
@@ -1055,6 +1037,8 @@ class CodeRulesTests {
                                 && !BOXED.contains(field.getRawType().getName()))
                         .map(JavaField::getName)
                         .filter(CodeRulesTests::namesASecret)
+                        // ArchUnit's order changes between runs, and a recorded violation must read the same.
+                        .sorted()
                         .toList();
                 if (!secrets.isEmpty()) {
                     events.add(SimpleConditionEvent.violated(record, record.getDescription()
@@ -1068,12 +1052,21 @@ class CodeRulesTests {
      * A field set only in constructors holds configuration, not state, and so does a @Value field. A field the
      * project marked @PerInstance is per-instance on purpose.
      */
-    /** passwordExpired is a flag, apiKey and accessToken are secrets: the words, joined two at a time, decide. */
+    /**
+     * passwordExpired is a flag, apiKey and accessToken are secrets: the words, joined two at a time, decide. A last
+     * word that names something about the secret, as in tokenUrl or apiKeyHeader, says the value isn't it. An
+     * authorization header is the credential itself.
+     */
     private static boolean namesASecret(String name) {
         List<String> words = Stream.of(CAMEL_CASE_BOUNDARY.split(name))
                 .map(word -> word.toLowerCase(Locale.ROOT))
                 .filter(word -> !word.isEmpty())
                 .toList();
+        if (words.isEmpty()
+                || ABOUT_A_SECRET.contains(words.get(words.size() - 1))
+                        && !(words.contains("authorization") && words.get(words.size() - 1).equals("header"))) {
+            return false;
+        }
         for (int i = 0; i < words.size(); i++) {
             if (SECRET_WORDS.contains(words.get(i))
                     || (i + 1 < words.size() && SECRET_WORDS.contains(words.get(i) + words.get(i + 1)))) {
@@ -1209,42 +1202,6 @@ class CodeRulesTests {
                         .forEach(call -> events.add(SimpleConditionEvent.violated(call, call.getDescription())));
             }
         };
-    }
-
-    /**
-     * Leaves out classes compiled from target/generated-sources or build/generated, such as OpenAPI models and MapStruct
-     * mappers: the generator writes them, so its configuration is where they change. Their class files sit beside the
-     * team's and @Generated isn't kept in bytecode, so they're named from the generated source files.
-     */
-    private static DescribedPredicate<JavaClass> handwritten() {
-        Set<String> generated = Stream.of(Path.of("target/generated-sources"), Path.of("build/generated"))
-                .filter(Files::isDirectory)
-                .flatMap(CodeRulesTests::javaFiles)
-                .map(CodeRulesTests::className)
-                .collect(Collectors.toSet());
-        return DescribedPredicate.describe("are written by hand", type -> {
-            String name = type.getName();
-            return !generated.contains(name.contains("$") ? name.substring(0, name.indexOf('$')) : name);
-        });
-    }
-
-    private static Stream<Path> javaFiles(Path root) {
-        try (Stream<Path> files = Files.walk(root)) {
-            return files.filter(file -> file.toString().endsWith(".java")).toList().stream();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static String className(Path source) {
-        String simpleName = source.getFileName().toString().replaceFirst("\\.java$", "");
-        try {
-            return PACKAGE.matcher(Files.readString(source)).results().findFirst()
-                    .map(found -> found.group(1) + "." + simpleName)
-                    .orElse(simpleName);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 
     private static ArchCondition<JavaMethod> notSleep() {
@@ -1670,70 +1627,6 @@ class CodeRulesTests {
                 || type.isMetaAnnotatedWith("org.springframework.stereotype.Repository");
     }
 
-    private static ArchRule frozenIfRecorded(ArchRule rule) {
-        if (RECORDING || RECORDED_RULES.contains(rule.getDescription())) {
-            return freeze(rule);
-        }
-        return recordedBeforeRewording(rule.getDescription())
-                .<ArchRule>map(recorded -> freeze(rule).persistIn(new StoredAs(recorded)))
-                .orElse(rule);
-    }
-
-    /**
-     * The store keys a rule by its whole description, so rewording a rule's reason in a harness update would orphan
-     * its record and fail on every recorded violation. What the rule checks, the text before "because", still matches.
-     */
-    private static Optional<String> recordedBeforeRewording(String description) {
-        int reason = description.indexOf(", because ");
-        if (reason < 0) {
-            return Optional.empty();
-        }
-        String checks = description.substring(0, reason + ", because ".length());
-        return RECORDED_RULES.stream().filter(recorded -> recorded.startsWith(checks)).findFirst();
-    }
-
-    /** Reads and updates a rule's record under the description it was recorded with. */
-    private record StoredAs(String description, ViolationStore store) implements ViolationStore {
-        StoredAs(String description) {
-            this(description, new TextFileBasedViolationStore());
-        }
-
-        @Override
-        public void initialize(Properties properties) {
-            store.initialize(properties);
-        }
-
-        @Override
-        public boolean contains(ArchRule rule) {
-            return store.contains(rule.as(description));
-        }
-
-        @Override
-        public void save(ArchRule rule, List<String> violations) {
-            store.save(rule.as(description), violations);
-        }
-
-        @Override
-        public List<String> getViolations(ArchRule rule) {
-            return store.getViolations(rule.as(description));
-        }
-    }
-
-    /** The store files each rule under its description, in this properties file. */
-    private static Set<String> recordedRules() {
-        Path index = Path.of("src/test/resources/archunit_store/stored.rules");
-        if (!Files.isRegularFile(index)) {
-            return Set.of();
-        }
-        Properties rules = new Properties();
-        try (Reader reader = Files.newBufferedReader(index)) {
-            rules.load(reader);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return rules.stringPropertyNames();
-    }
-
     private static ArchCondition<JavaClass> notCallTheirOwnProxiedMethods() {
         return new ArchCondition<>(
                 "not call their own @Transactional, @Async, @Cacheable, @Retryable or secured methods") {
@@ -1745,7 +1638,7 @@ class CodeRulesTests {
                     }
                     call.getTarget()
                             .resolveMember()
-                            .flatMap(method -> skippedAnnotation(javaClass, call.getOrigin(), method))
+                            .flatMap(method -> skippedAnnotation(javaClass, call, method))
                             .ifPresent(annotation -> events.add(SimpleConditionEvent.violated(
                                     call,
                                     call.getDescription() + " skips the proxy, so @"
@@ -2061,11 +1954,32 @@ class CodeRulesTests {
         return annotation.substring(annotation.lastIndexOf('.') + 1);
     }
 
-    private static Optional<String> skippedAnnotation(JavaClass owner, JavaCodeUnit caller, JavaMethod method) {
+    /** A call in a lambda of a method that uses a TransactionTemplate, to a method that would only have joined it. */
+    private static boolean joinsATransactionStartedInCode(JavaMethodCall self, JavaMethod callee) {
+        return self.isDeclaredInLambda()
+                && self.getOrigin().getMethodCallsFromSelf().stream()
+                        .anyMatch(call -> call.getTargetOwner()
+                                .isAssignableTo("org.springframework.transaction.support.TransactionOperations"))
+                && TRANSACTIONAL.stream()
+                        .flatMap(type -> callee.tryGetAnnotationOfType(type).stream())
+                        .allMatch(annotation -> joins(annotation, false));
+    }
+
+    /** An overload of an @Async method already runs on the executor when the first one, on the same one, calls it. */
+    private static boolean asyncOverload(JavaCodeUnit caller, JavaMethod callee, String async) {
+        return caller.getName().equals(callee.getName())
+                && caller.tryGetAnnotationOfType(async).map(annotation -> annotation.get("value"))
+                        .equals(callee.tryGetAnnotationOfType(async).map(annotation -> annotation.get("value")));
+    }
+
+    private static Optional<String> skippedAnnotation(JavaClass owner, JavaMethodCall call, JavaMethod method) {
+        JavaCodeUnit caller = call.getOrigin();
         return APPLIED_BY_PROXY.stream()
                 .filter(method::isAnnotatedWith)
                 .filter(annotation ->
-                        !annotation.endsWith(".Transactional") || !joinsTheCallersTransaction(caller, method))
+                        !annotation.endsWith(".Transactional") || !joinsTheCallersTransaction(caller, method)
+                                && !joinsATransactionStartedInCode(call, method))
+                .filter(annotation -> !annotation.endsWith(".Async") || !asyncOverload(caller, method, annotation))
                 .findFirst()
                 .or(() -> method.getModifiers().contains(JavaModifier.PUBLIC)
                         ? APPLIED_BY_PROXY_ON_CLASS.stream().filter(owner::isAnnotatedWith).findFirst()

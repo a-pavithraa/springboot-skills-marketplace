@@ -5,6 +5,7 @@ Run from the repository root:
 """
 
 import importlib.util
+import io
 import json
 import os
 import re
@@ -930,17 +931,28 @@ class CauseTests(unittest.TestCase):
         self.assertEqual(grouped[0]["id"], assess.causes(self.findings[3:5])[0]["id"])
 
     def test_the_brief_lists_causes_with_an_example_and_show_lists_their_findings(self):
-        text = assess.brief(self.report, limit=2)
+        text = assess.brief(self.report, limit=3)
         self.assertIn("2 Time comes from a clock [CodeRulesTests.timeComesFromAClock]: everywhere; orders 1, billing 1",
                       text)
         self.assertIn("    e.g. Module 'modules' depends on non-exposed type Audit", text)
-        self.assertIn("Smaller causes, 3 in all", text)
+        self.assertIn("Smaller causes, 2 in all", text)
         self.assertIn("  ModuleBoundariesTests.internal: 1 causes, 1 findings", text)
         cause = assess.causes(self.findings)[1]["id"]
         self.assertEqual([line.split()[0] for line in assess.show(self.report, cause).splitlines()], ["m1", "m2"])
         self.assertEqual(len(assess.show(self.report, "ModuleBoundariesTests").splitlines()), 3)
         with self.assertRaises(SystemExit):
             assess.show(self.report, "C-nothing")
+
+    def test_the_brief_starts_with_what_can_misbehave_and_leaves_undeclared_modules_for_last(self):
+        runtime = {**finding("CodeRulesTests.transactionsDontWaitOnRemoteCalls", "orders", 1), "area": "correctness"}
+        report = {**self.report, "findings": [*self.findings, runtime], "module_api_declared": False}
+        rules = [line.split("[")[1].split("]")[0] for line in assess.brief(report).splitlines() if line.startswith("C-")]
+        self.assertEqual("CodeRulesTests.transactionsDontWaitOnRemoteCalls", rules[0])
+        self.assertEqual(["ModuleBoundariesTests.internal"] * 2, rules[-2:])
+        boundary = {entry["id"] for entry in assess.causes(report["findings"])
+                    if entry["rule"].startswith("ModuleBoundariesTests.")}
+        self.assertFalse(boundary & set(assess.must_check(report)))
+        self.assertTrue(boundary & set(assess.must_check({**report, "module_api_declared": True})))
 
     def test_the_counts_start_from_causes_since_one_cause_is_one_fix(self):
         self.assertEqual("5 causes behind 7 gate findings, 0 signals, 2 modules.", assess.count_line(self.report))
@@ -1093,11 +1105,75 @@ class ContextStatisticsTests(unittest.TestCase):
             '<testsuite><testcase classname="com.acme.shop.catalog.CatalogTests" name="c" time="0.25"/></testsuite>',
             encoding="utf-8")
         timed = assess.test_times(root)
-        self.assertEqual(timed["test_seconds"], 1003.25)
+        self.assertEqual((timed["tests"], timed["test_seconds"]), (3, 1003.25))
         self.assertEqual(timed["slowest_classes"], [{"class": "OrderTests", "seconds": 1003.0},
                                                     {"class": "CatalogTests", "seconds": 0.25}])
-        self.assertIn("the test methods took 1003.2 s (slowest classes: OrderTests 1003.0 s, CatalogTests 0.2 s)",
+        self.assertIn("3 test methods took 1003.2 s (slowest classes: OrderTests 1003.0 s, CatalogTests 0.2 s)",
                       assess.measured_text({"status": "complete", "cache_misses": 1, "hits": 0, "note": "", **timed}))
+
+    def test_the_suite_is_measured_without_the_harness_in_it(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        write(root, {"pom.xml": "<project/>", "src/main/java/com/acme/App.java":
+                     "package com.acme;\n@SpringBootApplication\nclass App {}\n"})
+        for command in (["git", "init", "-q"], ["git", "add", "-A"],
+                        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"]):
+            subprocess.run(command, cwd=root, check=True)
+        seen = []
+
+        def gates(target, base, log):
+            (target / "installed-by-the-harness").touch()
+            return [], "", ""
+
+        def measured(target):
+            seen.append((target / "installed-by-the-harness").exists())
+            return {"not_run": "stub"}
+
+        for flags in (["--measure-contexts"], ["--measure-contexts", "--no-build"]):
+            with self.subTest(flags=flags), mock.patch.object(assess, "assess_gates", gates), \
+                    mock.patch.object(assess, "measure_contexts", measured), \
+                    mock.patch.object(sys, "argv", ["assess.py", str(root), "--out", str(root / "out"), *flags]), \
+                    mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+                assess.main()
+        self.assertEqual(seen, [False, False])
+
+    def test_a_suite_without_containers_or_contexts_is_timed_without_docker(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        write(root, {"pom.xml": "<project/>", "mvnw": "", "src/test/java/com/acme/PlainTests.java": "class PlainTests {}",
+                     "target/surefire-reports/TEST-com.acme.PlainTests.xml":
+                         '<testsuite><testcase classname="com.acme.PlainTests" name="a" time="0.5"/>'
+                         '<testcase classname="com.acme.PlainTests" name="b" time="0"><skipped/></testcase>'
+                         '<testcase classname="com.acme.CodeRulesTests" name="c" time="2"/></testsuite>'})
+        done = subprocess.CompletedProcess([], 0, "BUILD SUCCESS", "")
+        with mock.patch.object(assess.shutil, "which", return_value=None), \
+                mock.patch.object(assess, "run", return_value=done):
+            measured = assess.measure_contexts(root)
+            self.assertEqual((measured["tests"], measured["harness_seconds"], measured["cache_misses"]), (2, 2.0, 0))
+            self.assertIn("2 test methods took 2.5 s", assess.measured_text(measured))
+            write(root, {"src/test/java/com/acme/BuildSetupTests.java": '"spring-boot-testcontainers"'})
+            self.assertFalse(assess.uses_containers(root))
+            write(root, {"src/test/java/com/acme/DbTests.java": "import org.testcontainers.containers.X;"})
+            self.assertIn("Docker", assess.measure_contexts(root)["not_run"])
+
+    def test_starts_are_counted_without_cache_statistics(self):
+        measured = assess.context_statistics([("console", "Started OrderTests in 2.34 seconds (process running for 3)\n"
+                                                          "Container postgres:18 started in PT3.5S")])
+        self.assertEqual((measured["cache_misses"], measured["load_seconds"], measured["container_seconds"]),
+                         (None, 2.34, 3.5))
+        self.assertIn("1 context starts logged", assess.measured_text(measured))
+
+    def test_null_checks_are_assessed_though_an_install_leaves_them_out(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        plain = "<project><properties><java.version>25</java.version></properties></project>"
+        for pom, expected in ((plain, ["--nullaway", "all"]),
+                              (plain.replace("25", "17"), []),
+                              (plain.replace("</project>", "<arg>-XepOpt:NullAway:OnlyNullMarked=true</arg></project>"),
+                               [])):
+            with self.subTest(pom=pom):
+                write(root, {"pom.xml": pom})
+                self.assertEqual(assess.null_checks(root), expected)
 
     def test_maven_output_redirected_to_files_is_read_too(self):
         root = Path(tempfile.mkdtemp())
@@ -1290,6 +1366,52 @@ class CheckTests(unittest.TestCase):
         self.assertIn("unknown item W-nothere", lines[0])
 
 
+class PartialInstallCheckTests(unittest.TestCase):
+    def test_a_rule_that_did_not_run_proves_nothing_fixed(self):
+        broken = finding("ModuleBoundariesTests.cycle", "orders", 1)
+        previous = report_of([broken], {"orders": 1})
+        item = previous["work_items"][0]["id"]
+        now = {**report_of([], {"orders": 1}), "gates_run": ["CodeRulesTests.timeComesFromAClock"]}
+        passed, lines = assess.check(now, previous, [item])
+        self.assertFalse(passed)
+        self.assertIn("INCONCLUSIVE", lines[0])
+        self.assertTrue(assess.check({**now, "gates_run": ["ModuleBoundariesTests"]}, previous, [item])[0])
+
+    def test_a_harnessed_project_whose_lock_git_ignores_is_assessed_by_every_rule(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        write(root, {"pom.xml": "<project><properties><java.version>25</java.version></properties></project>",
+                     "mvnw": "", ".gitignore": ".claude/\n", "src/main/java/com/acme/App.java":
+                     "package com.acme;\n@SpringBootApplication\nclass App {}\n"})
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        installer = [sys.executable, str(SCRIPT.with_name("apply_harness.py")), str(root), "--areas", "correctness"]
+        self.assertIn("git add -f .claude/harness.lock",
+                      subprocess.run(installer, capture_output=True, text=True, encoding="utf-8").stdout)
+        rules = root / "src/test/java/com/acme/CodeRulesTests.java"
+        rules.write_text(rules.read_text(encoding="utf-8") + "// formatted\n", encoding="utf-8")
+        shutil.rmtree(root / ".claude")
+        run = assess.run
+        with mock.patch.object(assess, "run", side_effect=lambda command, *rest: run(command, *rest)
+                               if "apply_harness.py" in " ".join(command) else subprocess.CompletedProcess([], 1, "", "")):
+            assess.assess_gates(root, "com.acme", root / "build.log")
+        ran = assess.gates_run(root)
+        for rule in ("CodeRulesTests.springBootTestsShareOneConfiguration", "DesignRulesTests.parameterListsStayShort",
+                     "CodeRulesTests.recordsKeepSecretsOutOfToString", "NullAway"):
+            self.assertIn(rule, ran)
+
+    def test_a_partial_install_is_assessed_by_every_rule(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        write(root, {"pom.xml": "<project><properties><java.version>17</java.version></properties></project>", "mvnw": "",
+                     "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests {}"})
+        failed = subprocess.CompletedProcess([], 1, "", "stop here")
+        with mock.patch.object(assess, "run", return_value=failed) as ran:
+            assess.assess_gates(root, "com.acme", root / "build.log")
+        command = ran.call_args_list[0].args[0]
+        self.assertIn("design,correctness,tests,determinism,observability", command)
+        self.assertIn("--no-observability", command)
+
+
 class CatalogTests(unittest.TestCase):
 
     def test_rule_methods_read_as_sentences(self):
@@ -1391,7 +1513,7 @@ class ApplyPanelTests(unittest.TestCase):
         # The same verdict reaches every place a cause is offered: Fix first, What the agent checked, the cards.
         for first in ([], [{"item": guard, "why": "x"}, {"item": wrong, "why": "y"}]):
             page = assess.render(report, {"checked": checked, "first": first})
-            self.assertNotIn('data-full="/fix-audit', page)
+            self.assertNotIn('data-full="/springboot-architecture:fix-audit', page)
             self.assertIn("No fixes recommended: 2 ruled out.", page)
             boxes = re.findall(r'<input type="checkbox" value="C-[^"]*"[^>]*>', page)
             self.assertEqual(2, len(boxes))
@@ -1616,13 +1738,13 @@ class ApplyPanelTests(unittest.TestCase):
             # Nothing to fix, so it can't be ticked into a /fix-audit command.
             self.assertIn(f'<input type="checkbox" value="{cause}" disabled title="Ruled out: nothing to fix" ', page)
             # Fix first offers no command for it either, even when the agent ranked it first.
-            self.assertNotIn(f'data-full="/fix-audit', page)
+            self.assertNotIn('data-full="/springboot-architecture:fix-audit', page)
             (folder / "conclusions.json").write_text(json.dumps(
                 {**conclusions, "first": [], "checked": [{"id": cause, "verdict": "false-positive", "why": "A test clock.",
                                                           "where": "src/A.java"}]}), encoding="utf-8")
             subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
             page = (folder / "report.html").read_text(encoding="utf-8")
-            self.assertNotIn(f'data-full="/fix-audit', page)
+            self.assertNotIn('data-full="/springboot-architecture:fix-audit', page)
             self.assertIn('<p class="lead">No fixes recommended: 1 ruled out. '
                           '<a href="#causes?review=ruled-out">See the evidence</a>.</p>', page)
             (folder / "conclusions.json").write_text(json.dumps(
@@ -1691,7 +1813,7 @@ class FoundProblemTests(unittest.TestCase):
                 self.assertIn(f"<h2>Deleting loses {name}</h2>", card)
                 self.assertIn("Where: src/A.java:1 (at commit abc)", card)
             self.assertIn("How to verify: Other pets stay.", page)
-            self.assertEqual({self.cause}, set(re.findall(r'data-full="/fix-audit \S+ ([^"]+)"', page)))
+            self.assertEqual({self.cause}, set(re.findall(r'data-full="/springboot-architecture:fix-audit \S+ ([^"]+)"', page)))
 
     def test_a_found_bug_that_is_a_causes_bug_counts_once(self):
         page = self.page(self.conclusions([self.problem("D-1", cause=self.cause)], ["D-1"]))

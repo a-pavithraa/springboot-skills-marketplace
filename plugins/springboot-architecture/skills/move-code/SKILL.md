@@ -14,22 +14,24 @@ Don't move Java files by hand or with text edits: imports and references in othe
    name: local.Move
    recipeList:
      - org.openrewrite.java.ChangeType:          # one class
-         oldFullyQualifiedTypeName: {{BASE_PACKAGE}}.orders.internal.Discounts
-         newFullyQualifiedTypeName: {{BASE_PACKAGE}}.catalog.internal.Discounts
+         oldFullyQualifiedTypeName: com.example.app.orders.internal.Discounts
+         newFullyQualifiedTypeName: com.example.app.catalog.internal.Discounts
      # or, for a whole package and its subpackages:
      # - org.openrewrite.java.ChangePackage:
-     #     oldPackageName: {{BASE_PACKAGE}}.orders.internal
-     #     newPackageName: {{BASE_PACKAGE}}.orders.pricing
+     #     oldPackageName: com.example.app.orders.internal
+     #     newPackageName: com.example.app.orders.pricing
      #     recursive: true
    ```
-<!-- maven:begin -->
+On Maven:
+
 3. Preview, and read the patch in `target/rewrite/rewrite.patch` before applying it:
    ```bash
    ./mvnw -q org.openrewrite.maven:rewrite-maven-plugin:6.46.1:dryRun -Drewrite.configLocation=$TMPDIR/move.yml -Drewrite.activeRecipes=local.Move
    ```
 4. Apply it with the same command and goal `run` instead of `dryRun`.
-<!-- maven:end -->
-<!-- gradle:begin -->
+
+On Gradle:
+
 3. Write an init script next to the recipe, `$TMPDIR/rewrite.gradle`, so the build files stay unchanged:
    ```groovy
    initscript {
@@ -49,7 +51,7 @@ Don't move Java files by hand or with text edits: imports and references in othe
    ./gradlew -q rewriteDryRun --init-script $TMPDIR/rewrite.gradle -DmoveRecipe=$TMPDIR/move.yml
    ```
 4. Apply it with the same command and task `rewriteRun` instead of `rewriteDryRun`.
-<!-- gradle:end -->
+
 5. Find what the recipe can't see: `git grep -n '<old fully qualified name>'`. A class name inside a Java string literal is not updated. Change each hit only if it names the moved type.
-6. Run `{{VERIFY}}`. A compile error naming a type from the old package means the moved class used package-private code there: move that code with it (move the whole package instead), or make it reachable on purpose. The module-boundary test reports a move that crosses a module boundary.
+6. Run `./mvnw verify` (`./gradlew build` on Gradle). A compile error naming a type from the old package means the moved class used package-private code there: move that code with it (move the whole package instead), or make it reachable on purpose. The module-boundary test reports a move that crosses a module boundary.
 7. Commit the move on its own, with no other edits, so the review is mechanical and `git log --follow` keeps the file's history.

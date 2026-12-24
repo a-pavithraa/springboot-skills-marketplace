@@ -248,7 +248,8 @@ class MainTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
-        self.pom = '<project><arg>-Xplugin:ErrorProne -XepOpt:NullAway:JSpecifyMode=true</arg></project>\n'
+        self.pom = ('<project><arg>-Xplugin:ErrorProne -XepOpt:NullAway:JSpecifyMode=true</arg>'
+                    '<plugin><artifactId>spotless-maven-plugin</artifactId></plugin></project>\n')
         (self.project / "pom.xml").write_text(self.pom, encoding="utf-8")
         package = self.project / "src/main/java/com/acme/audit"
         package.mkdir(parents=True)
