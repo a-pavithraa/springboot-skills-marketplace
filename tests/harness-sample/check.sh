@@ -188,6 +188,37 @@ public class Dispatch {
     }
 }
 JAVA
+cat > src/main/java/com/acme/shop/orders/Tracking.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Service
+@Transactional
+public class Tracking {
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void follow(Dispatch dispatch) {
+        dispatch.send();
+    }
+
+    @Transactional(propagation = Propagation.NEVER)
+    public void locate(Dispatch dispatch) {
+        dispatch.send();
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void confirm(TransactionTemplate transactions, Dispatch dispatch) {
+        transactions.executeWithoutResult(status -> dispatch.send());
+    }
+
+    public void stop(Dispatch dispatch) {
+        dispatch.send();
+    }
+}
+JAVA
 cat > src/main/java/com/acme/shop/orders/Labels.java <<'JAVA'
 package com.acme.shop.orders;
 
@@ -211,9 +242,13 @@ JAVA
 cat > src/main/java/com/acme/shop/orders/Parcel.java <<'JAVA'
 package com.acme.shop.orders;
 
+import jakarta.persistence.AttributeConverter;
+import jakarta.persistence.Converter;
 import jakarta.persistence.Entity;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.ManyToOne;
+import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
 @Entity
@@ -226,8 +261,60 @@ public class Parcel {
 
     Size size = Size.SMALL;
 
+    Set<Size> sizes = Set.of();
+
+    Grade grade = Grade.FIRST;
+
+    Set<Grade> grades = Set.of();
+
+    @Enumerated
+    Grade firstGrade = Grade.FIRST;
+
     public enum Size {
         SMALL
+    }
+
+    public enum Grade {
+        FIRST
+    }
+
+    @Converter(autoApply = true)
+    static class GradeConverter implements AttributeConverter<Grade, String> {
+        @Override
+        public String convertToDatabaseColumn(Grade grade) {
+            return grade.name();
+        }
+
+        @Override
+        public Grade convertToEntityAttribute(String name) {
+            return Grade.valueOf(name);
+        }
+    }
+
+    @Converter(autoApply = true)
+    static class GradesConverter implements AttributeConverter<Set<Grade>, String> {
+        @Override
+        public String convertToDatabaseColumn(Set<Grade> grades) {
+            return "";
+        }
+
+        @Override
+        public Set<Grade> convertToEntityAttribute(String names) {
+            return Set.of();
+        }
+    }
+
+    @Converter
+    static class SizeConverter implements AttributeConverter<Size, String> {
+        @Override
+        public String convertToDatabaseColumn(Size size) {
+            return size.name();
+        }
+
+        @Override
+        public Size convertToEntityAttribute(String name) {
+            return Size.valueOf(name);
+        }
     }
 }
 JAVA
@@ -393,6 +480,11 @@ public class Ledger {
         journal();
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void settleLater() {
+        post();
+    }
+
     @Transactional
     public void post() {}
 
@@ -406,7 +498,7 @@ public class Ledger {
 }
 JAVA
 "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-for caller in close audit reverse correct reopen archive; do
+for caller in close audit reverse correct reopen archive settleLater; do
   if grep -qE "Ledger\.$caller\([^)]*\)> calls method" out.log; then pass "CodeRulesTests: Ledger.$caller skips the callee's proxy"
   else fail "CodeRulesTests: Ledger.$caller's self-call was not reported"; fi
 done
@@ -424,12 +516,24 @@ for case in "RestClient.builder()" "which makes a remote call, inside a transact
     "Field <com.acme.shop.orders.ReportController.db> has type <javax.sql.DataSource>"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
+for field in size sizes firstGrade; do
+  if grep -qF "Parcel.$field> stores the enum by position" out.log; then pass "CodeRulesTests: Parcel.$field is stored by position"
+  else fail "CodeRulesTests: Parcel.$field was not reported"; fi
+done
+if grep -qE "Parcel\.(grade|grades)> stores the enum" out.log; then fail "CodeRulesTests: an enum with an autoApply converter was rejected"
+else pass "CodeRulesTests: an enum, and a set of them, with an autoApply converter pass"; fi
 if grep -qF "ClockConfig" out.log; then fail "CodeRulesTests: the Clock bean in a @Configuration class was rejected"
 else pass "CodeRulesTests: a @Configuration class may build the Clock bean"; fi
 if grep "Shipping.resend(" out.log | grep -qF "Dispatch.send()"; then pass "CodeRulesTests: a remote call inside a TransactionTemplate callback"
 else fail "CodeRulesTests: a remote call inside a TransactionTemplate callback was not reported"; fi
 if grep "Shipping.resend(" out.log | grep -qF "RestClient"; then fail "CodeRulesTests: a remote call before the TransactionTemplate was rejected"
 else pass "CodeRulesTests: a remote call before the TransactionTemplate passes"; fi
+if grep -qE "Tracking\.(follow|locate)\(" out.log; then fail "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method was rejected"
+else pass "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method passes, on a @Transactional class too"; fi
+for inside in confirm stop; do
+  if grep -qF "Tracking.$inside(" out.log; then pass "CodeRulesTests: Tracking.$inside makes a remote call inside a transaction"
+  else fail "CodeRulesTests: Tracking.$inside's remote call was not reported"; fi
+done
 if grep -qF "Shipping.track(" out.log; then fail "CodeRulesTests: a remote call in a lambda above the TransactionTemplate was rejected"
 else pass "CodeRulesTests: a remote call in a lambda above the TransactionTemplate passes"; fi
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
@@ -467,6 +571,35 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("shop.carrier")
 record CarrierProperties(
         @NotBlank String url, String webhookSecret, String apiKey, String accessToken, String authorizationHeader) {}
+JAVA
+cat > src/main/java/com/acme/shop/orders/CarrierLogins.java <<'JAVA'
+package com.acme.shop.orders;
+
+class CarrierLogins {
+    record Masked(String user, String secret) {
+        @Override
+        public String toString() {
+            return "Masked[user=" + user + "]";
+        }
+    }
+
+    record Printed(String user, String secret) {
+        @Override
+        public String toString() {
+            return "Printed[user=" + user + ", secret=" + secret + "]";
+        }
+    }
+
+    record Generated(String user, String value) {}
+
+    record MaskedLogin(String url, Masked credentials) {}
+
+    record PrintedLogin(String url, Printed credentials) {}
+
+    record GeneratedLogin(String url, Generated credentials) {}
+
+    record NextPage(String query, String nextPageToken) {}
+}
 JAVA
 cat > src/main/java/com/acme/shop/orders/Throttle.java <<'JAVA'
 package com.acme.shop.orders;
@@ -558,6 +691,12 @@ for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Thrott
     "generated toString that prints accessToken, apiKey, authorizationHeader, webhookSecret" "takes ReturnRequest, which declares constraints, without @Valid"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
+for login in PrintedLogin GeneratedLogin; do
+  if grep -qF "CarrierLogins\$$login> has a generated toString that prints credentials" out.log; then pass "CodeRulesTests: $login prints its credentials"
+  else fail "CodeRulesTests: $login was not reported"; fi
+done
+if grep -qE 'CarrierLogins\$(MaskedLogin|NextPage)>' out.log; then fail "CodeRulesTests: a type that masks itself or a page token was rejected"
+else pass "CodeRulesTests: a component whose own toString leaves the secret out, and a page token, pass"; fi
 if grep -qF "Ledger.named()" out.log; then fail "CodeRulesTests: a @Transactional that names its manager was rejected"
 else pass "CodeRulesTests: a @Transactional that names its manager passes"; fi
 if grep -qF "Ledger.jakarta()> uses jakarta.transaction.Transactional, which can't name a manager" out.log; then pass "CodeRulesTests: jakarta.transaction.Transactional beside two DataSources"
@@ -2087,7 +2226,10 @@ package com.acme.shop.support;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("shop.support")
-public record SupportSettings(int maxOpen, int unreadLimit, String mode, Retry retry, Retry backup) {
+public record SupportSettings(
+        int maxOpen, int unreadLimit, String mode, Retry retry, Retry backup, String helpUrl, Desk desk) {
+    public record Desk(String openingHours, int unreadSeats) {}
+
     public record Retry(int attempts, int unreadDelay) {}
 }
 JAVA
@@ -2329,16 +2471,20 @@ class TicketController {
     }
 }
 JAVA
+mkdir -p src/main/resources/templates
+cat > src/main/resources/templates/support.html <<'HTML'
+<a th:href="${@supportSettings.helpUrl}">Help</a> <p th:text="${settings.desk().openingHours()}"></p> <p>unreadSeats</p>
+HTML
 if "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   fail "UnusedCodeTests: features wired up halfway passed"
 else
-  for half in SupportSettings.unreadLimit 'SupportSettings\$Retry.unreadDelay' Ticket.dueDate Ticket.escalated TicketStatus.WAITING; do
+  for half in SupportSettings.unreadLimit 'SupportSettings\$Retry.unreadDelay' 'SupportSettings\$Desk.unreadSeats' Ticket.dueDate Ticket.escalated TicketStatus.WAITING; do
     if grep -q "Field <com.acme.shop.support.$half>" out.log; then pass "UnusedCodeTests: $half is wired up halfway"
     else fail "UnusedCodeTests: $half wasn't reported"; tail -40 out.log; fi
   done
   wired=$(grep -o 'Field <com.acme.shop.support.[^>]*>' out.log | sort -u | wc -l)
-  if [ "$wired" -eq 5 ]; then pass "UnusedCodeTests: a seeded, generated or mapped column, a status a query or another system sets, a key a condition names and a flag the code checks pass"
-  else fail "UnusedCodeTests: reported $wired members, not 5"; grep 'Field <' out.log | sort -u; fi
+  if [ "$wired" -eq 6 ]; then pass "UnusedCodeTests: a setting a template reads, a seeded, generated or mapped column, a status a query or another system sets, a key a condition names and a flag the code checks pass"
+  else fail "UnusedCodeTests: reported $wired members, not 6"; grep 'Field <' out.log | sort -u; fi
   # baseline.py matches the recorded text, so a type two settings share must be named the same way on every run.
   if grep -qF "shop.support.backup.unread-delay is bound and nothing reads it" out.log; then pass "UnusedCodeTests: a shared settings type is reported under its first key"
   else fail "UnusedCodeTests: a shared settings type was reported under another key"; grep 'unread-delay' out.log | sort -u; fi
@@ -2495,13 +2641,37 @@ class LeakyTests {
     void logsAJsonBodyWithoutItsToken() {
         log.info("sent {}", "{\"token\":null}");
     }
+
+    @org.junit.jupiter.api.Test
+    void logsAnEmailAndAPassword() {
+        log.info("signed in {}", "person@example.com password=example");
+    }
+
+    @org.junit.jupiter.api.Test
+    void logsTwoLines() {
+        log.info("first {}", "person@example.com");
+        log.info("second {}", "password=example");
+    }
+
+    @org.junit.jupiter.api.Test
+    void logsAPageToken() {
+        log.info("page {}", "nextPageToken=abc page_token=abc");
+    }
+
+    @org.junit.jupiter.api.Test
+    void logsATokenBesideAPageToken() {
+        log.info("page {}", "nextPageToken=abc&token=abc");
+    }
 }
 JAVA
 expect_failures test -Dtest=LeakyTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "LogLeakCheck: email in a log line" 'LeakyTests.logsAnEmail.* logged an email address' \
   "LogLeakCheck: password in a JSON body" 'LeakyTests.logsAJsonBody.* logged a credential' \
   "LogLeakCheck: a secret joined into the message stays out of the failure" 'they are: \(left out: the value is joined into the message\)' \
-  "LogLeakCheck: a null token in a JSON body is no leak" 'Tests run: 4, Failures: 3, Errors: 0'
+  "LogLeakCheck: a null token in a JSON body and a page token are no leaks" 'Tests run: 8, Failures: 6, Errors: 0' \
+  "LogLeakCheck: every kind in one line" 'logsAnEmailAndAPassword.* logged a credential and an email address' \
+  "LogLeakCheck: every leaking line of a test" 'they are: second \{\}' \
+  "LogLeakCheck: a token beside a page token" 'logsATokenBesideAPageToken.* logged a credential'
 
 perl -pi -e 's|return catalog|new IllegalStateException().printStackTrace();\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: printStackTrace" 'printStackTrace' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false

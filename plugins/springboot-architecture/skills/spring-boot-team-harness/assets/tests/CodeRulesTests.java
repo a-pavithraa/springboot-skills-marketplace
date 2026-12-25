@@ -28,6 +28,7 @@ import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.domain.JavaParameter;
+import com.tngtech.archunit.core.domain.JavaParameterizedType;
 import com.tngtech.archunit.core.domain.JavaType;
 import com.tngtech.archunit.core.domain.properties.HasAnnotations;
 import com.tngtech.archunit.lang.ArchCondition;
@@ -285,6 +286,8 @@ class CodeRulesTests {
 
     private static final String VALID = "jakarta.validation.Valid";
 
+    private static final Set<String> CONVERTED_TYPES = convertedTypes();
+
     /** Request parameters Spring binds from the body, and validates only when the parameter is @Valid. */
     private static final List<String> BOUND_FROM_THE_BODY = List.of(
             "org.springframework.web.bind.annotation.RequestBody", "org.springframework.web.bind.annotation.RequestPart");
@@ -327,6 +330,9 @@ class CodeRulesTests {
 
     /** Spring's Propagation and Jakarta's TxType values that run inside the caller's transaction. */
     private static final Set<String> JOINING_PROPAGATIONS = Set.of("REQUIRED", "SUPPORTS", "MANDATORY");
+
+    /** The values that ask for no transaction: Spring suspends the caller's, or refuses to run inside one. */
+    private static final Set<String> NO_TRANSACTION = Set.of("NOT_SUPPORTED", "NEVER");
 
     private static final String PRIMARY = "org.springframework.context.annotation.Primary";
 
@@ -1025,16 +1031,14 @@ class CodeRulesTests {
         return new ArchCondition<>("not print a secret component in the generated toString") {
             @Override
             public void check(JavaClass record, ConditionEvents events) {
-                Optional<JavaMethod> toString = record.tryGetMethod("toString");
-                if (toString.isEmpty()
-                        || !toString.get().getModifiers().contains(JavaModifier.FINAL)
-                        || !toString.get().getAccessesFromSelf().isEmpty()) {
+                if (record.tryGetMethod("toString").filter(CodeRulesTests::generatedForARecord).isEmpty()) {
                     return;
                 }
                 List<String> secrets = record.getFields().stream()
                         .filter(field -> !field.getModifiers().contains(JavaModifier.STATIC))
                         .filter(field -> !field.getRawType().isPrimitive()
-                                && !BOXED.contains(field.getRawType().getName()))
+                                && !BOXED.contains(field.getRawType().getName())
+                                && !leavesItsSecretsOut(field.getRawType()))
                         .map(JavaField::getName)
                         .filter(CodeRulesTests::namesASecret)
                         // ArchUnit's order changes between runs, and a recorded violation must read the same.
@@ -1052,10 +1056,24 @@ class CodeRulesTests {
      * A field set only in constructors holds configuration, not state, and so does a @Value field. A field the
      * project marked @PerInstance is per-instance on purpose.
      */
+    private static boolean generatedForARecord(JavaMethod toString) {
+        return toString.getModifiers().contains(JavaModifier.FINAL) && toString.getAccessesFromSelf().isEmpty();
+    }
+
+    /** A type of this project whose own toString reads no member named like a secret: the record prints that text. */
+    private static boolean leavesItsSecretsOut(JavaClass type) {
+        return MAIN.contain(type.getName())
+                && type.tryGetMethod("toString")
+                        .filter(toString -> !generatedForARecord(toString))
+                        .filter(toString -> toString.getAccessesFromSelf().stream()
+                                .noneMatch(access -> access.getTargetOwner().equals(type) && namesASecret(access.getName())))
+                        .isPresent();
+    }
+
     /**
      * passwordExpired is a flag, apiKey and accessToken are secrets: the words, joined two at a time, decide. A last
      * word that names something about the secret, as in tokenUrl or apiKeyHeader, says the value isn't it. An
-     * authorization header is the credential itself.
+     * authorization header is the credential itself, and a page token only says where the next page starts.
      */
     private static boolean namesASecret(String name) {
         List<String> words = Stream.of(CAMEL_CASE_BOUNDARY.split(name))
@@ -1068,6 +1086,9 @@ class CodeRulesTests {
             return false;
         }
         for (int i = 0; i < words.size(); i++) {
+            if (words.get(i).equals("token") && i > 0 && words.get(i - 1).equals("page")) {
+                continue;
+            }
             if (SECRET_WORDS.contains(words.get(i))
                     || (i + 1 < words.size() && SECRET_WORDS.contains(words.get(i) + words.get(i + 1)))) {
                 return true;
@@ -1801,11 +1822,16 @@ class CodeRulesTests {
                 && call.getName().startsWith("execute");
     }
 
+    /** By its own annotation, or for a public method without one by its class's. */
     private static boolean transactional(JavaMethod method) {
-        Predicate<String> annotated = name -> method.isAnnotatedWith(name)
-                || (method.getModifiers().contains(JavaModifier.PUBLIC) && method.getOwner().isAnnotatedWith(name));
-        return annotated.test("org.springframework.transaction.annotation.Transactional")
-                || annotated.test("jakarta.transaction.Transactional");
+        return TRANSACTIONAL.stream().anyMatch(type -> {
+            Optional<? extends JavaAnnotation<?>> declared =
+                    method.isAnnotatedWith(type) || !method.getModifiers().contains(JavaModifier.PUBLIC)
+                            ? method.tryGetAnnotationOfType(type)
+                            : method.getOwner().tryGetAnnotationOfType(type);
+            return declared.filter(annotation -> propagation(annotation).filter(NO_TRANSACTION::contains).isEmpty())
+                    .isPresent();
+        });
     }
 
     /** A call on Spring's or the JDK's HTTP clients, an HTTP interface, or an AWS SDK client. */
@@ -1893,6 +1919,7 @@ class CodeRulesTests {
                         || field.getModifiers().contains(JavaModifier.STATIC)
                         || field.getModifiers().contains(JavaModifier.TRANSIENT)
                         || CONVERTED.stream().anyMatch(field::isAnnotatedWith)
+                        || convertedByItsType(field)
                         || field.getType().getAllInvolvedRawTypes().stream().noneMatch(JavaClass::isEnum)) {
                     return;
                 }
@@ -1906,6 +1933,26 @@ class CodeRulesTests {
                 }
             }
         };
+    }
+
+    /** JPA leaves out a field with @Enumerated, whatever converter its type has. */
+    private static boolean convertedByItsType(JavaField field) {
+        return CONVERTED_TYPES.contains(field.getType().getName())
+                && !field.isAnnotatedWith("jakarta.persistence.Enumerated");
+    }
+
+    /** The type arguments of each @Converter(autoApply = true), which JPA uses for every field of that type. */
+    private static Set<String> convertedTypes() {
+        return MAIN.stream()
+                .filter(type -> type.tryGetAnnotationOfType("jakarta.persistence.Converter")
+                        .flatMap(annotation -> annotation.get("autoApply"))
+                        .filter(Boolean.TRUE::equals)
+                        .isPresent())
+                .flatMap(type -> Stream.concat(type.getInterfaces().stream(), type.getSuperclass().stream()))
+                .filter(JavaParameterizedType.class::isInstance)
+                .flatMap(type -> ((JavaParameterizedType) type).getActualTypeArguments().stream())
+                .map(JavaType::getName)
+                .collect(Collectors.toSet());
     }
 
     /** Empty when the attribute isn't set and its default can't be read, which for these means the default. */
@@ -1933,13 +1980,20 @@ class CodeRulesTests {
     }
 
     private static boolean joins(JavaAnnotation<?> annotation, boolean callerReadOnly) {
-        String propagation = annotation.getRawType().getName().equals(TRANSACTIONAL.get(0)) ? "propagation" : "value";
         boolean onlyJoinsOrReads = annotation.getProperties().keySet().stream()
                 .filter(name -> annotation.tryGetExplicitlyDeclaredProperty(name).isPresent())
-                .allMatch(name -> name.equals(propagation) || name.equals("readOnly"));
+                .allMatch(name -> name.equals(propagationAttribute(annotation)) || name.equals("readOnly"));
         return onlyJoinsOrReads
-                && enumValue(annotation, propagation).map(JOINING_PROPAGATIONS::contains).orElse(true)
+                && propagation(annotation).map(JOINING_PROPAGATIONS::contains).orElse(true)
                 && (!callerReadOnly || readOnly(readOnlyFlag(annotation)));
+    }
+
+    private static Optional<String> propagation(JavaAnnotation<?> annotation) {
+        return enumValue(annotation, propagationAttribute(annotation));
+    }
+
+    private static String propagationAttribute(JavaAnnotation<?> annotation) {
+        return annotation.getRawType().getName().equals(TRANSACTIONAL.get(0)) ? "propagation" : "value";
     }
 
     private static Optional<Object> readOnlyFlag(JavaAnnotation<?> annotation) {
