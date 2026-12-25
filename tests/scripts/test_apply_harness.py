@@ -2289,6 +2289,8 @@ class ApplyHarnessTests(unittest.TestCase):
                     step, "        run: |\n          cd payments\n          ./mvnw -B test\n"),
                 "tests left out in the same block": ci.replace(
                     step, "        run: |\n          ./mvnw -B test\n          exit 0\n"),
+                "flags in an environment variable": ci.replace(
+                    job, "    env:\n      MAVEN_ARGS: -DskipTests\n" + job),
                 "a job another one can hold back": ci.replace(job, "    needs: lint\n" + job),
                 "only a step's name": ci.replace("name: Test", "name: ./mvnw test").replace(step, "        run: echo\n"),
         }.items():

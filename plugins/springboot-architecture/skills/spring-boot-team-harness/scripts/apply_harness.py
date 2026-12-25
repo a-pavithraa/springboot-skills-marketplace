@@ -818,6 +818,8 @@ TEST_COMMAND = re.compile(rf"[\s-]*(?:run\s*:\s*)?(?:\./)?mvnw?{QUIET_FLAGS}\s+t
 # On a step, its job or the workflow: a pull request may not run the command (a job that needs a skipped one is skipped
 # too), may pass when it fails, or runs it somewhere else.
 MAY_NOT_COUNT = re.compile(r"[\s-]*(?:if|needs|continue-on-error|working-directory|defaults)\s*:")
+# Flags the command doesn't show.
+FLAGS_ELSEWHERE = re.compile(r"\bMAVEN_(?:ARGS|CONFIG)\b|\bMAVEN_OPTS\b.*-D")
 # A command's flags on the lines under it, after a backslash or in a folded block.
 MORE_FLAGS = re.compile(r"[ \t]*\\?\n[ \t]+(?=--?[A-Za-z])")
 
@@ -860,9 +862,10 @@ def runs_gates(workflow: str, gradle: bool, folder: str, tests_are_enough: bool 
     counts too, for a project at the repository's root."""
     workflow = MORE_FLAGS.sub(" ", YAML_COMMENT.sub("", workflow))
     lines = [line for line in workflow.splitlines() if line.strip()]
+    tests_are_enough = tests_are_enough and not folder and not FLAGS_ELSEWHERE.search(workflow)
     return (bool(CI_TRIGGER.search(workflow)) and (not folder or folder in workflow)
             and any(GATE_COMMAND[gradle].search(line) and not SKIPS_GATES.search(line)
-                    or tests_are_enough and not folder and TEST_COMMAND.fullmatch(line) and always_runs(lines, at)
+                    or tests_are_enough and TEST_COMMAND.fullmatch(line) and always_runs(lines, at)
                     for at, line in enumerate(lines)))
 
 
