@@ -897,6 +897,62 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("void exceptionHandlersLiveInControllerAdvice()", code_rules.read_text(encoding="utf-8"))
         self.assertIn("void testsWaitForWhatTheyNeed()", code_rules.read_text(encoding="utf-8"))
 
+    def test_removing_the_harness_keeps_the_teams_edits(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        sample = Path(__file__).resolve().parents[1] / "harness-sample/project"
+        shutil.copytree(sample, root, dirs_exist_ok=True)
+
+        def git(*args, status=0):
+            result = subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t",
+                                     "-c", "core.editor=true", "-c", "core.autocrlf=false", *args],
+                                    cwd=root, capture_output=True, text=True)
+            self.assertEqual(status, result.returncode, result.stdout + result.stderr)
+            return result.stdout.strip()
+
+        def commit(name):
+            git("add", "-A")
+            git("commit", "-qm", name)
+            git("tag", name)
+
+        git("init", "-q")
+        commit("original")
+        result = self.run_script(root, "--areas", "correctness", "--guardrails", "--nullaway", "marked")
+        self.assertEqual(0, result.returncode, result.stderr)
+        commit("INSTALL")
+        result = self.run_script(root, "--areas", "tests")
+        self.assertEqual(0, result.returncode, result.stderr)
+        commit("RERUN")
+
+        build = root / "pom.xml"
+        agents = root / "AGENTS.md"
+        note = "Use the shop glossary for product names.\n"
+        build.write_text(build.read_text(encoding="utf-8").replace("0.0.1-SNAPSHOT", "0.0.2-SNAPSHOT"),
+                         encoding="utf-8", newline="\n")
+        agents.write_text(agents.read_text(encoding="utf-8") + note, encoding="utf-8", newline="\n")
+        commit("team")
+
+        options = (SKILL / "references/apply-options.md").read_text(encoding="utf-8")
+        removal = options.partition("## Removing the harness\n")[2].partition("\n## ")[0]
+        commands = re.findall(r"^git revert --no-edit \w+$", removal, re.M)
+        self.assertEqual(["git revert --no-edit RERUN", "git revert --no-edit INSTALL"], commands)
+        git(*commands[0].split()[1:])
+        git(*commands[1].split()[1:], status=1)
+        self.assertEqual("UD AGENTS.md", git("status", "--short", "--", "AGENTS.md"))
+        self.assertTrue(agents.read_text(encoding="utf-8").endswith(note))
+        agents.write_text(note, encoding="utf-8", newline="\n")
+        self.assertIn("git add AGENTS.md", removal)
+        git("add", "AGENTS.md")
+        self.assertIn("git revert --continue", removal)
+        git("revert", "--continue")
+
+        self.assertEqual("", git("status", "--short"))
+        self.assertEqual("AGENTS.md\npom.xml", git("diff", "--name-only", "original", "HEAD"))
+        self.assertEqual(note, agents.read_text(encoding="utf-8"))
+        original = (sample / "pom.xml").read_text(encoding="utf-8")
+        self.assertEqual(original.replace("0.0.1-SNAPSHOT", "0.0.2-SNAPSHOT"), build.read_text(encoding="utf-8"))
+
     def test_a_rerun_with_areas_keeps_modules_and_null_safety_it_doesnt_name(self):
         root = self.project(STANDARD)
         self.run_script(root, *FULL)

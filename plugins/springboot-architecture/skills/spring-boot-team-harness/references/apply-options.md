@@ -50,6 +50,70 @@ The project's formatter is kept: `spring-javaformat:apply` or `formatter:format`
 
 Rerun the script after updating this plugin. It adds the pieces the project is missing and updates the files it owns (hooks, tests, project skills, its workflow) that nobody has changed since, which it tracks in `.claude/harness.lock`. It reports each edited one so you can merge the new version by hand. It raises the tool versions it pinned in its own pom blocks (the `harness:begin properties` block and ArchUnit's) to this release's, keeps a version the team raised further, and names each one it raised: run `./mvnw verify` after, since a newer Error Prone or NullAway can find new errors. A file the lock lists and the project no longer has was deleted by the team, so it stays out, and the script says so; its flag, or its part in `--areas`, brings it back. With `--areas`, a rule test holds only the chosen parts' rules and the helpers they use. It replaces its own hook entries in `.claude/settings.json` and `.codex/hooks.json`, the ones that run a script under `.claude/hooks/`, with this release's, and leaves the team's hooks alone. Don't copy harness files into a project by hand: rerun the script instead. A rerun also fills in template placeholders left in `AGENTS.md`, and reports an `archunit.properties` that allows store creation.
 
+## Removing the harness
+
+Start at the repository root with a clean working tree. Find the install, each rerun and each baseline. Check each with `git show HASH`. The lock history alone misses baselines.
+
+```bash
+git switch -c remove-harness
+git log --first-parent --oneline
+git log --oneline -- .claude/harness.lock src/test/resources/archunit_store src/test/resources/modulith_store
+git log --oneline -SNullUnmarked -- '*.java'
+```
+
+Revert only harness commits, newest first. Leave fixes, formatting and team instructions in place. Substitute commit hashes below and repeat the first command for each rerun. If a run has a separate baseline, use `git revert --no-edit BASELINE` just before reverting that run. This removes its `@NullUnmarked` marks and violation records. If the installer moved the compiler plugin into `<pluginManagement>`, reverting the install moves it back.
+
+```bash
+git revert --no-edit RERUN
+git revert --no-edit INSTALL
+```
+
+For a squash merge, revert the squash commit once with `git revert --no-edit SQUASH`. For a merge commit, review `git diff MERGE^1 MERGE`. If the first parent is the target branch, run `git revert --no-edit -m 1 MERGE`. Skip the commits that merge covered.
+
+Reverting the install also deletes the test setup it added to a project that had none: `IntegrationTest`, `PersistenceTest`, `TestcontainersConfiguration` and their test dependencies. If the team's own tests use them, bring them back right after that revert, add the Testcontainers and `spring-boot-*-test` dependencies they need back to the build file (`git diff HEAD HEAD^ -- pom.xml` lists them), and commit:
+
+```bash
+git grep -lE '@(IntegrationTest|PersistenceTest)|TestcontainersConfiguration' -- '*.java'
+git checkout HEAD^ -- PATH
+```
+
+### If Git stops
+
+Run `git status`. For a rerun, undo only its changes and keep the earlier harness until you revert the install.
+
+- If the team edited beside a block in an existing `AGENTS.md` or `pom.xml`, keep the team's lines. When undoing the install, delete the block from `harness:begin` through `harness:end`, including both markers. Remove Git's conflict markers too. Stage the files you fixed with `git add AGENTS.md pom.xml`.
+- If the harness created `AGENTS.md`, it has no markers. Git deletes an unchanged copy. If the team edited it, Git reports a modify/delete conflict and leaves the edited file on disk. Keep just the team's sections and run `git add AGENTS.md`. If nothing belongs to the team, run `git rm -- AGENTS.md`.
+- A record or rule test changed since it was added also gives a modify/delete conflict. Save any rules the team wants in its own tests, then run `git rm -- PATH` for each obsolete file. A record that shrank as bugs were fixed can go.
+
+Run `git revert --continue`, then resume with the next hash. To back out of the current revert, run `git revert --abort`. Earlier completed reverts stay committed.
+
+### If a commit mixed team and harness work or you can't find the install
+
+Leave mixed commits in place. Use `git show HASH` where available. Read `.claude/harness.lock` before deleting it. Its file paths are relative to the repository root. Skip the options entries. Review each listed file (rule tests, hooks, workflows, project skills, Gradle script and any observability files). Use `git rm -- PATH` for files only the harness needs. Keep team edits and files another project still uses.
+
+Check these changes outside the lock. Undo only what the harness added. Delete files left empty.
+
+- Remove the marked pom blocks. If the installer moved `maven-compiler-plugin` to `<pluginManagement>`, move the team's plugin back to `<build><plugins>` with its processors and arguments. Remove the Error Prone flags from `.mvn/jvm.config`. On Gradle remove the line applying `gradle/harness.gradle`.
+- Remove baseline `@NullUnmarked` marks (including fully qualified ones) and the harness's records in `src/test/resources/archunit_store` and `src/test/resources/modulith_store`.
+- Under `src/test/resources`, undo the freeze settings in `archunit.properties`, autodetection and parallel settings in `junit-platform.properties` and the `LogLeakCheck` entry in `META-INF/services/org.junit.jupiter.api.extension.Extension`. Check any seeded `IntegrationTest`, `PersistenceTest`, `TestcontainersConfiguration`, application test and their build dependencies before dropping them.
+- Clean up `AGENTS.md` as above, any root pointer, the `@AGENTS.md` import in `CLAUDE.md` and the generated `REVIEW.md`. Remove the `guard.sh` and `verify-on-stop.sh` registrations in `.codex/hooks.json` and `.claude/settings.json`, the added permissions and the entries under `enabledPlugins` and `extraKnownMarketplaces` for this plugin. Remove `*.sh text eol=lf` from `.gitattributes` if the harness added it.
+- For observability, undo the defaults import and review the actuator exposure changes in `application.properties` or YAML and the appender in `logback-spring.xml`.
+
+Remove the lock with `git rm -- .claude/harness.lock` once no project still needs it. Stage edits with `git add -u`, review `git diff --cached` and run `git commit -m "Remove the team harness"`.
+
+### Pull request and checks
+
+With `--guardrails`, removal changes protected files. Have a maintainer add the `harness-rule-change` label to the pull request. Remove any retired required checks (including `protected-files` and any harness-only `verify` job) from branch protection before merging. A required check whose workflow is gone stays pending and blocks later pull requests. Reverting the repository leaves each developer's own plugin install in place.
+
+These searches should print nothing for the removed harness. Keep matches that predate it, and the `springboot-skills-marketplace` entry when the team uses its other skills.
+
+```bash
+git ls-files '*harness.lock' '*archunit_store/*' '*modulith_store*' '*harness*.yml'
+git grep -nE 'harness:|harness[.]gradle|HarnessSupport|NullUnmarked|archunit_store|modulith_store|LogLeakCheck|verify-on-stop|springboot-skills-marketplace'
+```
+
+Run the project's own build, usually `./mvnw verify` or `./gradlew build`. If a team test still imports a library the harness supplied, declare that dependency in the project's own build and run it again.
+
 ## Limits
 
 - Single-project builds only: a Maven project, or a Gradle build in Groovy or Kotlin DSL. A Gradle build that includes other projects needs the script applied to each by hand.
