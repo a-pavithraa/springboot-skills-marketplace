@@ -2291,6 +2291,8 @@ class ApplyHarnessTests(unittest.TestCase):
                     step, "        run: |\n          ./mvnw -B test\n          exit 0\n"),
                 "flags in an environment variable": ci.replace(
                     job, "    env:\n      MAVEN_ARGS: -DskipTests\n" + job),
+                "flags for every JVM": ci.replace(
+                    job, "    env: {JAVA_TOOL_OPTIONS: -DskipTests}\n" + job),
                 "a job another one can hold back": ci.replace(job, "    needs: lint\n" + job),
                 "only a step's name": ci.replace("name: Test", "name: ./mvnw test").replace(step, "        run: echo\n"),
         }.items():

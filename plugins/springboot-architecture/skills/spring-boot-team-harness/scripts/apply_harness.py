@@ -819,7 +819,8 @@ TEST_COMMAND = re.compile(rf"[\s-]*(?:run\s*:\s*)?(?:\./)?mvnw?{QUIET_FLAGS}\s+t
 # too), may pass when it fails, or runs it somewhere else.
 MAY_NOT_COUNT = re.compile(r"[\s-]*(?:if|needs|continue-on-error|working-directory|defaults)\s*:")
 # Flags the command doesn't show.
-FLAGS_ELSEWHERE = re.compile(r"\bMAVEN_(?:ARGS|CONFIG)\b|\bMAVEN_OPTS\b.*-D")
+FLAGS_ELSEWHERE = re.compile(r"\bMAVEN_(?:ARGS|CONFIG)\b|"
+                             r"\b(?:MAVEN_OPTS|JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS)\b.*-D")
 # A command's flags on the lines under it, after a backslash or in a folded block.
 MORE_FLAGS = re.compile(r"[ \t]*\\?\n[ \t]+(?=--?[A-Za-z])")
 
