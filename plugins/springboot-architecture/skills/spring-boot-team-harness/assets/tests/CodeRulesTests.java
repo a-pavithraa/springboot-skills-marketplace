@@ -15,6 +15,7 @@ import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_
 import static {{TEST_PACKAGE}}.HarnessSupport.frozenIfRecorded;
 
 import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -1075,13 +1076,19 @@ class CodeRulesTests {
                         .map(JavaMethod::getAccessesFromSelf)
                         .filter(reads -> reads.isEmpty()
                                 || fields.stream().anyMatch(CodeRulesTests::namesASecret)
-                                        && reads.stream()
-                                                .filter(read -> MAIN.contain(read.getTargetOwner().getName())
-                                                        && type.isAssignableTo(read.getTargetOwner().getName()))
-                                                .map(read -> read.getName().replaceFirst("^(?:get|is)(?=[A-Z])", ""))
-                                                .map(name -> Character.toLowerCase(name.charAt(0)) + name.substring(1))
-                                                .allMatch(name -> fields.contains(name) && !namesASecret(name)))
+                                        && readsOnlyPlainFields(type, fields, reads))
                         .isPresent();
+    }
+
+    private static boolean readsOnlyPlainFields(JavaClass type, Set<String> fields, Set<JavaAccess<?>> reads) {
+        List<String> own = reads.stream()
+                .filter(read -> MAIN.contain(read.getTargetOwner().getName())
+                        && type.isAssignableTo(read.getTargetOwner().getName()))
+                .map(read -> read.getName().replaceFirst("^(?:get|is)(?=[A-Z])", ""))
+                .map(name -> Character.toLowerCase(name.charAt(0)) + name.substring(1))
+                .toList();
+        // With none, it hands itself to something else, such as a toString built by reflection.
+        return !own.isEmpty() && own.stream().allMatch(name -> fields.contains(name) && !namesASecret(name));
     }
 
     /**

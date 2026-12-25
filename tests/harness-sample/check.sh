@@ -613,6 +613,18 @@ class CarrierLogins {
         }
     }
 
+    /** As a toString built by reflection does, it hands itself over, so nothing shows what is printed. */
+    record Printer(String user, String secret) {
+        @Override
+        public String toString() {
+            return CarrierLogins.reflect(this);
+        }
+    }
+
+    static String reflect(Object any) {
+        return any.getClass().getName();
+    }
+
     record Starred(String value) {
         @Override
         public String toString() {
@@ -623,6 +635,8 @@ class CarrierLogins {
     record OpaqueLogin(String url, Opaque credentials) {}
 
     record RevealedLogin(String url, Revealed credentials) {}
+
+    record PrinterLogin(String url, Printer credentials) {}
 
     record StarredLogin(String url, Starred credentials) {}
 
@@ -727,7 +741,7 @@ for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Thrott
     "generated toString that prints accessToken, apiKey, authorizationHeader, webhookSecret" "takes ReturnRequest, which declares constraints, without @Valid"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
-for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin; do
+for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin PrinterLogin; do
   if grep -qF "CarrierLogins\$$login> has a generated toString that prints credentials" out.log; then pass "CodeRulesTests: $login prints its credentials"
   else fail "CodeRulesTests: $login was not reported"; fi
 done
@@ -2265,7 +2279,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("shop.support")
 public record SupportSettings(
-        int maxOpen, int unreadLimit, String mode, Retry retry, Retry backup, String helpUrl, Desk desk) {
+        int maxOpen, int unreadLimit, String mode, Retry retry, Retry backup, String helpUrl, Desk desk,
+        String unreadUrl) {
     public record Desk(String openingHours, int unreadSeats) {}
 
     public record Retry(int attempts, int unreadDelay) {}
@@ -2511,18 +2526,18 @@ class TicketController {
 JAVA
 mkdir -p src/main/resources/templates
 cat > src/main/resources/templates/support.html <<'HTML'
-<a th:href="${@supportSettings.helpUrl}">Help</a> <p th:text="${settings.desk().openingHours()}"></p> <p>unreadSeats</p>
+<a th:href="${@supportSettings.helpUrl}">Help</a> <p th:text="${settings.desk().openingHours()}"></p> <p>unreadSeats</p> <a th:href="${vendor.unreadUrl}">Vendor</a>
 HTML
 if "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   fail "UnusedCodeTests: features wired up halfway passed"
 else
-  for half in SupportSettings.unreadLimit 'SupportSettings\$Retry.unreadDelay' 'SupportSettings\$Desk.unreadSeats' Ticket.dueDate Ticket.escalated TicketStatus.WAITING; do
+  for half in SupportSettings.unreadLimit SupportSettings.unreadUrl 'SupportSettings\$Retry.unreadDelay' 'SupportSettings\$Desk.unreadSeats' Ticket.dueDate Ticket.escalated TicketStatus.WAITING; do
     if grep -q "Field <com.acme.shop.support.$half>" out.log; then pass "UnusedCodeTests: $half is wired up halfway"
     else fail "UnusedCodeTests: $half wasn't reported"; tail -40 out.log; fi
   done
   wired=$(grep -o 'Field <com.acme.shop.support.[^>]*>' out.log | sort -u | wc -l)
-  if [ "$wired" -eq 6 ]; then pass "UnusedCodeTests: a setting a template reads, a seeded, generated or mapped column, a status a query or another system sets, a key a condition names and a flag the code checks pass"
-  else fail "UnusedCodeTests: reported $wired members, not 6"; grep 'Field <' out.log | sort -u; fi
+  if [ "$wired" -eq 7 ]; then pass "UnusedCodeTests: a setting a template reads, a seeded, generated or mapped column, a status a query or another system sets, a key a condition names and a flag the code checks pass"
+  else fail "UnusedCodeTests: reported $wired members, not 7"; grep 'Field <' out.log | sort -u; fi
   # baseline.py matches the recorded text, so a type two settings share must be named the same way on every run.
   if grep -qF "shop.support.backup.unread-delay is bound and nothing reads it" out.log; then pass "UnusedCodeTests: a shared settings type is reported under its first key"
   else fail "UnusedCodeTests: a shared settings type was reported under another key"; grep 'unread-delay' out.log | sort -u; fi

@@ -435,7 +435,8 @@ class UnusedCodeTests {
 
     /**
      * Adds a setting when no code calls its accessor, no template reads it, and no annotation, placeholder or config
-     * file names its key. The accessors, such as ".desk.openingHours", lead to it from the bean a template names.
+     * file names its key. The accessors, such as ".desk.openingHours", lead to it from the bean a template names; a
+     * single one, such as ".url", counts only after a name for settings, since any object can have a url.
      */
     private static void collectUnread(
             JavaClass type, String path, String accessors, Map<String, String> unread, Set<String> visited) {
@@ -449,7 +450,8 @@ class UnusedCodeTests {
             String key = path + "." + separated(field.getName(), "-");
             String accessor = accessors + "\\.(?:get|is)?" + field.getName() + "\\b(?:\\(\\))?";
             if (readers(field).isEmpty() && !namesKey(key)
-                    && !Pattern.compile("(?i)" + accessor).matcher(TEMPLATES).find()) {
+                    && !Pattern.compile("(?i)" + (accessors.isEmpty() ? settingsName(type) : "") + accessor)
+                            .matcher(TEMPLATES).find()) {
                 // Two settings can share a type: the first key by name is reported, so the recorded text stays the same.
                 unread.merge(name(field), key + " is bound and nothing reads it",
                         (one, other) -> one.compareTo(other) <= 0 ? one : other);
@@ -460,6 +462,10 @@ class UnusedCodeTests {
                     .forEach(nested -> collectUnread(nested, key, accessor, unread, visited));
         }
         visited.remove(type.getName());
+    }
+
+    private static String settingsName(JavaClass type) {
+        return "(?:" + type.getSimpleName() + "|propert(?:y|ies)|props|settings?|config(?:uration)?|options)(?:\\(\\))?";
     }
 
     private static boolean namesKey(String key) {
