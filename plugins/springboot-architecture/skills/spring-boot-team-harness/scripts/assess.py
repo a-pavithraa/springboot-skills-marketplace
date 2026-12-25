@@ -55,9 +55,10 @@ MODULITH_STORE = "src/test/resources/modulith_store"
 ARCHUNIT_STORE = "src/test/resources/archunit_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
-from apply_harness import (AREAS as INSTALLABLE, GRADLE_BUILD_FILES, RULE_METHOD, RULE_TEST_FILES,  # noqa: E402
-                           YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of, gradle_declared,
-                           installed_rule_areas, last_install_options, nullaway_stays_out, rule_area, runs_nullaway)
+from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
+                           RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of,
+                           gradle_declared, installed_rule_areas, last_install_options, nullaway_stays_out, rule_area,
+                           runs_nullaway)
 import jev  # noqa: E402
 from baseline import NEVER_RECORDED, nullaway_only  # noqa: E402
 
@@ -932,6 +933,15 @@ def snapshot(project: Path, rev: str):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def prefer_maven(worktree: Path) -> bool:
+    """Keep only the Maven build in a temporary checkout of a project that ships both builds."""
+    if not (worktree / "pom.xml").is_file() or not any((worktree / name).is_file() for name in GRADLE_BUILD_FILES):
+        return False
+    for name in (*GRADLE_BUILD_FILES, "settings.gradle", "settings.gradle.kts", "gradlew", "gradlew.bat"):
+        (worktree / name).unlink(missing_ok=True)
+    return True
+
+
 def gates_run(target: Path) -> list[str]:
     """The gates in a harnessed checkout: each rule of the rule tests, and the others as a whole."""
     tool, build_file = build_of(target)
@@ -1520,8 +1530,8 @@ def event_retry_signals(project: Path) -> list[dict]:
     failed one again: no resubmission call and no republish on restart, or only calls that read FAILED ones
     (FailedEventPublications, or ResubmissionOptions) while no one configuration has every staleness setting, which
     leaves some of what a crashed instance held unfinished for good."""
-    declared = next(((path, match) for path in (project / name for name in ("pom.xml", *GRADLE_BUILD_FILES,
-                                                                            "gradle/libs.versions.toml"))
+    builds = ("pom.xml",) if (project / "pom.xml").is_file() else (*GRADLE_BUILD_FILES, "gradle/libs.versions.toml")
+    declared = next(((path, match) for path in (project / name for name in builds)
                      if path.is_file()
                      for match in [EVENT_REGISTRY.search(build_text(path))] if match),
                     None)
@@ -2642,6 +2652,7 @@ document.documentElement.classList.add('js');
       + (pack ? ' The observability pack stays installed; remove its dependencies and files by hand.' : '');
   }
   function choose() {
+    if (!boxes.length) return;
     const chosen = boxes.filter(box => box.checked).map(box => box.value);
     const left = boxes.filter(box => !box.checked).map(box => box.value);
     const kept = left.filter(area => AREA_DATA[area].kept);
@@ -3626,6 +3637,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     skipped = {"observability"} if re.match(r"[0-3]\.", report.get("boot_version", "")) else set()
     if without_nullaway(report):
         skipped.add("null-safety")
+    dual_build = report.get("dual_build", False)
     area_data, area_rows, unassessed = {}, [], []
     def shown_under(area: str) -> str:
         """The harm groups this part's causes are drawn in, with their findings when there is more than one."""
@@ -3653,7 +3665,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         # only where it ran: asked for, the installer adds it even where the JDK can't compile with it.
         unticked = (area == "observability" and not report.get("observability_installed")
                     or area == "null-safety" and without_nullaway(report))
-        box = ("" if area == "comments" else
+        box = ("" if dual_build or area == "comments" else
                f'<input type="checkbox" class="area" value="{area}"'
                f'{"" if unticked else " checked"}'
                f' aria-label="Apply {area}">')
@@ -4011,14 +4023,20 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'<a href="#{card}">Open in Findings</a>{agent_acts()}</li>')
     fix_first = (f'<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3><ul>'
                  + "".join(map(blocker, must)) + '</ul></div>' if must else "")
-    apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
-                  'Today\'s violations are saved as a baseline and only new ones fail the build, except the ones '
-                  'listed under the table, which must be fixed first.</p>'
-                  '<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part'
+    apply_body = ('<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part'
                   '</th><th scope="col">Findings today</th><th scope="col">Modules</th><th scope="col">When applied</th>'
-                  f'</tr></thead>{"".join(area_rows)}</table></div><p class="impact" id="impact" aria-live="polite"></p>'
-                  f'{fix_first}<div class="cmd"><code id="apply-command"></code><button class="primary" type="button" '
-                  'data-copy="apply-command" id="apply-copy">Copy command</button></div>')
+                  f'</tr></thead>{"".join(area_rows)}</table></div>')
+    if dual_build:
+        apply_lead = "Installation stops on projects with both Maven and Gradle. " + DUAL_BUILD_LIMIT
+        apply_commands = {}
+    else:
+        apply_lead = "Choose which checks the build enforces from now on."
+        apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
+                      'Today\'s violations are saved as a baseline and only new ones fail the build, except the ones '
+                      'listed under the table, which must be fixed first.</p>'
+                      f'{apply_body}<p class="impact" id="impact" aria-live="polite"></p>'
+                      f'{fix_first}<div class="cmd"><code id="apply-command"></code><button class="primary" type="button" '
+                      'data-copy="apply-command" id="apply-copy">Copy command</button></div>')
     limits = ((f'<div class="limits"><h3>Not checked in this run</h3><ul>'
                + "".join(f"<li>{inline(line)}</li>" for line in skipped) + "</ul></div>" if skipped else "")
               + (f'<div class="limits"><h3>Before you apply the harness</h3><ol>'
@@ -4037,7 +4055,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
               + panel("tests", "Tests", "Tests that may not catch a bug, and what makes the suite slow.", tests_panel)
               + panel("modules", "Modules", "Which module to start with, and the cause to fix there first. Click a "
                       "module to see its causes.", modules_body)
-              + panel("apply", "Set up the harness", "Choose which checks the build enforces from now on.", apply_body)
+              + panel("apply", "Set up the harness", apply_lead, apply_body)
               + panel("blind", "Limits", "What this assessment read, and what it could not. Nothing here is a pass.",
                       blind_body))
     # Each badge counts one thing, named in its tooltip; Tests' observations aren't causes, so it has none.
@@ -4146,6 +4164,7 @@ def main():
     out = Path(args.out).resolve() if args.out else Path(tempfile.mkdtemp(prefix="springboot-assess-"))
     detectors = ["patterns"] + ([] if args.no_build else ["gates"])
     with snapshot(project, rev) as source:
+        dual_build = prefer_maven(source)
         base = base_package(source)
         candidates = [] if args.judge else None
         comments, density = comment_signals(source, base, candidates)
@@ -4165,6 +4184,9 @@ def main():
         findings, note, warning = (
             ([], "The build was skipped (--no-build), so there are no gate findings.", "") if args.no_build
             else assess_gates(source, base, out / "build.log"))
+        if dual_build:
+            scope = ("Selected Maven" if args.no_build else "Assessed the Maven build") + ". Gradle was not assessed."
+            warning = " ".join(filter(None, (scope, warning)))
         if left_out:
             warning = " ".join(filter(None, (warning, (
                 f"Assessed without NullAway: {left_out}, and it compiles only on JDK 21.0.8 or later."))))
@@ -4181,6 +4203,7 @@ def main():
     if args.measure_contexts:
         # A checkout of its own: the harness adds tests and settings to the one above, and this times the team's suite.
         with snapshot(project, rev) as untouched:
+            prefer_maven(untouched)
             facts["test_contexts"]["measured"] = measure_contexts(untouched)
     findings += signals
     churned = churn(project, base, args.days, rev)
@@ -4198,7 +4221,7 @@ def main():
               "report_path": str(out / "report.json"), "commit": rev[:7], "revision": rev,
               "base_package": base, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
               "days": args.days, "build_note": note, "build_warning": warning, "detectors": detectors,
-              "boot_version": facts["boot_version"], "test_contexts": facts["test_contexts"],
+              "boot_version": facts["boot_version"], "dual_build": dual_build, "test_contexts": facts["test_contexts"],
               "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
               "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],
               "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,

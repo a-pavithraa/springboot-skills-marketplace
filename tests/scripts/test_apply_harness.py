@@ -1996,10 +1996,45 @@ class ApplyHarnessTests(unittest.TestCase):
         root = self.project(STANDARD)
         self.run_script(root, *FULL)
         rules = root / "src/test/java/com/acme/orders/CodeRulesTests.java"
-        rules.write_text(self.formatted(rules.read_text(encoding="utf-8")), encoding="utf-8")
+        formatted = self.formatted(rules.read_text(encoding="utf-8"))
+        wrapped = formatted.replace("upgrade. Each failure", "upgrade.\n * Each failure").replace(
+            "controllersDontUseRepositories by this text.", "controllersDontUseRepositories\n  // by this text.")
+        self.assertNotEqual(formatted, wrapped)
+        rules.write_text(wrapped, encoding="utf-8", newline="\n")
 
         result = self.run_script(root)
         self.assertIn("kept     src/test/java/com/acme/orders/CodeRulesTests.java (up to date)", result.stdout)
+
+    def test_rewrapping_keeps_the_words_and_the_code_in_the_fingerprint(self):
+        fingerprint = self.harness_module().fingerprint
+        original = ('// one two\n/** <p>three four */\nString s = "a // b * c";\n'
+                    'String t = """\n// five\n * six\n""";\nint n = a * b;\n')
+        expected = fingerprint("Test.java", original)
+        for before, after in (("one two", "one\n// two"), ("three four", "three\n * four"),
+                              ("<p>three", "<p>\n * three")):
+            with self.subTest(wrap=before):
+                self.assertEqual(expected, fingerprint("Test.java", original.replace(before, after)))
+        for before, after in (("two", "too"), ("four", "five"), ("a // b", "a b"), ("b * c", "b *c"),
+                              ("// five", "five"), (" * six", " six"), ("a * b", "a + b"),
+                              ("// one two", "// one\ntwo")):
+            with self.subTest(edit=before):
+                self.assertNotEqual(expected, fingerprint("Test.java", original.replace(before, after)))
+
+    def test_a_lock_from_before_comment_rewrapping_allows_updates_and_removals(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        lock_file = root / ".claude/harness.lock"
+        lock = json.loads(lock_file.read_text(encoding="utf-8"))
+        for name in ("CodeRulesTests", "ModuleBoundariesTests"):
+            key = f"src/test/java/com/acme/orders/{name}.java"
+            older = f"// earlier\n// rules\nclass {name} {{}}\n"
+            (root / key).write_text(older, encoding="utf-8", newline="\n")
+            lock[key] = hashlib.sha256(f"//earlier//rulesclass{name}{{}}".encode()).hexdigest()
+        lock_file.write_text(json.dumps(lock), encoding="utf-8", newline="\n")
+
+        result = self.run_script(root, "--no-modules")
+        self.assertIn("updated  src/test/java/com/acme/orders/CodeRulesTests.java", result.stdout)
+        self.assertIn("removed  src/test/java/com/acme/orders/ModuleBoundariesTests.java", result.stdout)
 
     def test_a_formatted_harness_test_from_an_older_release_is_updated(self):
         root = self.project(STANDARD)
@@ -2620,9 +2655,16 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertIn("Run `./gradlew spotlessApply`", self.read(root, "AGENTS.md"))
 
     def test_stops_when_both_build_files_exist(self):
-        result = self.run_script(self.project(GROOVY_BUILD, extra={"pom.xml": STANDARD}))
+        root = self.project(GROOVY_BUILD, extra={"pom.xml": STANDARD})
+        before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+        result = self.run_script(root)
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(before, {path: path.read_bytes() for path in root.rglob("*") if path.is_file()})
         self.assertIn("both pom.xml and build.gradle", result.stderr)
+        self.assertIn("src/test/java", result.stderr)
+        self.assertIn("ArchUnit", result.stderr)
+        self.assertIn("assess.py", result.stderr)
+        self.assertNotIn("Remove", result.stderr)
 
     def test_keeps_a_workflow_that_already_runs_gradle(self):
         ci = "on: [pull_request]\njobs:\n  build:\n    steps:\n      - run: ./gradlew build\n"

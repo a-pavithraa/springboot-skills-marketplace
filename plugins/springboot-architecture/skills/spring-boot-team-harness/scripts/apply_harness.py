@@ -104,7 +104,8 @@ ASSETS_BOOT_LINE = (4, 2)
 GRADLE_PINS = {"spring-modulith.version": r"(spring-modulith-bom:)[\w.-]+",
                "opentelemetry-logback-appender.version": r"(opentelemetry-logback-appender-1\.0:)[\w.-]+"}
 IMPORT = re.compile(r"^import (?:static )?([\w.*]+);\n", re.M)
-TEXT_OR_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|//[^\n]*|/\*[\s\S]*?\*/')
+TEXT_OR_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|'
+                             r'//[^\n]*(?:\n[ \t]*//[^\n]*)*|/\*[\s\S]*?\*/')
 RULE_METHOD = re.compile(r"\n    @Test\n    void (\w+)\(\)(?: throws [\w, ]+)? \{\n.*?\n    \}\n", re.S)
 USES_JDBC = declares(r"spring-boot-starter-(?:jdbc|data-jpa|data-jdbc|jooq)")
 USES_TOMCAT = declares(r"spring-boot-starter-(?:web|webmvc)")
@@ -195,14 +196,30 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
 
-def fingerprint(relative: str, text: str) -> str:
-    """For a Java file, ignores layout and import order, so running the project's formatter doesn't count as an edit."""
-    if not relative.endswith(".java"):
-        return digest(text)
+def java_fingerprint(text: str) -> str:
+    """The original lock format ignores layout and import order."""
     lines = text.replace("\r\n", "\n").split("\n")
     imports = sorted(line.strip() for line in lines if line.strip().startswith("import "))
     body = "".join(line for line in lines if not line.strip().startswith("import "))
     return digest("\n".join(imports) + re.sub(r"\s+", "", body))
+
+
+def fingerprint(relative: str, text: str) -> str:
+    if not relative.endswith(".java"):
+        return digest(text)
+
+    def token(match: re.Match) -> str:
+        value = match.group()
+        if value.startswith("//"):
+            value = re.sub(r"\n[ \t]*//", " ", value)
+        elif value.startswith("/*"):
+            value = re.sub(r"\n[ \t]*\*(?!/)", " ", value)
+        else:
+            return digest(value)
+        # A formatter can also move a Javadoc tag like <p> to a line of its own.
+        return digest(" ".join(re.findall(r"\w+|[^\w\s]", value)))
+
+    return java_fingerprint(TEXT_OR_COMMENT.sub(token, text.replace("\r\n", "\n")))
 
 
 def element_spans(pom: str) -> dict[tuple[str, ...], list[tuple[int, int]]]:
@@ -300,6 +317,8 @@ def nullaway_checked(nullaway: str, base_package: str) -> str:
 
 
 GRADLE_BUILD_FILES = ("build.gradle.kts", "build.gradle")
+DUAL_BUILD_LIMIT = ("The rule tests in shared src/test/java import ArchUnit. The installer adds it to only one "
+                    "build, so the other build would fail to compile the tests.")
 GRADLE_SCRIPT = "gradle/harness.gradle"
 GRADLE_INCLUDE = re.compile(r"^\s*include(?:Build)?\b", re.M)
 GRADLE_COMMENT = re.compile(r"/\*.*?\*/|(?<![:\"'])//[^\n]*|^\s*#[^\n]*", re.S | re.M)
@@ -312,7 +331,7 @@ def build_of(project: Path) -> tuple[str, Path]:
     pom = project / "pom.xml"
     gradle = next((project / name for name in GRADLE_BUILD_FILES if (project / name).exists()), None)
     if pom.exists() and gradle:
-        sys.exit(f"ERROR: both pom.xml and {gradle.name}. Remove the one the team doesn't build with, and rerun.")
+        sys.exit(f"ERROR: both pom.xml and {gradle.name}. {DUAL_BUILD_LIMIT} You can still run assess.py.")
     if pom.exists():
         return "maven", pom
     if gradle:
@@ -824,6 +843,10 @@ class Changes:
         key = Path(os.path.relpath(self.project / relative, self.root)).as_posix()
         return not (self.project / relative).exists() and key in self.lock and key not in self.asked
 
+    def matches_lock(self, key: str, content: str, printed: str) -> bool:
+        locked = self.lock.get(key)
+        return locked in (printed, digest(content)) or key.endswith(".java") and locked == java_fingerprint(content)
+
     def own(self, relative: str, text: str, source: Path):
         """Write a file the harness owns: add it, or update it while nobody has edited the copy the harness wrote."""
         target = self.project / relative
@@ -835,10 +858,10 @@ class Changes:
             self.write(relative, text, "added")
         else:
             content = target.read_text(encoding="utf-8")
-            present, printed = digest(content), fingerprint(relative, content)
+            printed = fingerprint(relative, content)
             if printed == fingerprint(relative, text):
                 self.keep(relative, "up to date")
-            elif self.lock.get(key) in (present, printed) or present in RELEASED.get(key, ()):
+            elif self.matches_lock(key, content, printed) or digest(content) in RELEASED.get(key, ()):
                 self.write(relative, text, "updated")
             elif key in self.lock:
                 self.keep(relative, f"edited since the harness wrote it; merge {source} by hand")
@@ -854,8 +877,8 @@ class Changes:
         key = Path(os.path.relpath(target, self.root)).as_posix()
         if target.exists():
             content = target.read_text(encoding="utf-8")
-            present, printed = digest(content), fingerprint(relative, content)
-            if self.lock.get(key) not in (present, printed) and printed != fingerprint(relative, text):
+            printed = fingerprint(relative, content)
+            if not self.matches_lock(key, content, printed) and printed != fingerprint(relative, text):
                 self.keep(relative, f"edited since the harness wrote it; {reason}, so delete it by hand")
                 return
             if not self.dry_run:
