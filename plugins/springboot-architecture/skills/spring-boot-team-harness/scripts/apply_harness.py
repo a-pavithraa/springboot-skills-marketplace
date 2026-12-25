@@ -815,15 +815,15 @@ SKIPS_GATES = re.compile(r"-DskipTests\b|-Dmaven\.test\.skip|-Dspotless\.check\.
 QUIET_FLAGS = (r"(?:\s+(?:clean|-B|--batch-mode|-ntp|--no-transfer-progress|-q|--quiet|-U|--update-snapshots|-e|--errors|"
                r"-V|--show-version))*")
 TEST_COMMAND = re.compile(rf"[\s-]*(?:run\s*:\s*)?(?:\./)?mvnw?{QUIET_FLAGS}\s+test{QUIET_FLAGS}\s*")
-# On a step, its job or the workflow: a pull request may not run the command, may pass when it fails, or runs it
-# somewhere else.
-MAY_NOT_COUNT = re.compile(r"[\s-]*(?:if|continue-on-error|working-directory|defaults)\s*:")
+# On a step, its job or the workflow: a pull request may not run the command (a job that needs a skipped one is skipped
+# too), may pass when it fails, or runs it somewhere else.
+MAY_NOT_COUNT = re.compile(r"[\s-]*(?:if|needs|continue-on-error|working-directory|defaults)\s*:")
 # A command's flags on the lines under it, after a backslash or in a folded block.
 MORE_FLAGS = re.compile(r"[ \t]*\\?\n[ \t]+(?=--?[A-Za-z])")
 
 
 def always_runs(lines: list[str], at: int) -> bool:
-    """Whether the command on this line is a step's run, and nothing on the step, its job or the workflow may skip it,
+    """Whether the command on this line is all a step runs, and nothing on the step, its job or the workflow may skip it,
     forgive it or move it. Reads the YAML by its indentation: a list item's keys start after its dash."""
     def column(line: str) -> int:
         return len(line) - len(line.lstrip(" -"))
@@ -835,8 +835,11 @@ def always_runs(lines: list[str], at: int) -> bool:
         return column(lines[i]) == level and lines[i].lstrip().startswith("- ")
 
     if not re.match(r"[\s-]*run\s*:", lines[at]):
-        at = parent(at)
+        command, at = at, parent(at)
         if at is None or not re.match(r"[\s-]*run\s*:", lines[at]):
+            return False
+        # Another command in the block can change the folder, set the flags or hide a failure.
+        if command != at + 1 or command + 1 < len(lines) and column(lines[command + 1]) > column(lines[at]):
             return False
     while at is not None:
         level, first, last = column(lines[at]), at, at + 1

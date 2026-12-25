@@ -2285,6 +2285,11 @@ class ApplyHarnessTests(unittest.TestCase):
                 "a step that may fail": ci.replace(step, "        continue-on-error: true\n" + step),
                 "a job that may fail": ci.replace(job, "    continue-on-error: ${{ matrix.new }}\n" + job),
                 "another folder": ci.replace(step, step + "        working-directory: payments\n"),
+                "another folder in the same block": ci.replace(
+                    step, "        run: |\n          cd payments\n          ./mvnw -B test\n"),
+                "tests left out in the same block": ci.replace(
+                    step, "        run: |\n          ./mvnw -B test\n          exit 0\n"),
+                "a job another one can hold back": ci.replace(job, "    needs: lint\n" + job),
                 "only a step's name": ci.replace("name: Test", "name: ./mvnw test").replace(step, "        run: echo\n"),
         }.items():
             with self.subTest(name):
