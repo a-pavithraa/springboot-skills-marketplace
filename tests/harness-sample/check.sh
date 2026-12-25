@@ -600,9 +600,11 @@ package com.acme.shop.orders;
 
 class CarrierLogins {
     record Masked(String user, String secret) {
+        private static final java.util.regex.Pattern DOMAIN = java.util.regex.Pattern.compile("@.*");
+
         @Override
         public String toString() {
-            return "Masked[user=" + user + "]";
+            return "Masked[user=" + DOMAIN.matcher(user).replaceAll("") + "]";
         }
     }
 

@@ -1093,8 +1093,7 @@ class CodeRulesTests {
                 .filter(read -> MAIN.contain(read.getTargetOwner().getName())
                         && type.isAssignableTo(read.getTargetOwner().getName()))
                 .map(read -> read.getName().replaceFirst("^(?:get|is)(?=[A-Z])", ""))
-                .map(name -> Character.toLowerCase(name.charAt(0)) + name.substring(1))
-                .allMatch(name -> fields.contains(name) && !namesASecret(name));
+                .allMatch(name -> fields.stream().anyMatch(field -> field.equalsIgnoreCase(name) && !namesASecret(field)));
     }
 
     /**
