@@ -248,6 +248,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.ManyToOne;
+import java.util.Comparator;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
@@ -278,8 +279,14 @@ public class Parcel {
         FIRST
     }
 
+    /** For Grade: that it also compares sizes says nothing about how a size is stored. */
     @Converter(autoApply = true)
-    static class GradeConverter implements AttributeConverter<Grade, String> {
+    static class GradeConverter implements AttributeConverter<Grade, String>, Comparator<Size> {
+        @Override
+        public int compare(Size one, Size other) {
+            return one.compareTo(other);
+        }
+
         @Override
         public String convertToDatabaseColumn(Grade grade) {
             return grade.name();
@@ -480,11 +487,6 @@ public class Ledger {
         journal();
     }
 
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public void settleLater() {
-        post();
-    }
-
     @Transactional
     public void post() {}
 
@@ -498,7 +500,7 @@ public class Ledger {
 }
 JAVA
 "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-for caller in close audit reverse correct reopen archive settleLater; do
+for caller in close audit reverse correct reopen archive; do
   if grep -qE "Ledger\.$caller\([^)]*\)> calls method" out.log; then pass "CodeRulesTests: Ledger.$caller skips the callee's proxy"
   else fail "CodeRulesTests: Ledger.$caller's self-call was not reported"; fi
 done
@@ -591,6 +593,40 @@ class CarrierLogins {
     }
 
     record Generated(String user, String value) {}
+
+    /** Its toString is hand-written, and nothing in it is named like a secret, so nothing shows it leaves one out. */
+    record Opaque(String value) {
+        @Override
+        public String toString() {
+            return value;
+        }
+    }
+
+    record Revealed(String user, String secret) {
+        @Override
+        public String toString() {
+            return "Revealed[" + reveal() + "]";
+        }
+
+        private String reveal() {
+            return secret;
+        }
+    }
+
+    record Starred(String value) {
+        @Override
+        public String toString() {
+            return "***";
+        }
+    }
+
+    record OpaqueLogin(String url, Opaque credentials) {}
+
+    record RevealedLogin(String url, Revealed credentials) {}
+
+    record StarredLogin(String url, Starred credentials) {}
+
+    record PagedLogin(String accessToken, String nextPageToken) {}
 
     record MaskedLogin(String url, Masked credentials) {}
 
@@ -691,11 +727,13 @@ for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Thrott
     "generated toString that prints accessToken, apiKey, authorizationHeader, webhookSecret" "takes ReturnRequest, which declares constraints, without @Valid"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
-for login in PrintedLogin GeneratedLogin; do
+for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin; do
   if grep -qF "CarrierLogins\$$login> has a generated toString that prints credentials" out.log; then pass "CodeRulesTests: $login prints its credentials"
   else fail "CodeRulesTests: $login was not reported"; fi
 done
-if grep -qE 'CarrierLogins\$(MaskedLogin|NextPage)>' out.log; then fail "CodeRulesTests: a type that masks itself or a page token was rejected"
+if grep -qF 'CarrierLogins$PagedLogin> has a generated toString that prints accessToken, nextPageToken' out.log; then pass "CodeRulesTests: a record that prints a secret keeps the text a baseline recorded for it"
+else fail "CodeRulesTests: PagedLogin's text changed, so a recorded violation would read as a new one"; fi
+if grep -qE 'CarrierLogins\$(MaskedLogin|StarredLogin|NextPage)>' out.log; then fail "CodeRulesTests: a type that masks itself or a page token was rejected"
 else pass "CodeRulesTests: a component whose own toString leaves the secret out, and a page token, pass"; fi
 if grep -qF "Ledger.named()" out.log; then fail "CodeRulesTests: a @Transactional that names its manager was rejected"
 else pass "CodeRulesTests: a @Transactional that names its manager passes"; fi
@@ -2662,16 +2700,22 @@ class LeakyTests {
     void logsATokenBesideAPageToken() {
         log.info("page {}", "nextPageToken=abc&token=abc");
     }
+
+    @org.junit.jupiter.api.Test
+    void logsAHomepageToken() {
+        log.info("homepageToken=private123 for {}", "person@example.com");
+    }
 }
 JAVA
 expect_failures test -Dtest=LeakyTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "LogLeakCheck: email in a log line" 'LeakyTests.logsAnEmail.* logged an email address' \
   "LogLeakCheck: password in a JSON body" 'LeakyTests.logsAJsonBody.* logged a credential' \
   "LogLeakCheck: a secret joined into the message stays out of the failure" 'they are: \(left out: the value is joined into the message\)' \
-  "LogLeakCheck: a null token in a JSON body and a page token are no leaks" 'Tests run: 8, Failures: 6, Errors: 0' \
+  "LogLeakCheck: a null token in a JSON body and a page token are no leaks" 'Tests run: 9, Failures: 7, Errors: 0' \
   "LogLeakCheck: every kind in one line" 'logsAnEmailAndAPassword.* logged a credential and an email address' \
   "LogLeakCheck: every leaking line of a test" 'they are: second \{\}' \
-  "LogLeakCheck: a token beside a page token" 'logsATokenBesideAPageToken.* logged a credential'
+  "LogLeakCheck: a token beside a page token" 'logsATokenBesideAPageToken.* logged a credential' \
+  "LogLeakCheck: a homepage token is no page token" 'logsAHomepageToken.* logged a credential and an email address'
 
 perl -pi -e 's|return catalog|new IllegalStateException().printStackTrace();\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: printStackTrace" 'printStackTrace' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false

@@ -42,11 +42,14 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
     /** Around a name or a value in JSON, with a backslash when the JSON is itself inside a string. */
     private static final String QUOTE = "\\\\?[\"']?";
 
+    /** Not after the word page, as in nextPageToken or page_token, which says where the next page starts. */
+    private static final String PAGE = "(?<!(?-i:Page|(?<![a-zA-Z])(?:page|PAGE))[_-]?)";
+
     private static final Map<String, Pattern> SENSITIVE = Map.of(
             "an email address", Pattern.compile("[\\w.+-]+@[\\w-]+\\.[\\w.-]+"),
             "a JWT", Pattern.compile("eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"),
             "a bearer token", Pattern.compile("(?i)bearer\\s+[\\w.~+/-]{8,}"),
-            "a credential", Pattern.compile("(?i)(password|passwd|secret|api[_-]?key|(?<!page[_-]?)token)" + QUOTE + "\\s*[=:]\\s*"
+            "a credential", Pattern.compile("(?i)(password|passwd|secret|api[_-]?key|" + PAGE + "token)" + QUOTE + "\\s*[=:]\\s*"
                     + QUOTE + "(?!null\\b)[^\\s,{}\\[\\]\"']+"));
 
     @Override
