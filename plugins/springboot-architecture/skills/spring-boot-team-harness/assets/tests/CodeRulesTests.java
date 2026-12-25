@@ -17,6 +17,7 @@ import static {{TEST_PACKAGE}}.HarnessSupport.frozenIfRecorded;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaAnnotation;
+import com.tngtech.archunit.core.domain.JavaCall;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaConstructor;
@@ -1081,14 +1082,19 @@ class CodeRulesTests {
     }
 
     private static boolean readsOnlyPlainFields(JavaClass type, Set<String> fields, Set<JavaAccess<?>> reads) {
-        List<String> own = reads.stream()
+        // Whatever it hands itself to, such as a toString built by reflection, can print the secret.
+        boolean handsItselfOver = reads.stream()
+                .filter(JavaCall.class::isInstance)
+                .map(read -> ((JavaCall<?>) read).getTarget())
+                .filter(target -> !target.getOwner().getPackageName().startsWith("java."))
+                .flatMap(target -> target.getRawParameterTypes().stream())
+                .anyMatch(parameter -> type.isAssignableTo(parameter.getName()));
+        return !handsItselfOver && reads.stream()
                 .filter(read -> MAIN.contain(read.getTargetOwner().getName())
                         && type.isAssignableTo(read.getTargetOwner().getName()))
                 .map(read -> read.getName().replaceFirst("^(?:get|is)(?=[A-Z])", ""))
                 .map(name -> Character.toLowerCase(name.charAt(0)) + name.substring(1))
-                .toList();
-        // With none, it hands itself to something else, such as a toString built by reflection.
-        return !own.isEmpty() && own.stream().allMatch(name -> fields.contains(name) && !namesASecret(name));
+                .allMatch(name -> fields.contains(name) && !namesASecret(name));
     }
 
     /**
@@ -1966,8 +1972,8 @@ class CodeRulesTests {
     }
 
     /**
-     * What each @Converter(autoApply = true) converts, which JPA uses for every field of that type: the first argument
-     * of its AttributeConverter, or of the project's own base class for converters.
+     * What each @Converter(autoApply = true) converts, which JPA uses for every field of that type: a type
+     * argument of its AttributeConverter, or of the project's own base class, which may order them differently.
      */
     private static Set<String> convertedTypes() {
         return MAIN.stream()
@@ -1978,7 +1984,8 @@ class CodeRulesTests {
                 .flatMap(type -> Stream.concat(type.getInterfaces().stream(), type.getSuperclass().stream()))
                 .filter(JavaParameterizedType.class::isInstance)
                 .filter(type -> type.toErasure().isAssignableTo("jakarta.persistence.AttributeConverter"))
-                .map(type -> ((JavaParameterizedType) type).getActualTypeArguments().get(0).getName())
+                .flatMap(type -> ((JavaParameterizedType) type).getActualTypeArguments().stream())
+                .map(JavaType::getName)
                 .collect(Collectors.toSet());
     }
 

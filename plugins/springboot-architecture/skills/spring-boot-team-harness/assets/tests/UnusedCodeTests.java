@@ -465,7 +465,9 @@ class UnusedCodeTests {
     }
 
     private static String settingsName(JavaClass type) {
-        return "(?:" + type.getSimpleName() + "|propert(?:y|ies)|props|settings?|config(?:uration)?|options)(?:\\(\\))?";
+        // SupportSettings is ${@supportSettings}, or ${support} where a controller put it in the model under that name.
+        String words = type.getSimpleName().replaceAll("(?<=[a-z0-9])(?=[A-Z])", "|");
+        return "(?:" + type.getSimpleName() + "|\\b(?:" + words + ")|propert(?:y|ies)|props|settings?|config(?:uration)?|options)(?:\\(\\))?";
     }
 
     private static boolean namesKey(String key) {

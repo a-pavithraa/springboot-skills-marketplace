@@ -268,6 +268,8 @@ public class Parcel {
 
     Set<Grade> grades = Set.of();
 
+    Shade shade = Shade.DARK;
+
     @Enumerated
     Grade firstGrade = Grade.FIRST;
 
@@ -277,6 +279,25 @@ public class Parcel {
 
     public enum Grade {
         FIRST
+    }
+
+    public enum Shade {
+        DARK
+    }
+
+    abstract static class NameConverter<D, E> implements AttributeConverter<E, D> {}
+
+    @Converter(autoApply = true)
+    static class ShadeConverter extends NameConverter<String, Shade> {
+        @Override
+        public String convertToDatabaseColumn(Shade shade) {
+            return shade.name();
+        }
+
+        @Override
+        public Shade convertToEntityAttribute(String name) {
+            return Shade.valueOf(name);
+        }
     }
 
     /** For Grade: that it also compares sizes says nothing about how a size is stored. */
@@ -522,7 +543,7 @@ for field in size sizes firstGrade; do
   if grep -qF "Parcel.$field> stores the enum by position" out.log; then pass "CodeRulesTests: Parcel.$field is stored by position"
   else fail "CodeRulesTests: Parcel.$field was not reported"; fi
 done
-if grep -qE "Parcel\.(grade|grades)> stores the enum" out.log; then fail "CodeRulesTests: an enum with an autoApply converter was rejected"
+if grep -qE "Parcel\.(grade|grades|shade)> stores the enum" out.log; then fail "CodeRulesTests: an enum with an autoApply converter was rejected"
 else pass "CodeRulesTests: an enum, and a set of them, with an autoApply converter pass"; fi
 if grep -qF "ClockConfig" out.log; then fail "CodeRulesTests: the Clock bean in a @Configuration class was rejected"
 else pass "CodeRulesTests: a @Configuration class may build the Clock bean"; fi
@@ -625,6 +646,17 @@ class CarrierLogins {
         return any.getClass().getName();
     }
 
+    record Mixed(String user, String secret) {
+        @Override
+        public String toString() {
+            return user + CarrierLogins.show(this);
+        }
+    }
+
+    static String show(Mixed login) {
+        return login.secret();
+    }
+
     record Starred(String value) {
         @Override
         public String toString() {
@@ -637,6 +669,8 @@ class CarrierLogins {
     record RevealedLogin(String url, Revealed credentials) {}
 
     record PrinterLogin(String url, Printer credentials) {}
+
+    record MixedLogin(String url, Mixed credentials) {}
 
     record StarredLogin(String url, Starred credentials) {}
 
@@ -741,7 +775,7 @@ for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Thrott
     "generated toString that prints accessToken, apiKey, authorizationHeader, webhookSecret" "takes ReturnRequest, which declares constraints, without @Valid"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
-for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin PrinterLogin; do
+for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin PrinterLogin MixedLogin; do
   if grep -qF "CarrierLogins\$$login> has a generated toString that prints credentials" out.log; then pass "CodeRulesTests: $login prints its credentials"
   else fail "CodeRulesTests: $login was not reported"; fi
 done
@@ -2280,7 +2314,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("shop.support")
 public record SupportSettings(
         int maxOpen, int unreadLimit, String mode, Retry retry, Retry backup, String helpUrl, Desk desk,
-        String unreadUrl) {
+        String unreadUrl, String contactUrl) {
     public record Desk(String openingHours, int unreadSeats) {}
 
     public record Retry(int attempts, int unreadDelay) {}
@@ -2526,7 +2560,7 @@ class TicketController {
 JAVA
 mkdir -p src/main/resources/templates
 cat > src/main/resources/templates/support.html <<'HTML'
-<a th:href="${@supportSettings.helpUrl}">Help</a> <p th:text="${settings.desk().openingHours()}"></p> <p>unreadSeats</p> <a th:href="${vendor.unreadUrl}">Vendor</a>
+<a th:href="${@supportSettings.helpUrl}">Help</a> <p th:text="${settings.desk().openingHours()}"></p> <p>unreadSeats</p> <a th:href="${vendor.unreadUrl}">Vendor</a> <a th:href="${support.contactUrl}">Contact</a>
 HTML
 if "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   fail "UnusedCodeTests: features wired up halfway passed"
