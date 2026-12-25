@@ -6,6 +6,9 @@ import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.MalformedInputException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -464,7 +467,7 @@ class BuildSetupTests {
         try (Stream<Path> sources = Files.walk(Path.of("src/test/java"))) {
             for (Path source : sources.filter(path -> path.toString().endsWith(".java")).sorted().toList()) {
                 String name = source.getFileName().toString().replace(".java", "");
-                String code = Files.readString(source).replaceAll("/\\*[\\s\\S]*?\\*/|//.*", "");
+                String code = read(source).replaceAll("/\\*[\\s\\S]*?\\*/|//.*", "");
                 if (!name.matches("Test.*|.*(Test|Tests|TestCase)")
                         && !(failsafe && name.matches("IT.*|.*(IT|ITCase)"))
                         && TEST_METHOD.matcher(code).find()
@@ -592,9 +595,13 @@ class BuildSetupTests {
 
     private static String read(Path path) {
         try {
-            return Files.readString(path);
+            try {
+                return Files.readString(path);
+            } catch (MalformedInputException e) {
+                return Files.readString(path, StandardCharsets.ISO_8859_1);
+            }
         } catch (IOException e) {
-            return "";
+            throw new UncheckedIOException("Cannot read " + path, e);
         }
     }
 }

@@ -94,15 +94,17 @@ Every failure message says how to fix it.
 | --- | --- | --- |
 | Null safety (`--nullaway`) | NullAway + JSpecify | a nullable value returned where non-null is declared |
 | Module boundaries | Spring Modulith | another module's internal type, a cycle, an undeclared or unused dependency |
-| Property keys | `ConfigurationKeysTests` | a misspelt or deprecated Boot key, which Boot ignores silently |
+| Property keys | `ConfigurationKeysTests` | a misspelt or deprecated Boot key |
 | Runtime traps | ArchUnit `CodeRulesTests` | a self-call to `@Transactional`, an HTTP client with no timeouts, `@ManyToOne` left eager |
-| Design rules | ArchUnit `DesignRulesTests` | a bean built with `new`, mail sent inside a transaction, more than 7 parameters |
+| Design rules | ArchUnit `DesignRulesTests` | an `Optional` field, a service that depends on a controller, a method with more than 7 parameters |
 | Lessons from a real codebase | ArchUnit | `@RequestBody` without `@Valid`, a mutable static, a record whose `toString` prints a credential |
 | Features wired up halfway | ArchUnit `UnusedCodeTests` | a setting nothing reads, a column nothing fills, a flag nothing checks, a status nothing sets, a method only tests call |
 | Build shortcuts | `BuildSetupTests` | a starter in `test` scope, a schema from `ddl-auto`, Flyway migrations Boot 4 never runs, tests on H2 while production runs PostgreSQL, a JVM per test class, JUnit's parallel keys in the build file |
 | Formatting | Spotless (or Spring Java Format) | unformatted code |
 | Log leaks | `LogLeakCheck` | an email or credential logged during a test |
 | Exposure | `ConfigurationKeysTests` | Actuator `env` on the public port, `${VAR:mock}` outside a local profile |
+
+The [gate audit](docs/plans/2026-12-15-gate-audit-findings.md) records how often each rule fired.
 
 <details>
 <summary>Full list of rules</summary>
@@ -111,7 +113,7 @@ Every failure message says how to fix it.
 - **Module boundaries (Spring Modulith):** a module using another's internal type, a published type whose public constructor takes an internal one, a dependency cycle, a dependency its `allowedDependencies` leave out, or an allowed dependency it no longer uses; and the ways around the check: an `OPEN` module that is more than a shared kernel, a named interface named after a layer, a `::*` allowance, three or more interfaces of one module, or a module that publishes most of its types.
 - **Property keys:** a Boot key that no dependency defines, or a deprecated one.
 - **Compiles but breaks at runtime (ArchUnit):** a class calling its own `@Transactional` or `@Cacheable` method, controllers using repositories, `JdbcClient` or `EntityManager`, or returning JPA entities, `@Retryable` or `@Async` that nothing switches on, a transaction held open across an HTTP call, HTTP clients with no timeouts, `@ManyToOne` left eager, enums stored by position, `@ManyToMany` mapped as a `List`, an `@ExceptionHandler` in a controller instead of the `@ControllerAdvice`, code that reads the system clock instead of an injected `Clock`, `@Autowired` fields, Jackson 2 code that Boot 4 ignores, and JUnit 4 or `@Disabled` tests that never run.
-- **Design rules from the classic books**, each failure naming its source: an `@Async @EventListener` (Kleppmann: dual writes), checked exceptions and `Optional` fields or parameters (Bloch), hand-started threads, more than 7 parameters or collaborators (McConnell, Fowler), a domain type that depends on web, service, repository or infrastructure code (Martin: the Dependency Rule), and a vendor SDK used from two modules (Ports and Adapters).
+- **Design rules from the classic books** flag checked exceptions and `Optional` fields or parameters (Bloch), hand-started threads, methods with more than 7 parameters and beans with more than 7 collaborators (McConnell, Fowler). They also flag an `@Async @EventListener` that can run before commit, a bean that only forwards calls, a domain type that depends on web, service, repository or infrastructure code (Martin's Dependency Rule), a service that depends on a controller and two modules using the same vendor SDK service (Ports and Adapters).
 - **Mistakes a real codebase's fix history showed slip past unit tests:** a `@RequestBody` whose constraints never run (no `@Valid`), a counter or flag kept in a bean while a second instance has its own, a mutable static, a record whose generated `toString` prints a credential, `@Transactional` that doesn't name its manager when there are several databases, and a `@Scheduled` job without the distributed lock the rest of the project uses.
 - **Build shortcuts that pass tests while production lacks the feature:** a starter in `test` scope, `spring-boot-autoconfigure-classic`, Flyway migrations that Boot 4 never runs, a schema from `ddl-auto` instead of the migrations, and several `@Scheduled` jobs on Boot's one scheduler thread; and a test class whose name Surefire never runs.
 - **Features wired up halfway (ArchUnit):** a setting nothing reads, a column nothing fills, a flag that is stored and at most shown again, a status nothing sets, and a method only tests call.
@@ -130,14 +132,14 @@ flowchart LR
     B --> C["fix-audit<br/>fixes the runtime bugs,<br/>each with a test"]
     C --> D["Missing tests added,<br/>slow tests moved<br/>to shared slices"]
     D --> E["apply_harness.py --areas …<br/>the rules the team will act on"]
-    E --> F["baseline.py<br/>records what is left,<br/>verify passes"]
+    E --> F["baseline.py<br/>records eligible violations"]
     F --> G["Result: bugs, tests<br/>and suite time,<br/>before and after"]
 ```
 
 The rules come last: a rule added on top of an unfixed bug only records the bug. The assessment never changes the project.
 
 - **Prove it before you adopt.** Doubt a finding? `serve.py` opens the report with an Agent panel: click **Prove it** on a card and the agent runs the relevant test in a throwaway worktree and replies with what it printed, for example `retryPending tasks registered = 0` when `@EnableScheduling` is missing.
-- **Green build on day one.** `baseline.py` records today's violations (NullAway `@NullUnmarked` marks, ArchUnit `FreezingArchRule`, Spring Modulith `modulith_store`), so `verify` passes before anything is fixed. Fixed violations drop out.
+- **Green build on day one.** Fix findings from `BuildSetupTests`, `ConfigurationKeysTests` and `LogLeakCheck` first. `baseline.py` cannot record them. The assessment lists findings from the first two. The baseline covers existing NullAway, ArchUnit and Spring Modulith violations. Fixed violations drop out.
 
 The page it draws has these tabs:
 
@@ -155,7 +157,7 @@ The page it draws has these tabs:
 | `apply_harness.py` | Adds the harness. `--areas` picks the parts, `--guardrails` adds the hooks and integrity check, `--nullaway` null checks, `--observability` adds the [observability pack](#observability), `--parallel-tests` (experimental) runs unit tests side by side and Spring tests one at a time |
 | `assess.py` | Records what the harness would find, by rule and module, with comment, test-context and churn signals. `--measure-contexts` times the project's own test suite before the harness is in it. `--render` draws the page from the agent's `conclusions.json`; `--check` proves a cause fixed |
 | `serve.py` | Serves the page locally with an Agent panel: ask about a finding, click **Prove it**, or ask about a module or any selected text |
-| `baseline.py` | Makes `verify` pass on day one: marks methods NullAway rejects `@NullUnmarked`, freezes ArchUnit violations with `FreezingArchRule`, records Modulith violations in `modulith_store` by module and type, so the record survives edits. Fixed violations drop out |
+| `baseline.py` | Marks methods NullAway rejects `@NullUnmarked`, freezes ArchUnit violations with `FreezingArchRule`, records Modulith violations in `modulith_store` by module and type, so the record survives edits. Fixed violations drop out |
 | `fix_nullaway.py` | Previews record components that may need `@Nullable` and groups findings with their call sites. `--apply` updates code and removes marks it no longer needs; `--mark-new` keeps fixes and re-marks newly failing code |
 
 > [!NOTE]

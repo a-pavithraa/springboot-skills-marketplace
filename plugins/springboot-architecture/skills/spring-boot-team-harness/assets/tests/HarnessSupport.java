@@ -14,6 +14,7 @@ import com.tngtech.archunit.library.freeze.ViolationStore;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -169,7 +170,8 @@ final class HarnessSupport {
     private static String className(Path source) {
         String simpleName = source.getFileName().toString().replaceFirst("\\.java$", "");
         try {
-            return PACKAGE.matcher(Files.readString(source)).results().findFirst()
+            // Only the ASCII package line matters, and Latin-1 reads a source in any encoding.
+            return PACKAGE.matcher(Files.readString(source, StandardCharsets.ISO_8859_1)).results().findFirst()
                     .map(found -> found.group(1) + "." + simpleName)
                     .orElse(simpleName);
         } catch (IOException e) {

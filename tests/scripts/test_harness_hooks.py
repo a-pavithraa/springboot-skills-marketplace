@@ -156,6 +156,19 @@ class GuardHookTests(unittest.TestCase):
         self.assertEqual(result.refused, True)
         self.assertIn("store creation allowed", result.reason)
 
+    def test_blocks_writes_to_archunit_ignore_patterns(self):
+        path = "src/test/resources/archunit_ignore_patterns.txt"
+        for tool in ("Write", "Edit"):
+            with self.subTest(tool):
+                result = self.guard({"tool_name": tool, "tool_input": {"file_path": path}})
+                self.assertEqual(result.refused, True)
+        for action in ("Add File", "Update File"):
+            with self.subTest(action):
+                change = "+.*\n" if action == "Add File" else "@@\n+.*\n"
+                self.assertEqual(self.patch(f"*** {action}: {path}\n{change}", Path.cwd()).refused, True)
+        self.assertEqual(self.bash(f"echo '.*' >> {path}").refused, True)
+        self.assertEqual(self.bash(f"cat {path}").refused, False)
+
     def test_blocks_edits_to_existing_rule_tests_but_not_new_ones(self):
         root = Path(tempfile.mkdtemp())
         rules = root / "src/test/java/com/acme/CodeRulesTests.java"
@@ -346,6 +359,18 @@ class IntegrityCheckTests(unittest.TestCase):
     def test_removing_fixed_violations_from_the_record_passes(self):
         result = self.check({"src/test/resources/archunit_store/abc": "A uses B\n"})
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_only_added_archunit_ignore_patterns_fail(self):
+        path = "src/test/resources/archunit_ignore_patterns.txt"
+        with self.subTest("new file"):
+            result = self.check({path: ".*\n"})
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(path, result.stdout)
+        self.commit_as_base({path: "one\ntwo\n"})
+        for patterns, expected in (("one\ntwo\n", 0), ("one\n", 0), ("one\ntwo\n.*\n", 1), (".*\n", 1)):
+            with self.subTest(patterns):
+                result = self.check({path: patterns})
+                self.assertEqual(result.returncode, expected, result.stdout)
 
     MODULE_INFO = "src/main/java/com/acme/orders/package-info.java"
 

@@ -2070,9 +2070,11 @@ expect_failure "UnusedCodeTests: a method only a test calls" 'is called only fro
 
 perl -0pi -e 's|(\n\}\s*)$|\n    public void setCurrency(String currency) {}$1|' src/main/java/com/acme/shop/catalog/Catalog.java
 printf 'package com.acme.shop;\n\nclass CatalogCurrencyTests {\n    @org.junit.jupiter.api.Test\n    void sets() {\n        new com.acme.shop.catalog.Catalog().setCurrency("EUR");\n    }\n}\n' > src/test/java/com/acme/shop/CatalogCurrencyTests.java
-if "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then pass "UnusedCodeTests: a setter only a test calls is allowed, since binding calls it"
-else fail "UnusedCodeTests: a setter only a test calls was rejected"; tail -40 out.log; fi
-reset
+printf 'greeting=Gr\374\337e\n' > src/main/resources/messages_de.properties
+for folder in main test; do printf 'package com.acme.shop;\n\n// Gr\374\337e\nclass Latin%s {}\n' "$folder" > "src/$folder/java/com/acme/shop/Latin$folder.java"; done
+expect_passes test -Dproject.build.sourceEncoding=ISO-8859-1 -Dtest=UnusedCodeTests,BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "UnusedCodeTests: a setter only a test calls is allowed, since binding calls it" 'is called only from tests' \
+  "UnusedCodeTests and BuildSetupTests: Latin-1 properties and Java files" 'MalformedInputException'
 
 # Features wired up halfway, each beside one that only looks like it.
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>|' pom.xml
