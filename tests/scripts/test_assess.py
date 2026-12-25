@@ -1114,7 +1114,8 @@ class ContextStatisticsTests(unittest.TestCase):
     def test_the_suite_is_measured_without_the_harness_in_it(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-        write(root, {"pom.xml": "<project/>", "src/main/java/com/acme/App.java":
+        gradle = {"build.gradle.kts": "plugins { java }\n", "settings.gradle.kts": "", "gradlew": ""}
+        write(root, {**gradle, "pom.xml": "<project/>", "src/main/java/com/acme/App.java":
                      "package com.acme;\n@SpringBootApplication\nclass App {}\n"})
         for command in (["git", "init", "-q"], ["git", "add", "-A"],
                         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"]):
@@ -1122,10 +1123,13 @@ class ContextStatisticsTests(unittest.TestCase):
         seen = []
 
         def gates(target, base, log):
+            self.assertEqual("maven", assess.build_of(target)[0])
             (target / "installed-by-the-harness").touch()
             return [], "", ""
 
         def measured(target):
+            self.assertEqual("maven", assess.build_of(target)[0])
+            self.assertFalse((target / "gradlew").exists())
             seen.append((target / "installed-by-the-harness").exists())
             return {"not_run": "stub"}
 
@@ -1135,7 +1139,18 @@ class ContextStatisticsTests(unittest.TestCase):
                     mock.patch.object(sys, "argv", ["assess.py", str(root), "--out", str(root / "out"), *flags]), \
                     mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
                 assess.main()
+                report = json.loads((root / "out/report.json").read_text(encoding="utf-8"))
+                self.assertIn("Selected Maven" if "--no-build" in flags else "Assessed the Maven build",
+                              report["build_warning"])
+                page = assess.render(report)
+                self.assertIn("Gradle was not assessed", page.split('id="blind"', 1)[1])
+                self.assertIn("src/test/java import ArchUnit", page.split('id="apply"', 1)[1].split("</section>")[0])
+                self.assertNotIn('class="area"', page)
+                self.assertNotIn('id="apply-copy"', page)
+                self.assertNotIn("apply_harness.py", page)
         self.assertEqual(seen, [False, False])
+        self.assertEqual(gradle, {name: (root / name).read_text(encoding="utf-8") for name in gradle})
+        self.assertEqual("<project/>", (root / "pom.xml").read_text(encoding="utf-8"))
 
     def test_a_suite_without_containers_or_contexts_is_timed_without_docker(self):
         root = Path(tempfile.mkdtemp())
