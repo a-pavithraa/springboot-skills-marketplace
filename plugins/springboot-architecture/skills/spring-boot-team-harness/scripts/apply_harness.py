@@ -811,23 +811,56 @@ SKIPS_GATES = re.compile(r"-DskipTests\b|-Dmaven\.test\.skip|-Dspotless\.check\.
                          r"--exclude-task\s*:?(?:test|check)\b")
 
 
-TEST_COMMAND = re.compile(r"\bmvnw?\b.*\stest(?=\s|$)")
-# Flags that pick some of the tests, or let the job pass when one fails.
-FEWER_TESTS = re.compile(r"\s-(?:D(?:test|groups|excludedGroups|surefire\.\S+|maven\.test\.failure\.ignore)\b|"
-                         r"P|pl\b|-projects\b|-activate-profiles\b|fn\b|-fail-never\b)|\|\|")
+# The whole command, since a flag this doesn't know, a cd before it or a || after it can leave tests out.
+QUIET_FLAGS = (r"(?:\s+(?:clean|-B|--batch-mode|-ntp|--no-transfer-progress|-q|--quiet|-U|--update-snapshots|-e|--errors|"
+               r"-V|--show-version))*")
+TEST_COMMAND = re.compile(rf"[\s-]*(?:run\s*:\s*)?(?:\./)?mvnw?{QUIET_FLAGS}\s+test{QUIET_FLAGS}\s*")
+# On a step, its job or the workflow: a pull request may not run the command, may pass when it fails, or runs it
+# somewhere else.
+MAY_NOT_COUNT = re.compile(r"[\s-]*(?:if|continue-on-error|working-directory|defaults)\s*:")
 # A command's flags on the lines under it, after a backslash or in a folded block.
 MORE_FLAGS = re.compile(r"[ \t]*\\?\n[ \t]+(?=--?[A-Za-z])")
+
+
+def always_runs(lines: list[str], at: int) -> bool:
+    """Whether the command on this line is a step's run, and nothing on the step, its job or the workflow may skip it,
+    forgive it or move it. Reads the YAML by its indentation: a list item's keys start after its dash."""
+    def column(line: str) -> int:
+        return len(line) - len(line.lstrip(" -"))
+
+    def parent(of: int) -> int | None:
+        return next((i for i in range(of - 1, -1, -1) if column(lines[i]) < column(lines[of])), None)
+
+    def starts_item(i: int, level: int) -> bool:
+        return column(lines[i]) == level and lines[i].lstrip().startswith("- ")
+
+    if not re.match(r"[\s-]*run\s*:", lines[at]):
+        at = parent(at)
+        if at is None or not re.match(r"[\s-]*run\s*:", lines[at]):
+            return False
+    while at is not None:
+        level, first, last = column(lines[at]), at, at + 1
+        while not starts_item(first, level) and first > 0 and column(lines[first - 1]) >= level:
+            first -= 1
+        while last < len(lines) and column(lines[last]) >= level and not starts_item(last, level):
+            last += 1
+        if any(column(line) == level and MAY_NOT_COUNT.match(line) for line in lines[first:last]):
+            return False
+        at = parent(first)
+    return True
 
 
 def runs_gates(workflow: str, gradle: bool, folder: str, tests_are_enough: bool = False) -> bool:
     """Whether a workflow runs the gates on every pull request: a pull_request or merge_group trigger, the build
     through verify (Maven) or build or check (Gradle) without a flag that skips tests or checks, and the project's
-    folder named, all outside comments. With tests_are_enough, mvn test on the whole suite counts too."""
+    folder named, all outside comments. With tests_are_enough, a step that always runs mvn test on the whole suite
+    counts too, for a project at the repository's root."""
     workflow = MORE_FLAGS.sub(" ", YAML_COMMENT.sub("", workflow))
+    lines = [line for line in workflow.splitlines() if line.strip()]
     return (bool(CI_TRIGGER.search(workflow)) and (not folder or folder in workflow)
-            and any((GATE_COMMAND[gradle].search(line)
-                     or tests_are_enough and TEST_COMMAND.search(line) and not FEWER_TESTS.search(line))
-                    and not SKIPS_GATES.search(line) for line in workflow.splitlines()))
+            and any(GATE_COMMAND[gradle].search(line) and not SKIPS_GATES.search(line)
+                    or tests_are_enough and not folder and TEST_COMMAND.fullmatch(line) and always_runs(lines, at)
+                    for at, line in enumerate(lines)))
 
 
 # Maven's phases up to test. A check bound to a later one runs in verify and not in test.
@@ -846,9 +879,11 @@ def ends_at_test(pom: str) -> bool:
     """Whether verify checks nothing that test doesn't, as far as this pom shows. What it can't show counts as a
     check: another parent, modules, a phase in a property, a goal it doesn't know. Profiles count as if active."""
     try:
-        project = ElementTree.fromstring(re.sub(r'\sxmlns="[^"]*"', "", pom).encode("utf-8"))
+        project = ElementTree.fromstring(pom.strip().encode("utf-8"))
     except ElementTree.ParseError:
         return False
+    for element in project.iter():
+        element.tag = str(element.tag).rpartition("}")[2]
     if (project.findtext("parent/artifactId", "spring-boot-starter-parent").strip() != "spring-boot-starter-parent"
             or project.find(".//modules") is not None):
         return False

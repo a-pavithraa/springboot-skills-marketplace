@@ -2229,7 +2229,10 @@ class ApplyHarnessTests(unittest.TestCase):
     }
 
     def job_added(self, pom_text: str, run: str, formatter: str = "--no-formatter") -> bool:
-        ci = f"on: [push, pull_request]\njobs:\n  build:\n    steps:\n      - name: Test\n        run: |\n          {run}\n"
+        return self.job_added_beside(pom_text, "on: [push, pull_request]\njobs:\n  build:\n    steps:\n"
+                                     f"      - name: Test\n        run: |\n          {run}\n", formatter)
+
+    def job_added_beside(self, pom_text: str, ci: str, formatter: str = "--no-formatter") -> bool:
         root = self.project(pom_text, {".github/workflows/ci.yml": ci})
         printed = self.run_script(root, formatter).stdout
         added = (root / ".github/workflows/verify.yml").exists()
@@ -2246,10 +2249,47 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_the_job_stays_when_the_workflow_runs_less_than_every_test(self):
         for run in ("./mvnw test -Dtest=OrderTests", "./mvnw test \\\n            -Pe2e", "./mvnw test -DskipTests",
                     "./mvnw test -pl orders", "./mvnw test -Dgroups=fast", "./mvnw test || true", "./mvnw test-compile",
-                    "./mvnw compile -Dphase=test", "./mvnw test -fn",
+                    "./mvnw compile -Dphase=test", './mvnw test "-Dtest=OrderTests"', "./mvnw test --define test=OrderTests",
+                    "./mvnw test -D test=OrderTests", "cd payments && ./mvnw test", "echo ./mvnw test", "./mvnw test -fn",
                     "./mvnw --batch-mode \\\n            -Pe2e test-compile exec:java@install-browsers",
                     "./mvnw install:install-file -Dfile=lib.jar"):
             self.assertTrue(self.job_added(STANDARD, run), run)
+
+    def test_the_job_stays_when_a_pull_request_may_not_run_the_step_or_may_pass_without_it(self):
+        ci = """\
+            name: CI
+            on:
+              push:
+              pull_request:
+            jobs:
+              lint:
+                if: github.event_name == 'push'
+                steps:
+                  - run: npm test
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v5
+                    if: always()
+                  - name: Test
+                    run: ./mvnw -B test
+                  - if: github.event_name == 'push'
+                    run: ./publish.sh
+            """
+        ci = textwrap.dedent(ci)
+        self.assertFalse(self.job_added_beside(STANDARD, ci))
+        step, job = "        run: ./mvnw -B test\n", "    runs-on: ubuntu-latest\n"
+        for name, text in {
+                "a job for pushes": ci.replace(job, job + "    if: github.event_name == 'push'\n"),
+                "a step for pushes": ci.replace(step, step + "        if: github.event_name == 'push'\n"),
+                "a step that may fail": ci.replace(step, "        continue-on-error: true\n" + step),
+                "a job that may fail": ci.replace(job, "    continue-on-error: ${{ matrix.new }}\n" + job),
+                "another folder": ci.replace(step, step + "        working-directory: payments\n"),
+                "only a step's name": ci.replace("name: Test", "name: ./mvnw test").replace(step, "        run: echo\n"),
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(ci, text)
+                self.assertTrue(self.job_added_beside(STANDARD, text))
 
     def test_the_job_stays_when_the_build_checks_something_after_the_tests_or_might(self):
         for name, later in self.LATER_CHECKS.items():
@@ -2262,6 +2302,8 @@ class ApplyHarnessTests(unittest.TestCase):
         for name, text in {
                 "a profile": STANDARD.replace("</project>", profile + "</project>"),
                 "plugin management": STANDARD.replace("<build>", managed),
+                "a namespace in single quotes": with_plugins(STANDARD, check).replace(
+                    'xmlns="http://maven.apache.org/POM/4.0.0"', "xmlns='http://maven.apache.org/POM/4.0.0'"),
                 "another parent": STANDARD.replace("spring-boot-starter-parent", "acme-parent"),
                 "modules": STANDARD.replace("</project>", "<modules><module>orders</module></modules></project>"),
         }.items():
