@@ -640,12 +640,12 @@ class CarrierLogins {
     record Printer(String user, String secret) {
         @Override
         public String toString() {
-            return CarrierLogins.reflect(this);
+            return CarrierLogins.reflect("printer", this);
         }
     }
 
-    static String reflect(Object any) {
-        return any.getClass().getName();
+    static String reflect(Object... parts) {
+        return java.util.Arrays.toString(parts);
     }
 
     record Mixed(String user, String secret) {

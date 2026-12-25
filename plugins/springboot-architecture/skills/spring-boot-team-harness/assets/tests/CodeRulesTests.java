@@ -1094,7 +1094,7 @@ class CodeRulesTests {
                         && (!TO_STRING_BUILDERS.contains(target.getOwner().getSimpleName())
                                 || target.getName().equals("reflectionToString")))
                 .flatMap(target -> target.getRawParameterTypes().stream())
-                .anyMatch(parameter -> type.isAssignableTo(parameter.getName()));
+                .anyMatch(parameter -> type.isAssignableTo(parameter.getBaseComponentType().getName()));
         return !handsItselfOver && reads.stream()
                 .filter(read -> MAIN.contain(read.getTargetOwner().getName())
                         && type.isAssignableTo(read.getTargetOwner().getName()))
