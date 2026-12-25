@@ -13,6 +13,7 @@
 #   - widens a module's boundary rules in package-info.java: adds to allowedDependencies, removes it, or changes
 #     @ApplicationModule otherwise (removing entries from allowedDependencies is fine)
 #   - changes archunit.properties
+#   - adds lines to archunit_ignore_patterns.txt (removing patterns is fine)
 #   - changes or deletes an existing rule test (adding a new one is fine)
 #   - changes or deletes a migration that is on the base branch (adding a new one is fine)
 #   - changes or deletes the harness hooks, this script or its workflow, or the verify workflow the harness added
@@ -134,6 +135,10 @@ while IFS=$'\t' read -r status path; do
       fi ;;
     */archunit.properties | archunit.properties)
       problem "$path" "changes how the ArchUnit freeze record works." ;;
+    */archunit_ignore_patterns.txt | archunit_ignore_patterns.txt)
+      if [ "$status" != D ] && [ "$(git diff --numstat "$base"...HEAD -- "$path" | cut -f1)" != 0 ]; then
+        problem "$path" "adds patterns that hide ArchUnit violations. Fix the violations instead."
+      fi ;;
     */db/migration/*)
       [ "$status" = A ] || problem "$path" "is on the base branch, so it may already have run; Flyway fails when its checksum changes. Add a new migration instead." ;;
     */"$extensions")

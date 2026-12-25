@@ -46,7 +46,7 @@ if printf '%s' "$input" | grep -q '"tool_name" *: *"Bash"'; then
     && printf '%s' "$command" | grep -Eq -- '-Dmaven\.test\.failure\.ignore(=true)?([^[:alnum:]._=-]|$)|(^|[[:space:]])(-fn|--fail-never)([[:space:]]|$)' \
     && block "that runs the gates with test failures ignored, so the build succeeds over failing gates. Run it without that flag, and fix what fails." ignore-failures
   # Writing commands that name a protected file. Not exhaustive: the Harness integrity CI check is the backstop.
-  printf '%s' "$command" | grep -Eq "archunit_store|modulith_store|archunit\.properties|package-info\.java|($rule_tests)\.java" \
+  printf '%s' "$command" | grep -Eq "archunit_store|modulith_store|archunit\.properties|archunit_ignore_patterns\.txt|package-info\.java|($rule_tests)\.java" \
     && printf '%s' "$command" | grep -Eq '(^|[^0-9&])>|(^|[[:space:];&|])(sed|perl)([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[a-zA-Z]*i|--in-place)|(^|[[:space:];&|])(tee|truncate|rm|mv|cp|python3?|node|ruby)([[:space:]]|$)' \
     && block "that command writes to a file holding the team's build rules or a record of tolerated violations. Fix the code the rule reports. To change a rule, ask the user." bash-protected-file
   exit 0
@@ -66,6 +66,8 @@ check_path() {
       block "src/test/resources/modulith_store records the module-boundary violations that existed before the harness, so they're tolerated. Fix the new violation instead. To accept one on purpose, ask the user." modulith-store ;;
     */archunit.properties)
       block "archunit.properties sets how the freeze record works; with store creation allowed, new violations would be recorded as accepted. Fix the violation instead, or ask the user." archunit-properties ;;
+    */archunit_ignore_patterns.txt)
+      block "archunit_ignore_patterns.txt hides matching ArchUnit violations. Fix the violation instead, or ask the user." archunit-ignore-patterns ;;
     */HarnessSupport.java | */CodeRulesTests.java | */DesignRulesTests.java | */ConfigurationKeysTests.java | */BuildSetupTests.java | */UnusedCodeTests.java | */ModuleBoundariesTests.java \
       | */ModularityTests.java | */ArchUnitTests.java | */ArchitectureRulesTest.java | */LogLeakCheck.java | *ArchRuleTests.java | *PropertyTests.java)
       [ -e "$path" ] && block "${path##*/} holds the team's build rules, and a change to it changes what every developer's build accepts. Fix the code the rule reports. To change a rule, ask the user." rule-test
@@ -96,12 +98,11 @@ check_path() {
   return 0
 }
 
-# Codex edits files with apply_patch: the patch text names each file it updates, deletes or moves to. Adding a file
-# passes, as Write does for a file that doesn't exist yet.
+# Codex edits files with apply_patch: the patch text names each file it adds, updates, deletes or moves to.
 if printf '%s' "$input" | grep -q '"tool_name" *: *"apply_patch"'; then
   # The patch is a JSON string: an escaped backslash in a Windows path becomes /, then each \n ends a line.
   printf '%s' "$input" | awk '{ gsub(/\\\\/, "/"); gsub(/\\n/, "\n"); print }' \
-    | sed -n -E 's/^\*\*\* (Update File|Delete File|Move to): (.*[^[:space:]])[[:space:]]*$/\2/p' \
+    | sed -n -E 's/^\*\*\* (Add File|Update File|Delete File|Move to): (.*[^[:space:]])[[:space:]]*$/\2/p' \
     | while IFS= read -r file; do
       check_path "$file"
     done

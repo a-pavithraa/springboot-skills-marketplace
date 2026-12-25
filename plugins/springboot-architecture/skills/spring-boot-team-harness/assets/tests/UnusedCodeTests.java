@@ -21,6 +21,8 @@ import com.tngtech.archunit.lang.SimpleConditionEvent;
 import com.tngtech.archunit.lang.syntax.elements.ClassesShouldConjunction;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.MalformedInputException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -553,9 +555,13 @@ class UnusedCodeTests {
 
     private static String read(Path path) {
         try {
-            return Files.readString(path);
+            try {
+                return Files.readString(path);
+            } catch (MalformedInputException e) {
+                return Files.readString(path, StandardCharsets.ISO_8859_1);
+            }
         } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            throw new UncheckedIOException("Cannot read " + path, e);
         }
     }
 
