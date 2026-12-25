@@ -805,7 +805,7 @@ def build_jdk(release: str) -> str:
 CI_TRIGGER = re.compile(r"^\s*(?:on\s*:.*\b(?:pull_request|merge_group)\b(?!_)|(?:pull_request|merge_group)\s*:)", re.M)
 # shortcut: a # inside a quoted string also starts a comment here; parse the YAML if that ever misleads.
 YAML_COMMENT = re.compile(r"(?:^|\s)#.*$", re.M)
-GATE_COMMAND = {False: re.compile(r"\bmvnw?\b.*\b(?:verify|install|deploy)\b"),
+GATE_COMMAND = {False: re.compile(r"\bmvnw?\b.*\s(?:verify|install|deploy)(?![\w:.=-])"),
                 True: re.compile(r"\bgradlew?\b.*\b(?:build|check)\b")}
 SKIPS_GATES = re.compile(r"-DskipTests\b|-Dmaven\.test\.skip|-Dspotless\.check\.skip|-x\s*:?(?:test|check)\b|"
                          r"--exclude-task\s*:?(?:test|check)\b")

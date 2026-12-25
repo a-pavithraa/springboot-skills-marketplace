@@ -2246,7 +2246,9 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_the_job_stays_when_the_workflow_runs_less_than_every_test(self):
         for run in ("./mvnw test -Dtest=OrderTests", "./mvnw test \\\n            -Pe2e", "./mvnw test -DskipTests",
                     "./mvnw test -pl orders", "./mvnw test -Dgroups=fast", "./mvnw test || true", "./mvnw test-compile",
-                    "./mvnw compile -Dphase=test", "./mvnw test -fn"):
+                    "./mvnw compile -Dphase=test", "./mvnw test -fn",
+                    "./mvnw --batch-mode \\\n            -Pe2e test-compile exec:java@install-browsers",
+                    "./mvnw install:install-file -Dfile=lib.jar"):
             self.assertTrue(self.job_added(STANDARD, run), run)
 
     def test_the_job_stays_when_the_build_checks_something_after_the_tests_or_might(self):
