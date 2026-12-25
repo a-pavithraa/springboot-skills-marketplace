@@ -290,6 +290,10 @@ class CodeRulesTests {
 
     private static final Set<String> CONVERTED_TYPES = convertedTypes();
 
+    /** The toString builders of Guava, Commons Lang and Spring: of the object itself they print the class's name. */
+    private static final Set<String> TO_STRING_BUILDERS =
+            Set.of("MoreObjects", "ToStringHelper", "ToStringBuilder", "ToStringCreator");
+
     /** Request parameters Spring binds from the body, and validates only when the parameter is @Valid. */
     private static final List<String> BOUND_FROM_THE_BODY = List.of(
             "org.springframework.web.bind.annotation.RequestBody", "org.springframework.web.bind.annotation.RequestPart");
@@ -1086,7 +1090,9 @@ class CodeRulesTests {
         boolean handsItselfOver = reads.stream()
                 .filter(JavaCall.class::isInstance)
                 .map(read -> ((JavaCall<?>) read).getTarget())
-                .filter(target -> !target.getOwner().getPackageName().startsWith("java."))
+                .filter(target -> !target.getOwner().getPackageName().matches("java\\.(?!lang\\.reflect).*")
+                        && (!TO_STRING_BUILDERS.contains(target.getOwner().getSimpleName())
+                                || target.getName().equals("reflectionToString")))
                 .flatMap(target -> target.getRawParameterTypes().stream())
                 .anyMatch(parameter -> type.isAssignableTo(parameter.getName()));
         return !handsItselfOver && reads.stream()

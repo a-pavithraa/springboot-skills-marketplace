@@ -655,6 +655,25 @@ class CarrierLogins {
         }
     }
 
+    /** Spring's builder prints the class's name and what it is given; Guava's and Commons Lang's do the same. */
+    record Built(String user, String secret) {
+        @Override
+        public String toString() {
+            return new org.springframework.core.style.ToStringCreator(this).append("user", user).toString();
+        }
+    }
+
+    record Invoked(String user, String secret) {
+        @Override
+        public String toString() {
+            try {
+                return String.valueOf(getClass().getMethod("secret").invoke(this));
+            } catch (ReflectiveOperationException e) {
+                return "";
+            }
+        }
+    }
+
     static String show(Mixed login) {
         return login.secret();
     }
@@ -673,6 +692,10 @@ class CarrierLogins {
     record PrinterLogin(String url, Printer credentials) {}
 
     record MixedLogin(String url, Mixed credentials) {}
+
+    record BuiltLogin(String url, Built credentials) {}
+
+    record InvokedLogin(String url, Invoked credentials) {}
 
     record StarredLogin(String url, Starred credentials) {}
 
@@ -777,13 +800,13 @@ for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Thrott
     "generated toString that prints accessToken, apiKey, authorizationHeader, webhookSecret" "takes ReturnRequest, which declares constraints, without @Valid"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
 done
-for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin PrinterLogin MixedLogin; do
+for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin PrinterLogin MixedLogin InvokedLogin; do
   if grep -qF "CarrierLogins\$$login> has a generated toString that prints credentials" out.log; then pass "CodeRulesTests: $login prints its credentials"
   else fail "CodeRulesTests: $login was not reported"; fi
 done
 if grep -qF 'CarrierLogins$PagedLogin> has a generated toString that prints accessToken, nextPageToken' out.log; then pass "CodeRulesTests: a record that prints a secret keeps the text a baseline recorded for it"
 else fail "CodeRulesTests: PagedLogin's text changed, so a recorded violation would read as a new one"; fi
-if grep -qE 'CarrierLogins\$(MaskedLogin|StarredLogin|NextPage)>' out.log; then fail "CodeRulesTests: a type that masks itself or a page token was rejected"
+if grep -qE 'CarrierLogins\$(MaskedLogin|StarredLogin|BuiltLogin|NextPage)>' out.log; then fail "CodeRulesTests: a type that masks itself or a page token was rejected"
 else pass "CodeRulesTests: a component whose own toString leaves the secret out, and a page token, pass"; fi
 if grep -qF "Ledger.named()" out.log; then fail "CodeRulesTests: a @Transactional that names its manager was rejected"
 else pass "CodeRulesTests: a @Transactional that names its manager passes"; fi
