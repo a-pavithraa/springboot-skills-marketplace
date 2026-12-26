@@ -684,6 +684,60 @@ def find_application(project: Path) -> tuple[str, str]:
     return "", ""
 
 
+def no_application(project: Path) -> str:
+    """Why a project without an application can't take the harness, and which of its modules can."""
+    model = maven_model(project / "pom.xml")
+    modules = [] if model is None else sorted(module.text.strip() for module in model.iterfind("{*}modules/{*}module") if module.text)
+    if not modules:
+        return "ERROR: no @SpringBootApplication class under src/main/java."
+    able = [module for module in modules if find_application(project / module)[0]]
+    unable = [module for module in modules if module not in able]
+    return ("ERROR: this pom only groups modules. "
+            + (f"Run it on one that has an application: {', '.join(able)}." if able else "None of them has an application.")
+            + (f" {', '.join(unable)} {'has' if len(unable) == 1 else 'have'} none, so the harness doesn't check "
+               f"{'it' if len(unable) == 1 else 'them'}." if able and unable else ""))
+
+
+def maven_model(pom: Path) -> ElementTree.Element | None:
+    try:
+        return ElementTree.parse(pom).getroot() if pom.is_file() else None
+    except ElementTree.ParseError:
+        return None
+
+
+def with_parents(project: Path) -> str:
+    """The project's pom followed by the parent poms Maven finds beside it, nearest first, so the first value of a
+    setting is the one in force. A parent that comes from a repository isn't read."""
+    texts, seen, path, expected = [], set(), project / "pom.xml", None
+    while path.is_file() and path.resolve() not in seen:
+        seen.add(path.resolve())
+        model = maven_model(path)
+        # Maven skips a pom at that place with another name, and takes the parent from the repository.
+        if expected and (model is None or model.findtext("{*}artifactId", "").strip() != expected):
+            break
+        texts.append(path.read_text(encoding="utf-8"))
+        parent = None if model is None else model.find("{*}parent")
+        relative = "" if parent is None else (parent.findtext("{*}relativePath", "../pom.xml") or "").strip()
+        if not relative:
+            break
+        expected = parent.findtext("{*}artifactId", "").strip()
+        path = path.parent / relative
+        path = path / "pom.xml" if path.is_dir() else path
+    return "\n".join(texts)
+
+
+def modules_needed(project: Path) -> list[str]:
+    """The modules beside this one that it depends on, by the parent pom in the folder above."""
+    model, above = maven_model(project / "pom.xml"), maven_model(project.parent / "pom.xml")
+    if model is None or above is None:
+        return []
+    beside = {module.text.strip() for module in above.iterfind("{*}modules/{*}module") if module.text} - {project.name}
+    names = {(found.findtext("{*}artifactId") or "").strip() for name in beside
+             if (found := maven_model(project.parent / name / "pom.xml")) is not None}
+    return sorted(names & {(needed.text or "").strip()
+                           for needed in model.iterfind("{*}dependencies/{*}dependency/{*}artifactId")} - {""})
+
+
 def pom_value(pom: str, pattern: str, default: str) -> str:
     match = re.search(pattern, pom, re.S)
     return match.group(1).strip() if match else default
@@ -775,7 +829,7 @@ def nullaway_stays_out(project: Path, last: dict) -> str:
         declared = build_file.read_text(encoding="utf-8")
         if NULLAWAY_OPTION.search(declared):
             return ""
-    target = java_target(declared, gradle)
+    target = java_target(declared if gradle else with_parents(project), gradle)
     if target:
         return f"the build targets Java {target}" if int(target) < MIN_ERROR_PRONE_JDK else ""
     if committed := committed_jdk(project):
@@ -1512,14 +1566,15 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         check_gradle_build(project, declared)
     app_package, app_class = find_application(project)
     if not (base_package or app_package):
-        sys.exit("ERROR: no @SpringBootApplication class under src/main/java. Add one, or pass --base-package with "
-                 "--no-modules.")
+        reason = no_application(project)
+        sys.exit(reason if "only groups modules" in reason else f"{reason} Add one, or pass --base-package with --no-modules.")
     base_package = base_package or app_package
     script_path = project / GRADLE_SCRIPT
     # Spring Boot's parent sets Java 17 when the pom doesn't.
-    java_version = java_target(declared, gradle) or ("17" if not gradle and "spring-boot-starter-parent" in pom
+    inherited = declared if gradle else with_parents(project)
+    java_version = java_target(inherited, gradle) or ("17" if not gradle and "spring-boot-starter-parent" in inherited
                                                      else "25")
-    boot_version = boot_version_of(declared, gradle)
+    boot_version = boot_version_of(inherited, gradle)
     pins = PINS_FOR_BOOT.get(tuple(version_key(boot_version)[:2]), {})
     # CI, Claude Code settings and hooks only work at the repository root, which can be above the build's folder.
     root = repository_root(project)
@@ -1571,7 +1626,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             nullaway = "marked"
         areas = areas | installed if keep else areas
     # The runtime pack changes what the app does, so a first install leaves it out until --observability asks.
-    chosen = changes.lock.get(options, {}) if changes.lock else {"modules": True, "observability": False}
+    installed_here = options in changes.lock or any(key.startswith(f"{folder}/" if folder else "") for key in changes.lock)
+    chosen = changes.lock.get(options, {}) if installed_here else {"modules": True, "observability": False}
     # Read on every run, so a rerun without --boot3 doesn't move a Boot 3 project onto Boot 4's versions and rules; a
     # version the build doesn't show keeps the last install's mode.
     major = version_key(boot_version)[:1]
@@ -1589,6 +1645,16 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     elif not major and not boot3:
         changes.lines.append(f"{'note':8} no Spring Boot version in the build: installed for Boot 4. On Boot 3, rerun "
                              "with --boot3")
+    in_force = re.sub(r"<!--.*?-->|<profiles>.*?</profiles>", "", "" if gradle else inherited, flags=re.S)
+    skipping = next((name for name in ("skipTests", "maven.test.skip")
+                     if pom_value(in_force, rf"<{re.escape(name)}>([^<]*)<", "") == "true"), "")
+    if skipping:
+        changes.lines.append(f"{'note':8} the build sets {skipping}=true, so no rule would run. Set "
+                             f"<{skipping}>false</{skipping}> in this pom's properties")
+    if needed := [] if gradle else modules_needed(project):
+        changes.lines.append(f"{'note':8} {folder or project.name} needs {', '.join(needed)}, "
+                             f"{'a module' if len(needed) == 1 else 'modules'} beside it, and the harness builds one module "
+                             "on its own. Run mvn install -DskipTests in the folder above first, here and in CI")
     kept = []
     if modules is None:
         modules = chosen.get("modules", any(key.startswith(f"{folder}/" if folder else "")
@@ -1725,7 +1791,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                              for name in ("settings.gradle.kts", "settings.gradle") if (project / name).exists())
         project_name = gradle_value(settings, (r"rootProject\.name\s*=\s*[\"']([^\"']+)",), project.name)
     else:
-        project_name = pom_value(pom, r"</parent>.*?<artifactId>([^<]+)</artifactId>", project.name)
+        model = maven_model(build_file)
+        project_name = project.name if model is None else model.findtext("{*}artifactId", project.name).strip()
     values = {
         "{{PROJECT_NAME}}": project_name,
         "{{BOOT_VERSION}}": boot_version or ("3" if boot3 else "4"),
@@ -1995,7 +2062,15 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     for integrity in INTEGRITY if guardrails else ():
         changes.own(at_root(integrity), (ASSETS / "project" / integrity).read_text(encoding="utf-8"),
                     ASSETS / "project" / integrity)
-    if ours:
+    # One job builds one folder: a second module must not take it from the first.
+    built = re.search(r"working-directory: *(\S+)", (root / ours).read_text(encoding="utf-8")) \
+        if ours and (root / ours).exists() else None
+    elsewhere = built and built[1] != (folder or ".") and "options" + ("" if built[1] == "." else f":{built[1]}") in changes.lock
+    if elsewhere:
+        changes.keep(at_root(ours), f"builds {'the root project' if built[1] == '.' else built[1]}")
+        changes.lines.append(f"{'note':8} {Path(ours).name} builds {'the root project' if built[1] == '.' else built[1]}, so CI "
+                             f"doesn't run {folder or 'the root project'}'s rules. Add a job for it to a workflow of the team's")
+    elif ours:
         changes.own(at_root(ours), render((ASSETS / "project" / WORKFLOW).read_text(encoding="utf-8")),
                     ASSETS / "project" / WORKFLOW)
     elif runs_build:

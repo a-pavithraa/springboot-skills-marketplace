@@ -59,7 +59,7 @@ A skill loads when a request matches its description. To force one, name it: `$c
 
 https://github.com/user-attachments/assets/805f0a2a-88cd-4d43-ab56-abfdc9c89f63
 
-`scripts/apply_harness.py` adds the harness to a Maven project or a single-project Gradle build (Groovy or Kotlin DSL). A first install adds the rule tests, `AGENTS.md` and CI; `--guardrails` adds the agent hooks and the integrity check, `--nullaway` null checks, and `--areas` picks the rules. It adds only what's missing, so it works on existing services, on a project in a subfolder, and on top of Spotless or Spring Modulith. On Gradle the gates live in `gradle/harness.gradle`, applied with one line. Rerun it after updating the plugin.
+`scripts/apply_harness.py` adds the harness to a Maven project or a single-project Gradle build (Groovy or Kotlin DSL). In a Maven project with several modules, run it on each module that has an application: it checks that module's code, not its libraries'. A first install adds the rule tests, `AGENTS.md` and CI; `--guardrails` adds the agent hooks and the integrity check, `--nullaway` null checks, and `--areas` picks the rules. It adds only what's missing, so it works on existing services, on a project in a subfolder, and on top of Spotless or Spring Modulith. On Gradle the gates live in `gradle/harness.gradle`, applied with one line. Rerun it after updating the plugin.
 
 ### Where it steers the agent
 

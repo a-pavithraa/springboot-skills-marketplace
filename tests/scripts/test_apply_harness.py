@@ -2569,6 +2569,126 @@ KOTLIN_BUILD = textwrap.dedent("""
     """).lstrip()
 
 
+class MavenModulesTests(unittest.TestCase):
+    """A parent pom over two applications and a library, which name themselves before their parent, as Maven allows."""
+
+    PARENT = """<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>{boot}</version>
+  </parent>
+  <groupId>com.acme</groupId>
+  <artifactId>mall</artifactId>
+  <version>1</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>portal</module>
+    <module>admin</module>
+    <module>common</module>
+  </modules>
+  <properties>
+    <java.version>17</java.version>
+    <skipTests>true</skipTests>
+  </properties>
+</project>
+"""
+    CHILD = """<project>
+  <modelVersion>4.0.0</modelVersion>
+  <artifactId>{name}</artifactId>
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>mall</artifactId>
+    <version>1</version>
+  </parent>
+  <dependencies>
+    <dependency>
+      <groupId>com.acme</groupId>
+      <artifactId>common</artifactId>
+      <version>1</version>
+    </dependency>
+  </dependencies>
+</project>
+"""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.write("pom.xml", self.PARENT.format(boot="4.0.1"))
+        for name in ("portal", "admin", "common"):
+            self.write(f"{name}/pom.xml", self.CHILD.format(name=name))
+            self.write(f"{name}/src/main/java/com/acme/{name}/App.java", f"package com.acme.{name};\n\n"
+                       + ("" if name == "common" else "@SpringBootApplication\n") + "class App {}\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+
+    def write(self, path: str, text: str):
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_text(text, encoding="utf-8")
+
+    def install(self, module: str, *options: str) -> str:
+        done = subprocess.run([sys.executable, str(SCRIPT), str(self.root / module), *options], capture_output=True,
+                              text=True, encoding="utf-8")
+        return done.stdout + done.stderr
+
+    def read(self, path: str) -> str:
+        return (self.root / path).read_text(encoding="utf-8")
+
+    def test_a_module_takes_its_versions_from_its_parents_and_its_name_from_itself(self):
+        printed = self.install("portal")
+        self.assertNotIn("no Spring Boot version", printed)
+        self.assertIn("# portal\n", self.read("portal/AGENTS.md"))
+        self.assertIn('java-version: "17"', self.read(".github/workflows/verify.yml"))
+        self.write("pom.xml", self.PARENT.format(boot="3.5.14"))
+        self.assertIn("Spring Boot 3.5.14: Spring Modulith 1.4", self.install("admin"))
+
+    def test_only_the_parent_maven_would_use_counts(self):
+        harness = ApplyHarnessTests.harness_module()
+        for relative, version in (("", "4.0.1"), ("<relativePath>../pom.xml</relativePath>", "4.0.1"),
+                                  ("<relativePath>..</relativePath>", "4.0.1"), ("<relativePath/>", ""),
+                                  ("<relativePath></relativePath>", ""), ("<relativePath>../common</relativePath>", "")):
+            with self.subTest(relative):
+                self.write("portal/pom.xml", self.CHILD.format(name="portal").replace("  </parent>", f"{relative}</parent>"))
+                project = self.root / "portal"
+                self.assertEqual(version, harness.boot_version_of(harness.with_parents(project), False))
+        self.write("pom.xml", self.PARENT.format(boot="4.0.1").replace("<relativePath/>", "").replace(
+            "org.springframework.boot", "com.acme").replace("spring-boot-starter-parent", "mall"))
+        self.write("portal/pom.xml", self.CHILD.format(name="portal"))
+        self.assertIn("17", harness.with_parents(self.root / "portal"), "a pom that names itself as parent ends the search")
+
+    def test_the_modules_it_needs_built_first_are_named(self):
+        self.assertIn("portal needs common, a module beside it", self.install("portal"))
+        self.write("admin/pom.xml", self.CHILD.format(name="admin").replace("<artifactId>common<", "<artifactId>commons-io<"))
+        self.assertNotIn("beside it", self.install("admin"))
+
+    def test_a_parent_that_skips_the_tests_is_named(self):
+        self.assertIn("skipTests=true, so no rule would run", self.install("portal"))
+        self.write("admin/pom.xml", self.CHILD.format(name="admin").replace(
+            "  <dependencies>", "  <properties>\n    <skipTests>false</skipTests>\n  </properties>\n  <dependencies>", 1))
+        self.assertNotIn("so no rule would run", self.install("admin"))
+
+    def test_the_pom_over_the_modules_names_the_ones_to_use(self):
+        assess = subprocess.run([sys.executable, str(SCRIPT.with_name("assess.py")), str(self.root), "--no-build"],
+                                capture_output=True, text=True, encoding="utf-8", cwd=self.root)
+        for printed in (self.install("."), self.install("common")):
+            self.assertIn("ERROR: ", printed)
+        self.assertIn("only groups modules. Run it on one that has an application: admin, portal.", self.install("."))
+        self.assertIn("common has none", self.install("."))
+        self.assertIn("no @SpringBootApplication class", self.install("common"))
+        self.assertNotEqual(0, assess.returncode)
+
+    def test_a_second_module_leaves_the_firsts_ci_job_alone(self):
+        self.install("portal")
+        workflow = self.read(".github/workflows/verify.yml")
+        self.assertIn("working-directory: portal", workflow)
+        self.assertIn("verify.yml builds portal, so CI doesn't run admin's rules", self.install("admin"))
+        self.assertEqual(workflow, self.read(".github/workflows/verify.yml"))
+        self.assertNotIn("CI doesn't run", self.install("portal"))
+        self.assertEqual(workflow, self.read(".github/workflows/verify.yml"))
+        self.assertIn(".github/workflows/verify.yml", json.loads(self.read(".claude/harness.lock")).get("files", json.loads(
+            self.read(".claude/harness.lock"))))
+
+
 class ApplyHarnessGradleTests(unittest.TestCase):
 
     def project(self, build: str, name: str = "build.gradle", extra: dict[str, str] | None = None) -> Path:
