@@ -2817,11 +2817,14 @@ expect_failures test -Dtest=TeamLogTests -Dsurefire.failIfNoSpecifiedTests=false
   "LogLeakCheck: an accepted email address doesn't hide the password beside it" 'logsAnEmailAndAPassword.* logged a credential on' \
   "LogLeakCheck: an accepted email address passes" 'Tests run: 2, Failures: 1, Errors: 0' \
   "LogLeakCheck: an accepted email address is still reported" 'WARNING. harness:   com.acme.shop.TeamLogTests logged an email address: signed in'
-if grep -q 'logged an email address: signed in' target/harness-warnings/LogLeakCheck.email-address.txt; then pass "warnings: a file for log leaks"
-else fail "warnings: no file for log leaks"; ls target/harness-warnings; fi
+echo "$leaks" > src/test/java/com/acme/shop/TeamLogTests.java
 printf 'LogLeakCheck.email-address=warn\n' > src/test/resources/harness-rules.properties
+warned=target/harness-warnings/LogLeakCheck.email-address.txt
+"$MVN" -B test -Dtest=TeamLogTests#logsAnEmail -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if grep -q 'logged an email address: signed in' $warned; then pass "warnings: a file for log leaks"
+else fail "warnings: no file for log leaks"; tail -30 out.log; fi
 "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || { fail "warnings: a clean run failed"; tail -30 out.log; }
-if [ ! -f target/harness-warnings/LogLeakCheck.email-address.txt ]; then pass "warnings: a run that logs no email address clears the file"
+if [ ! -f $warned ]; then pass "warnings: a run that logs no email address clears the file"
 else fail "warnings: the log leak's file stayed"; fi
 reset
 
@@ -3002,6 +3005,8 @@ reset
 printf 'CodeRulesTests.codeLogsInsteadOfPrinting=warn\nConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent=error\nModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n' > $rules
 perl -ni -e 'print unless /System\.out|int legacy = /' src/main/java/com/acme/shop/orders/Orders.java
 perl -ni -e 'print unless /aplication/' src/main/resources/application.properties
+mkdir -p $warned
+for rule in CodeRulesTests.codeLogsInsteadOfPrinting ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent; do echo old > $warned/$rule.txt; done
 "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || { fail "choices: the fixed code failed"; tail -40 out.log; }
 if [ -z "$(ls $warned)" ]; then pass "warnings: a rule that is clean, or no longer at warn, leaves no file"
 else fail "warnings: an old file stayed"; head -5 $warned/*; fi
