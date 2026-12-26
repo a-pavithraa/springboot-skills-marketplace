@@ -1342,17 +1342,64 @@ ANY_EXCEPTION = re.compile(r"assertThrows\(\s*(Exception|Throwable|RuntimeExcept
 ASSUMES = re.compile(r"\bassume(True|False|That)\s*\(")
 
 
-def bodies(text: str) -> dict[str, tuple[int, str]]:
-    """Each method of a class: its line and its body, found by matching braces. Strings and comments may hold braces;
-    a test file rarely does, and a miscount only ends one body early."""
-    found = {}
-    for match in METHOD.finditer(text):
-        depth, end = 1, match.end()
-        while depth and end < len(text):
-            depth += {"{": 1, "}": -1}.get(text[end], 0)
-            end += 1
-        found.setdefault(match.group(1), (text.count("\n", 0, match.start()) + 1, text[match.end():end - 1]))
-    return found
+def without_literals(code: str) -> str:
+    """The code at its length, its strings and characters blank: a brace or a call in one is only text."""
+    return JAVA_COMMENT.sub(lambda part: re.sub(r"[^\n]", " ", part.group(0)), code)
+
+
+def body_end(plain: str, start: int) -> int:
+    """Where the body that starts here ends, in code without literals."""
+    depth, end = 1, start
+    while depth and end < len(plain):
+        depth += {"{": 1, "}": -1}.get(plain[end], 0)
+        end += 1
+    return end - 1
+
+
+# page.showsTotal( and new OrderPage().showsTotal(, and a call on nothing, this or super.
+CALL_ON = re.compile(r"\b(\w+)(?:\(\))?\s*\.\s*(\w+)\s*\(")
+OWN_CALL = re.compile(r"(?<![\w.])(?:(?:this|super)\.)?(\w+)\s*\(")
+
+
+def assertion_check(tests: dict[Path, str]):
+    """asserts(source, body) for the test sources, without literals: whether a method body of that source asserts,
+    itself or through a helper that does. A helper is a method of its file, of a superclass, or of another test class
+    it calls through a variable, such as a page object. A class name two files share is not followed."""
+    named = defaultdict(list)
+    for source in tests:
+        named[source.stem].append(source)
+    of = {name: sources[0] for name, sources in named.items() if len(sources) == 1}
+    parents, held = {}, {}
+    for source, code in tests.items():
+        parent = re.search(rf"\bclass\s+{source.stem}\b[^{{]*?\bextends\s+(\w+)", code)
+        parents[source] = of.get(parent.group(1)) if parent else None
+        held[source] = {name: kind for kind, name in
+                        re.findall(r"\b([A-Z]\w*)(?:<[^;(){}]*>)?\s+(\w+)\s*[;=,)]", code)}
+    asserting = set()
+
+    def family(source: Path | None) -> list[Path]:
+        found = []
+        while source and source not in found:
+            found.append(source)
+            source = parents[source]
+        return found
+
+    def asserts(source: Path, body: str) -> bool:
+        def owner(name: str) -> Path | None:
+            return of.get(next((held[kin][name] for kin in family(source) if name in held[kin]), name))
+        return bool(ASSERTS.search(body)
+                    or any((source, name) in asserting for name in re.findall(r"\b(\w+)\s*\(", body))
+                    or any((kin, name) in asserting for name in OWN_CALL.findall(body) for kin in family(source))
+                    or any((kin, name) in asserting for on, name in CALL_ON.findall(body) for kin in family(owner(on))))
+
+    methods = {(source, method.group(1), code[method.end():body_end(code, method.end())])
+               for source, code in tests.items() for method in METHOD.finditer(code)}
+    while True:  # a helper that calls an asserting helper asserts too
+        more = {(source, name) for source, name, body in methods
+                if (source, name) not in asserting and asserts(source, body)}
+        if not more:
+            return asserts
+        asserting |= more
 
 
 def echoes_mock(body: str) -> bool:
@@ -1411,7 +1458,7 @@ def test_signals(project: Path, base: str) -> list[dict]:
     """A finding for each test method that asserts nothing, or only what its mock returns, swallows an exception,
     accepts any exception, or skips itself on an assumption, and for each whole-application test class that exercises
     repositories alone. Signals for a reader to weigh, not gates: the evidence that such tests miss bugs is
-    correlational, and a helper the scan can't see may do the asserting."""
+    correlational, and a helper the scan can't follow may do the asserting."""
     findings = []
     shapes = test_contexts(project)["shapes"]
     spring_tests = {path for shape in shapes for path in shape["classes"]}
@@ -1419,6 +1466,11 @@ def test_signals(project: Path, base: str) -> list[dict]:
     sources = sorted((project / "src" / "test" / "java").rglob("*.java"))
     texts = {source: source.read_text(encoding="utf-8", errors="replace") for source in sources}
     by_name = {source.stem: text for source, text in texts.items()}
+    # Comments go, strings stay: a "http://" in a string isn't a comment that hides the rest of its line.
+    codes = {source: JAVA_COMMENT.sub(lambda part: part.group(0) if part.group(0)[0] in "\"'"
+                                      else "\n" * part.group(0).count("\n"), text) for source, text in texts.items()}
+    plains = {source: without_literals(code) for source, code in codes.items()}
+    asserts = assertion_check(plains)
     # Only a context no other kind of whole-application test shares: joining a shared one with a database costs nothing,
     # and moving such a test to a slice adds a context.
     repositories_alone = {}
@@ -1439,28 +1491,18 @@ def test_signals(project: Path, base: str) -> list[dict]:
             line = text.count("\n", 0, declared.start()) + 1
             findings.append({**signal("whole-application-repository-test", module, relative, line, source.stem),
                              "area": "tests", "excerpt": autowired})
-        # Comments go, strings stay: a "http://" in a string isn't a comment that hides the rest of its line.
-        code = JAVA_COMMENT.sub(lambda part: part.group(0) if part.group(0)[0] in "\"'"
-                                else "\n" * part.group(0).count("\n"), text)
-        methods = bodies(code)
-        asserting = {name for name, (_, body) in methods.items() if ASSERTS.search(body)}
-        while True:  # a helper that calls an asserting helper asserts too
-            more = {name for name, (_, body) in methods.items() if name not in asserting
-                    and any(re.search(rf"\b{helper}\s*\(", body) for helper in asserting)}
-            if not more:
-                break
-            asserting |= more
-        for match in TEST_METHOD.finditer(code):
-            named = METHOD.search(code, match.start())
-            if not named or named.group(1) not in methods:
+        code, plain = codes[source], plains[source]
+        for match in TEST_METHOD.finditer(plain):
+            named = METHOD.search(plain, match.start())
+            if not named:
                 continue
-            name = named.group(1)
-            line, body = methods[name]
+            name, end = named.group(1), body_end(plain, named.end())
+            line, body = code.count("\n", 0, named.start()) + 1, code[named.end():end]
             if re.search(r"@Test\s*\(\s*expected\b", code[match.start():named.end()]):
                 continue
             # A property returns its verdict; a void test that merely takes a boolean argument doesn't.
             returns_verdict = re.search(rf"\bboolean\s+{name}\s*\(", named.group(0))
-            checks = (("test-without-assertion", name not in asserting and not returns_verdict),
+            checks = (("test-without-assertion", not returns_verdict and not asserts(source, plain[named.end():end])),
                       ("test-echoes-mock", echoes_mock(body)),
                       ("test-swallows-exception", bool(SWALLOWED.search(body))),
                       ("test-expects-any-exception", bool(ANY_EXCEPTION.search(body))),
@@ -1514,13 +1556,14 @@ def async_signals(project: Path, base: str) -> list[dict]:
         code = JAVA_COMMENT.sub(lambda part: "\n" * part.group(0).count("\n"),
                                 source.read_text(encoding="utf-8", errors="replace"))
         relative = source.relative_to(project).as_posix()
+        runs = {}
         for match in ASYNC_WORK.finditer(code):
             method = METHOD.search(code, match.start())
             if method:
-                line = code.count("\n", 0, method.start(1)) + 1
-                findings.append({**signal("async-code-without-test-reference", module, relative, line,
-                                          f"{source.stem}.{method.group(1)}() runs @{match.group(1)}"),
-                                 "area": "tests"})
+                runs.setdefault((method.start(1), method.group(1)), []).append("@" + match.group(1))
+        for (at, name), annotations in runs.items():
+            findings.append({**signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
+                                      f"{source.stem}.{name}() runs {' and '.join(annotations)}"), "area": "tests"})
     return findings
 
 
@@ -3673,7 +3716,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                    if card_id else "") + f'</div>{code}</div>')
 
     chosen = [(entry["item"], entry["why"], entry.get("title", "")) for entry in conclusions.get("first", [])]
-    picked_by = ("Picked by the agent, most important first." if chosen
+    picked_by = ("Picked by the agent, most important first." if "first" in conclusions
                  else "Worst harm first, until the agent ranks them.")
     paste = (' Copy a command or prompt and paste it into Claude Code, or Codex with <code>$fix-audit</code>; the '
              '<code>fix-audit</code> skill comes with this plugin.')
@@ -3681,7 +3724,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         """A proven guard or a false positive: nothing to fix, so it is never offered as a fix."""
         return review_of(checks.get(card_id or "")) == "ruled-out"
 
-    if not chosen:
+    if "first" not in conclusions:
         linked = {entry.get("cause") for entry in found.values()}
         chosen = ([(name, "", "") for name in sorted(found, key=lambda name: FOUND_VERDICTS.index(found[name]["verdict"]))]
                   + [(entry["id"], "", "") for entry in grouped
@@ -3690,9 +3733,11 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     checked_count = sum(1 for entry in grouped if entry["id"] in checks)
     still_open = len(grouped) - checked_count
     ruled = sum(1 for entry in grouped if ruled_out(entry["id"]))
+    confirmed = sum(1 for entry in [*checks.values(), *found.values()] if entry["verdict"] in ("bug", "real"))
     fixes = ("".join(fix_card(number, *pick) for number, pick in enumerate(chosen, 1))
              or (f'<p class="lead">{"No findings." if built else unchecked}</p>' if not grouped else
-                 f'<p class="lead">No fixes recommended: {ruled} ruled out'
+                 f'<p class="lead">No fixes recommended{f" first: {confirmed} confirmed below," if confirmed else ":"} '
+                 f'{ruled} ruled out'
                  + (f', <a href="#causes?review=open">{still_open} not checked yet</a>' if still_open else "")
                  + '. <a href="#causes?review=ruled-out">See the evidence</a>.</p>'))
 
