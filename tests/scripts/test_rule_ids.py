@@ -50,6 +50,20 @@ class RuleIdTests(unittest.TestCase):
         check = (HARNESS / "assets/project/.github/harness/check-protected.sh").read_text(encoding="utf-8")
         self.assertEqual(rules, set(re.search(r"\^LogLeakCheck\\\.\|\\\.\(([\w|]+)\)\$", check)[1].split("|")))
 
+    def test_java_python_and_the_ci_check_read_a_line_the_same_way(self):
+        java = (HARNESS / "assets/tests/RuleChoices.java").read_text(encoding="utf-8")
+        check = (HARNESS / "assets/project/.github/harness/check-protected.sh").read_text(encoding="utf-8")
+        readers = {"Java": re.search(r'LINE = Pattern.compile\("(.+)"\);', java)[1].replace("\\\\", "\\"),
+                   "Python": baseline.CHOICE.pattern,
+                   "CI": re.search(r"line !~ /\^(.+)\$/\)", check)[1]}
+        for line, readable in {"A.b=warn": True, "A.b=warn a reason=x": True, "A.b=warn ": True, "A.e-mail=error": True,
+                               "A.b=new-only": True, "A.b:warn": False, "A.b = warn": False, "A.b=warn\treason": False,
+                               " A.b=warn": False, "A.b=off": False, "A.b=Warn": False, "A=warn": False, "A.b": False,
+                               "A.\\u0062=warn": False, "A.b=warning": False}.items():
+            for reader, pattern in readers.items():
+                with self.subTest(line, reader=reader):
+                    self.assertEqual(readable, bool(re.fullmatch(pattern, line)))
+
 
 if __name__ == "__main__":
     unittest.main()

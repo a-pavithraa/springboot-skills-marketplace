@@ -47,15 +47,7 @@ class ModuleBoundariesTests {
     void modulesRespectTheirBoundaries() throws IOException {
         var violations = violations(ApplicationModules.of({{APP_CLASS}}.class));
         RuleChoices.Level level = RuleChoices.level(RULE);
-        if (level == RuleChoices.Level.WARN) {
-            RuleChoices.warn(RULE, violations.values());
-            return;
-        }
-        if (level == RuleChoices.Level.ERROR) {
-            assertThat(violations.values()).as("module-boundary violations").isEmpty();
-            return;
-        }
-        if (Boolean.getBoolean("modulith.store.record") && Files.notExists(STORE)) {
+        if (level == RuleChoices.Level.NEW_ONLY && Boolean.getBoolean("modulith.store.record") && Files.notExists(STORE)) {
             write(violations.keySet());
             return;
         }
@@ -64,6 +56,14 @@ class ModuleBoundariesTests {
         stillPresent.retainAll(violations.keySet());
         if (stillPresent.size() < recorded.size()) {
             write(stillPresent);
+        }
+        if (level == RuleChoices.Level.WARN) {
+            RuleChoices.warn(RULE, violations.values());
+            return;
+        }
+        if (level == RuleChoices.Level.ERROR) {
+            assertThat(violations.values()).as("module-boundary violations").isEmpty();
+            return;
         }
         var unrecorded = violations.entrySet().stream()
                 .filter(violation -> !recorded.contains(violation.getKey()))

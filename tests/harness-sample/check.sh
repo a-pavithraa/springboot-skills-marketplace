@@ -2937,16 +2937,31 @@ if "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1;
     if grep -qF "[WARNING] harness: $line" out.log; then pass "choices: prints '$line'"
     else fail "choices: didn't print '$line'"; grep -F 'harness: ' out.log | head -20; fi
   done
-  if [ -z "$(git status --porcelain src/test/resources | grep -v harness-rules)" ]; then pass "choices: warn leaves the records alone"
+  if [ -z "$(git status --porcelain src/test/resources | grep -v harness-rules)" ]; then pass "choices: warn adds nothing to the records"
   else fail "choices: warn changed a record"; git status --short; fi
 else fail "choices: at warn a violation failed the build"; tail -60 out.log; fi
 reset
+# Fixed while the rule was at another level, then brought back at new-only.
+printf 'CodeRulesTests.codeLogsInsteadOfPrinting=warn\nConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent=error\nModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n' > $rules
+perl -ni -e 'print unless /System\.out|int legacy = /' src/main/java/com/acme/shop/orders/Orders.java
+perl -ni -e 'print unless /aplication/' src/main/resources/application.properties
+"$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || { fail "choices: the fixed code failed"; tail -40 out.log; }
+rm -f $rules && git checkout -q -- src/main
+expect_failures test $three -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "choices: an ArchUnit violation fixed at warn is new when it comes back" 'ERROR.*CodeRulesTests.codeLogsInsteadOfPrinting' \
+  "choices: a configuration problem fixed at error is new when it comes back" 'ERROR.*ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent' \
+  "choices: a boundary violation fixed at warn is new when it comes back" 'ERROR.*ModuleBoundariesTests.modulesRespectTheirBoundaries'
+rm {src/test/resources,target/test-classes}/META-INF/services/org.junit.jupiter.api.extension.Extension \
+  src/test/java/com/acme/shop/LogLeakCheck.java
 printf '%s\n' 'CodeRulesTests.codeLogsInsteadOfPrinting:warn' 'CodeRulesTests.springTestsHoldTheContextLock=new-only' \
-  'DesignRulesTests.exceptionsAreUnchecked=warn' 'DesignRulesTests.exceptionsAreUnchecked=error' > $rules
-expect_failures test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  'DesignRulesTests.exceptionsAreUnchecked=warn' 'DesignRulesTests.exceptionsAreUnchecked=error' 'LogLeakCheck.jwt=warn' > $rules
+expect_failures test -Dtest=BuildSetupTests,DesignRulesTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "choices: a line it can't read fails" 'line 1: write <rule>=<level> <reason>' \
   "choices: new-only on a rule without a record fails" 'line 2: .* has no record of older problems' \
-  "choices: a rule set twice fails" 'line 4: .* is already set above'
+  "choices: a rule set twice fails" 'line 4: .* is already set above' \
+  "choices: every rule stops at a mistake, for a team whose edited BuildSetupTests can't check the file" \
+    'DesignRulesTests.exceptionsAreUnchecked.*harness-rules.properties, line 1' \
+  "choices: names a rule that isn't installed, also one without a record" 'harness: LogLeakCheck.jwt is set in harness-rules'
 # The first rerun finds the recorded violation fixed and another in its place; the second starts from an empty record.
 perl -pi -e 's|Discounts\.percent\(\)|Discounts.cap()|' src/main/java/com/acme/shop/orders/Orders.java
 for record in "a record of older ones" "an empty record"; do

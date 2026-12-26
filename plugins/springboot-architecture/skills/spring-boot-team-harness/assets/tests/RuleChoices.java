@@ -107,8 +107,12 @@ final class RuleChoices {
 
     /** The rules the team's file names that no test here reads: misspelt, not installed, or in an older edited test. */
     static List<String> unread() throws IOException {
+        if (CHOICES.isEmpty()) {
+            return List.of();
+        }
         try (Stream<Path> files = Files.walk(Path.of("src/test/java"))) {
-            String tests = files.filter(file -> file.toString().endsWith(".java"))
+            // This file names the rules without a record, installed or not.
+            String tests = files.filter(file -> file.toString().endsWith(".java") && !file.endsWith("RuleChoices.java"))
                     .map(RuleChoices::contents)
                     .collect(Collectors.joining());
             return CHOICES.keySet().stream()
@@ -118,7 +122,14 @@ final class RuleChoices {
         }
     }
 
+    /**
+     * The level of a rule. Every rule stops at a file with a mistake in it: a team that edited its BuildSetupTests before
+     * choices existed has no test of its own for that.
+     */
     static Level level(String rule) {
+        if (!MISTAKES.isEmpty()) {
+            throw new IllegalStateException(String.join("\n", MISTAKES));
+        }
         return CHOICES.containsKey(rule)
                 ? CHOICES.get(rule).level()
                 : NEVER_RECORDED.contains(rule) ? Level.ERROR : Level.NEW_ONLY;
@@ -144,20 +155,27 @@ final class RuleChoices {
 
     /** The ArchUnit rule as the team wants it: failing on everything, on what isn't recorded, or never. */
     static ArchRule chosen(String rule, ArchRule archRule) {
-        return switch (level(rule)) {
-            case ERROR -> archRule;
-            case NEW_ONLY -> HarnessSupport.frozenIfRecorded(archRule);
-            case WARN -> new Warning(rule, archRule);
-        };
+        Level level = level(rule);
+        return level == Level.NEW_ONLY && !NEVER_RECORDED.contains(rule)
+                ? HarnessSupport.frozenIfRecorded(archRule)
+                : new Unfrozen(rule, level, archRule);
     }
 
-    private record Warning(String id, ArchRule rule) implements ArchRule {
+    /** A rule at error or warn: its record tolerates nothing, but what is fixed still drops out of it. */
+    private record Unfrozen(String id, Level level, ArchRule rule) implements ArchRule {
 
         @Override
         public void check(JavaClasses classes) {
+            ArchRule recorded = RECORDING ? rule : HarnessSupport.frozenIfRecorded(rule);
+            if (recorded != rule) {
+                recorded.evaluate(classes);
+            }
             try {
                 rule.check(classes);
             } catch (AssertionError violated) {
+                if (level == Level.ERROR) {
+                    throw violated;
+                }
                 // The first line names the rule; an indented one explains the violation above it.
                 warn(id, violated.getMessage().lines().skip(1).filter(line -> !line.startsWith(" ")).toList());
             }
@@ -165,17 +183,17 @@ final class RuleChoices {
 
         @Override
         public ArchRule because(String reason) {
-            return new Warning(id, rule.because(reason));
+            return new Unfrozen(id, level, rule.because(reason));
         }
 
         @Override
         public ArchRule allowEmptyShould(boolean allowed) {
-            return new Warning(id, rule.allowEmptyShould(allowed));
+            return new Unfrozen(id, level, rule.allowEmptyShould(allowed));
         }
 
         @Override
         public ArchRule as(String description) {
-            return new Warning(id, rule.as(description));
+            return new Unfrozen(id, level, rule.as(description));
         }
 
         @Override
@@ -203,21 +221,13 @@ final class RuleChoices {
 
     /**
      * The messages of the problems that fail the build: at new-only, those the rule's record doesn't hold. Call it on a
-     * clean result too: a problem that is fixed and comes back is new. Two problems with one key need two lines in the
-     * record.
+     * clean result too: a problem that is fixed and comes back is new, whatever the level was when it was fixed. Two
+     * problems with one key need two lines in the record.
      */
     static List<String> unrecorded(String rule, List<Problem> problems) throws IOException {
         Level level = level(rule);
-        if (level != Level.NEW_ONLY) {
-            List<String> messages = problems.stream().map(Problem::message).toList();
-            if (level == Level.ERROR) {
-                return messages;
-            }
-            warn(rule, messages);
-            return List.of();
-        }
         Path record = STORE.resolve(rule + ".txt");
-        if (RECORDING && Files.notExists(record)) {
+        if (level == Level.NEW_ONLY && RECORDING && Files.notExists(record)) {
             write(record, problems.stream().map(Problem::key).toList());
             return List.of();
         }
@@ -234,7 +244,15 @@ final class RuleChoices {
         if (!fixed.isEmpty()) {
             write(record, stillPresent);
         }
-        return unrecorded;
+        if (level == Level.NEW_ONLY) {
+            return unrecorded;
+        }
+        List<String> messages = problems.stream().map(Problem::message).toList();
+        if (level == Level.ERROR) {
+            return messages;
+        }
+        warn(rule, messages);
+        return List.of();
     }
 
     // An empty record stays: it tells a rerun of baseline.py that the rule's older problems were already taken.
