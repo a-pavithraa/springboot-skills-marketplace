@@ -59,8 +59,8 @@ RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
                            RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of,
-                           gradle_declared, installed_rule_areas, last_install_options, no_application, nullaway_stays_out,
-                           rule_area, runs_nullaway, with_parents)
+                           gradle_declared, installed_rule_areas, last_install_options, maven_boot_version, no_application,
+                           nullaway_stays_out, rule_area, runs_nullaway)
 import jev  # noqa: E402
 from baseline import (ARCHUNIT_STORE, NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder, declared_rules, masked,  # noqa: E402
                       nullaway_only, rule_names, rules_run, test_reports)
@@ -877,7 +877,7 @@ def boot_version(project: Path) -> str:
     pom = project / "pom.xml"
     gradle = next((project / name for name in GRADLE_BUILD_FILES if (project / name).is_file()), None)
     if pom.is_file():
-        return boot_version_of(with_parents(project), False)
+        return maven_boot_version(project)
     return boot_version_of(gradle_declared(project, gradle), True) if gradle else ""
 
 

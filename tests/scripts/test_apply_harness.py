@@ -2650,32 +2650,69 @@ class MavenModulesTests(unittest.TestCase):
             with self.subTest(relative):
                 self.write("portal/pom.xml", self.CHILD.format(name="portal").replace("  </parent>", f"{relative}</parent>"))
                 project = self.root / "portal"
-                self.assertEqual(version, harness.boot_version_of(harness.with_parents(project), False))
-        self.write("pom.xml", self.PARENT.format(boot="4.0.1").replace("<relativePath/>", "").replace(
-            "org.springframework.boot", "com.acme").replace("spring-boot-starter-parent", "mall"))
-        self.write("portal/pom.xml", self.CHILD.format(name="portal"))
-        self.assertIn("17", harness.with_parents(self.root / "portal"), "a pom that names itself as parent ends the search")
+                self.assertEqual(version, harness.maven_boot_version(project))
+        child = self.CHILD.format(name="portal")
+        for other in (child.replace("<version>1<", "<version>2<", 1), child.replace("<groupId>com.acme<", "<groupId>com.other<", 1)):
+            self.write("portal/pom.xml", other)
+            self.assertEqual("", harness.maven_boot_version(self.root / "portal"), "Maven takes that parent from the repository")
+        self.write("pom.xml", self.PARENT.format(boot="1").replace("org.springframework.boot", "com.acme").replace(
+            "spring-boot-starter-parent", "mall"))
+        self.write("portal/pom.xml", child)
+        self.assertEqual(2, len(harness.with_parents(self.root / "portal")), "a pom that names itself as parent ends the search")
+
+    def test_the_nearest_setting_is_the_one_in_force(self):
+        harness = ApplyHarnessTests.harness_module()
+        boot = ("<dependencyManagement><dependencies><dependency><groupId>org.springframework.boot</groupId>"
+                "<artifactId>spring-boot-dependencies</artifactId><version>9.9.9</version></dependency></dependencies>"
+                "</dependencyManagement>")
+        self.write("portal/pom.xml", self.CHILD.format(name="portal").replace("  <dependencies>",
+                   "  <properties><maven.compiler.release>21</maven.compiler.release></properties>\n"
+                   f"  <profiles><profile><id>next</id>{boot}</profile></profiles>\n  <dependencies>", 1))
+        self.assertEqual("21", harness.maven_java_target(self.root / "portal"))
+        self.assertEqual("4.0.1", harness.maven_boot_version(self.root / "portal"), "a profile isn't always active")
+        (self.root / "pom.xml").write_bytes(self.PARENT.format(boot="4.0.1").replace(
+            "<project>", "<?xml version='1.0' encoding='ISO-8859-1'?>\n<project><!-- caf\u00e9 -->", 1).encode("latin-1"))
+        self.assertEqual("4.0.1", harness.maven_boot_version(self.root / "portal"))
+
+    def test_a_pom_that_does_not_parse_is_still_read(self):
+        self.write("portal/pom.xml", self.PARENT.format(boot="4.0.1") + "<stray/>")
+        harness = ApplyHarnessTests.harness_module()
+        self.assertEqual(("4.0.1", "17"), (harness.maven_boot_version(self.root / "portal"),
+                                           harness.maven_java_target(self.root / "portal")))
 
     def test_the_modules_it_needs_built_first_are_named(self):
         self.assertIn("portal needs common, a module beside it", self.install("portal"))
         self.write("admin/pom.xml", self.CHILD.format(name="admin").replace("<artifactId>common<", "<artifactId>commons-io<"))
         self.assertNotIn("beside it", self.install("admin"))
+        vendor = self.CHILD.format(name="admin").replace("com.acme</groupId>\n      <artifactId>common", "org.vendor</groupId>\n      <artifactId>common")
+        self.write("admin/pom.xml", vendor)
+        self.assertNotIn("beside it", self.install("admin"))
+        self.write("admin/pom.xml", vendor.replace("org.vendor", "${project.groupId}"))
+        self.assertIn("admin needs common", self.install("admin"))
 
     def test_a_parent_that_skips_the_tests_is_named(self):
         self.assertIn("skipTests=true, so no rule would run", self.install("portal"))
         self.write("admin/pom.xml", self.CHILD.format(name="admin").replace(
             "  <dependencies>", "  <properties>\n    <skipTests>false</skipTests>\n  </properties>\n  <dependencies>", 1))
         self.assertNotIn("so no rule would run", self.install("admin"))
+        self.write("pom.xml", self.PARENT.format(boot="4.0.1").replace("<skipTests>true</skipTests>", "").replace(
+            "</project>", "<build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration>"
+            "<skipTests>true</skipTests></configuration></plugin></plugins></build></project>"))
+        self.assertNotIn("so no rule would run", self.install("portal"), "a property wouldn't change a plugin's setting")
 
     def test_the_pom_over_the_modules_names_the_ones_to_use(self):
+        for command in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "start"]):
+            subprocess.run(["git", *command], cwd=self.root, check=True)
         assess = subprocess.run([sys.executable, str(SCRIPT.with_name("assess.py")), str(self.root), "--no-build"],
                                 capture_output=True, text=True, encoding="utf-8", cwd=self.root)
-        for printed in (self.install("."), self.install("common")):
-            self.assertIn("ERROR: ", printed)
-        self.assertIn("only groups modules. Run it on one that has an application: admin, portal.", self.install("."))
-        self.assertIn("common has none", self.install("."))
+        self.assertEqual(1, assess.returncode)
+        for printed in (assess.stderr, self.install(".")):
+            self.assertIn("ERROR: this pom only groups modules. Run it on one that has an application: admin, portal. "
+                          "common has none", printed)
         self.assertIn("no @SpringBootApplication class", self.install("common"))
-        self.assertNotEqual(0, assess.returncode)
+        for name in ("admin", "portal"):
+            shutil.rmtree(self.root / name / "src")
+        self.assertIn("None of them has an application: admin, common, portal.", self.install("."))
 
     def test_a_second_module_leaves_the_firsts_ci_job_alone(self):
         self.install("portal")
@@ -2685,8 +2722,22 @@ class MavenModulesTests(unittest.TestCase):
         self.assertEqual(workflow, self.read(".github/workflows/verify.yml"))
         self.assertNotIn("CI doesn't run", self.install("portal"))
         self.assertEqual(workflow, self.read(".github/workflows/verify.yml"))
-        self.assertIn(".github/workflows/verify.yml", json.loads(self.read(".claude/harness.lock")).get("files", json.loads(
-            self.read(".claude/harness.lock"))))
+        self.assertIn(".github/workflows/verify.yml", json.loads(self.read(".claude/harness.lock")))
+        self.assertTrue((self.root / "admin/src/test/java/com/acme/admin/ModuleBoundariesTests.java").exists(),
+                        "its first install, not a rerun of portal's")
+
+    def test_the_ci_job_stays_its_modules_whatever_the_lock_and_the_folder_look_like(self):
+        spaced = self.root / "customer portal"
+        shutil.copytree(self.root / "portal", spaced)
+        self.install("customer portal")
+        lock = json.loads(self.read(".claude/harness.lock"))
+        self.write(".claude/harness.lock", json.dumps({key: value for key, value in lock.items() if not key.startswith("options")}))
+        workflow = self.read(".github/workflows/verify.yml")
+        self.install("admin")
+        self.assertEqual(workflow, self.read(".github/workflows/verify.yml"))
+        shutil.rmtree(spaced)
+        self.install("admin")
+        self.assertIn("working-directory: admin", self.read(".github/workflows/verify.yml"), "the module it built is gone")
 
 
 class ApplyHarnessGradleTests(unittest.TestCase):
