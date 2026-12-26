@@ -1,14 +1,16 @@
 name: Publish to Tessl
 
+# A merge publishes only when it changes the released version, so main can hold unfinished work.
+# After a failed publish, merge the fix and start this by hand.
 on:
   push:
     branches: [main]
-    paths:
-      - plugins/springboot-architecture/**
-      - .claude-plugin/marketplace.json
+    paths: [.claude-plugin/marketplace.json]
+  workflow_dispatch:
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
