@@ -80,7 +80,7 @@ MODULITH_STORE = "src/test/resources/modulith_store"
 HARNESS_STORE = "src/test/resources/harness_store"
 # In HARNESS_STORE, without .txt: it holds what NullAway checked, not problems.
 NULL_CHECKS = "NullAway"
-NULL_CHECK = re.compile(r"nullaway\.version>([^<]+)|nullaway:nullaway:([\w.${}-]+)|harness\.base-package>([^<]+)"
+NULL_CHECK = re.compile(r"<nullaway\.version>([^<]+)|nullaway:nullaway:([\w.${}-]+)|<harness\.base-package>([^<]+)"
                         r"|NullAway:((?:AnnotatedPackages|OnlyNullMarked)\W+[\w.${}-]+)")
 # The levels the team chose, one "<rule>=<level> <reason>" a line. BuildSetupTests fails on a line it can't read.
 RULE_CHOICES = "src/test/resources/harness-rules.properties"
@@ -585,7 +585,8 @@ def recorded_null_checks(project: Path) -> str:
 
 def ask_the_team(project: Path, adopted: bool) -> None:
     """Puts the trade-offs to the team. A first adoption sets each it finds to warn, without a reason, which keeps it an
-    open question; a later run changes no level."""
+    open question; a later run changes no level, and names the questions nobody answered."""
+    file = project / RULE_CHOICES
     levels, found = choices(project), []
     for rule in TRADE_OFFS:
         record = project / HARNESS_STORE / f"{rule}.txt"
@@ -597,22 +598,25 @@ def ask_the_team(project: Path, adopted: bool) -> None:
     if adopted:
         if found:
             print(f"Recorded, and the team can accept them with a reason in {RULE_CHOICES}, at warn: {', '.join(found)}")
-        return
+        found = []
     log_checks = any("RuleChoices" in path.read_text(encoding="utf-8", errors="replace")
                      for path in (project / "src" / "test").rglob("LogLeakCheck.java"))
-    if log_checks and EMAIL_IN_LOGS not in levels:
+    if log_checks and not adopted and EMAIL_IN_LOGS not in levels:
         found.append(EMAIL_IN_LOGS)
     if found:
-        file = project / RULE_CHOICES
         text = file.read_bytes().decode("utf-8") if file.is_file() else CHOICES_HEADER
         line_end = "\r\n" if "\r\n" in text else "\n"
         text += "" if not text or text.endswith("\n") else line_end
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes((text + "".join(f"{rule}=warn{line_end}" for rule in found)).encode("utf-8"))
+    lines = file.read_text(encoding="utf-8-sig").splitlines() if file.is_file() else []
+    undecided = [line.strip().removesuffix("=warn") for line in lines
+                 if CHOICE.fullmatch(line) and line.strip().endswith("=warn")]
+    if undecided:
         print(f"To decide with the team: accept each in {RULE_CHOICES} by adding a reason, or fix it and delete its line.")
-        for rule in found:
+        for rule in undecided:
             print(f"  {rule}")
-    if log_checks:
+    if log_checks and not adopted:
         print("Log leaks aren't checked yet: they show when the whole test suite runs. A credential in the logs fails it.")
 
 
@@ -663,7 +667,7 @@ def mark_null_errors(project: Path, dry_run: bool) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], allow_abbrev=False)
     parser.add_argument("project")
     parser.add_argument("--dry-run", action="store_true", help="Report the classes NullAway rejects without changing them")
     parser.add_argument("--adopt", action="store_true", help="Forget the records and accept everything the rules find "

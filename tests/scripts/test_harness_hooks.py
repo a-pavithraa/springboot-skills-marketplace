@@ -244,7 +244,8 @@ class GuardHookTests(unittest.TestCase):
                         "./mvnw test -Dtest=ModuleBoundariesTests -Dmodulith.store.record=true",
                         "./mvnw test -Dtest=BuildSetupTests -Dharness.store.record=true",
                         "./gradlew harnessCheck -Pharness.record=true",
-                        "python3 ~/skills/scripts/baseline.py . --adopt", "baseline.py --adopt ."):
+                        "python3 ~/skills/scripts/baseline.py . --adopt", "baseline.py --adopt .",
+                        "python3 \"/my skills/baseline.py\" . '--adopt'"):
             self.assertEqual(self.bash(command).refused, True, command)
         self.assertEqual(self.bash("python3 scripts/baseline.py .").refused, False)
 

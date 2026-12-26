@@ -412,8 +412,12 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn(f"  {self.SCHEMA}\n  LogLeakCheck.email-address\n", printed)
         self.assertIn("Log leaks aren't checked yet", printed)
         kept = self.kept()
-        self.assertTrue(self.baseline()[0])
-        self.assertEqual(kept, self.kept(), "a second run asks nothing new")
+        done, printed = self.baseline()
+        self.assertTrue(done)
+        self.assertEqual(kept, self.kept(), "a second run writes no question")
+        self.assertIn(f"  {self.SCHEMA}\n  LogLeakCheck.email-address\n", printed, "nobody answered these yet")
+        choices.write_text(choices.read_text(encoding="utf-8").replace("=warn", "=warn we accept it"), encoding="utf-8")
+        self.assertNotIn("To decide with the team", self.baseline()[1])
 
     def test_an_installation_from_before_the_questions_keeps_its_levels(self):
         self.found = {self.H2: ["pom.xml|h2|test-database"]}
@@ -473,9 +477,10 @@ class AdoptionTests(unittest.TestCase):
         self.assertTrue(done, printed)
         marked = source.read_text()
         self.assertEqual(1, marked.count("NullUnmarked"))
+        (self.project / "pom.xml").write_text(pom.replace("</nullaway.version>", "</nullaway.version>\n\n  "))
         self.compile = [(1, error % 10), (0, "")]
         done, printed = self.baseline()
-        self.assertFalse(done)
+        self.assertFalse(done, "moving the build file's lines changes nothing NullAway checks")
         self.assertIn("NullAway rejects code that is new since", printed)
         self.assertIn("Shop.java:10: returning @Nullable expression", printed)
         self.assertEqual(marked, source.read_text())

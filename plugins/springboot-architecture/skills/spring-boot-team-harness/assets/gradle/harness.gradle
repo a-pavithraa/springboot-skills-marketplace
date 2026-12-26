@@ -159,7 +159,9 @@ tasks.withType(Test).configureEach {
         systemProperty "archunit.freeze.store.default.allowStoreCreation", "true"
         systemProperty "modulith.store.record", "true"
         systemProperty "harness.store.record", "true"
-        // One rule at a time, since the records share an index. As JVM arguments, which the parallel report above leaves out.
+        // One rule at a time, since the records share an index. As JVM arguments and in doFirst, so that the report of
+        // the test forks above still shows the project's own settings.
+        doFirst { maxParallelForks = 1 }
         jvmArgs "-Djunit.jupiter.execution.parallel.mode.default=same_thread",
                 "-Djunit.jupiter.execution.parallel.mode.classes.default=same_thread"
     }
