@@ -216,9 +216,10 @@ class GateFindingTests(unittest.TestCase):
         self.assertEqual(findings[0]["id"], again[0]["id"])
 
     def test_a_build_setup_run_that_did_not_finish_is_incomplete_not_zero(self):
-        self.assertIn("ConfigurationKeysTests didn't run", assess.build_setup_note("[ERROR] COMPILATION ERROR\n", 1))
-        self.assertEqual("", assess.build_setup_note(self.MAVEN_BUILD_SETUP, 1))
-        self.assertEqual("", assess.build_setup_note("[INFO] Tests run: 10, Failures: 0\n", 0))
+        self.assertIn("ConfigurationKeysTests didn't run", assess.build_setup_note("[ERROR] COMPILATION ERROR\n", 1, [], self.root))
+        self.assertEqual("", assess.build_setup_note(
+            self.MAVEN_BUILD_SETUP, 1, assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE), self.root))
+        self.assertEqual("", assess.build_setup_note("[INFO] Tests run: 10, Failures: 0\n", 0, [], self.root))
 
     def test_ids_are_stable_and_distinct(self):
         again = assess.gate_findings(self.root, BASE, self.output)
@@ -1830,6 +1831,14 @@ class FoundProblemTests(unittest.TestCase):
             self.assertIn("How to verify: Other pets stay.", page)
             self.assertEqual({self.cause}, set(re.findall(r'data-full="/springboot-architecture:fix-audit \S+ ([^"]+)"', page)))
 
+    def test_the_findings_tab_counts_the_problems_found_beside_its_causes(self):
+        for found, said in (([], None), ([self.problem("D-1")], "1 more found during code review is under"),
+                            ([self.problem("D-1"), self.problem("D-2")], "2 more found during code review are under"),
+                            ([self.problem("D-1", cause=self.cause)], None)):
+            with self.subTest(found=len(found), said=said):
+                shown = re.search(r"\d+ more found during code review \w+ under", self.page(self.conclusions(found)))
+                self.assertEqual(said, shown and shown.group())
+
     def test_a_found_bug_that_is_a_causes_bug_counts_once(self):
         page = self.page(self.conclusions([self.problem("D-1", cause=self.cause)], ["D-1"]))
         self.assertIn('<b>1 confirmed bug</b></a>, found during code review.', page)
@@ -2419,6 +2428,150 @@ class RevisionTests(unittest.TestCase):
             self.assertFalse(assess.source_file(report, "../outside.java"))
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+
+class UncheckedBuildTests(unittest.TestCase):
+    """What a build the assessment needs and can't finish leaves behind: a run that says so, never a clean result."""
+
+    def setUp(self):
+        # Resolved, as main() does with the project: a Windows temp folder can be a short name such as RUNNER~1.
+        self.folder = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.root = self.folder / "shop"
+        write(self.root, {"pom.xml": "<project/>", "src/main/java/com/acme/shop/ShopApplication.java":
+                          "package com.acme.shop;\n\n@SpringBootApplication\nclass ShopApplication {}\n"})
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c")
+
+    def git(self, *command: str) -> str:
+        return subprocess.run(["git", *command], cwd=self.root, check=True, capture_output=True, text=True).stdout
+
+    def assess(self, findings: list[dict], note: str, *flags: str) -> tuple[int, str, dict]:
+        """The exit code, what the run printed and its report, with this for the build's outcome."""
+        shown, code = io.TextIOWrapper(io.BytesIO(), encoding="utf-8"), 0
+        with mock.patch.object(assess, "assess_gates", lambda *_: (findings, note, "")), \
+                mock.patch.object(sys, "argv", ["assess.py", str(self.root), "--out", str(self.folder / "out"), *flags]), \
+                mock.patch.object(sys, "stdout", shown):
+            try:
+                assess.main()
+            except SystemExit as stopped:
+                code = stopped.code
+        shown.seek(0)
+        return code, shown.read(), json.loads((self.folder / "out/report.json").read_text(encoding="utf-8"))
+
+    def test_the_build_runs_in_a_repository_of_its_own_with_the_projects_line_endings(self):
+        write(self.root, {"untracked.txt": "x"})
+        for ending, autocrlf in ((b"\r\n", "true"), (b"\n", "false")):
+            self.git("config", "core.autocrlf", autocrlf)
+            with self.subTest(autocrlf=autocrlf), \
+                    assess.snapshot(self.root, self.git("rev-parse", "HEAD").strip()) as copy:
+                # git-commit-id-plugin and others read .git as a folder; in a worktree it is a file.
+                self.assertTrue((copy / ".git").is_dir())
+                self.assertFalse((copy / "untracked.txt").exists())
+                self.assertIn(b"shop;" + ending, (copy / "src/main/java/com/acme/shop/ShopApplication.java").read_bytes())
+                (copy / ".git/objects/read-only").touch()
+                (copy / ".git/objects/read-only").chmod(0o444)
+            self.assertFalse(copy.parent.exists())
+        self.assertEqual(1, len(self.git("worktree", "list").splitlines()))
+
+    def test_a_project_in_a_subfolder_is_assessed_there(self):
+        write(self.root, {"backend/pom.xml": "<project/>"})
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "backend")
+        with assess.snapshot(self.root / "backend", self.git("rev-parse", "HEAD").strip()) as copy:
+            self.assertEqual("backend", copy.name)
+            self.assertTrue((copy / "pom.xml").is_file())
+
+    def test_a_failed_build_exits_1_and_shows_no_zero_counts(self):
+        code, shown, report = self.assess([], "baseline.py failed, so the gate findings are incomplete:\nBOOM")
+        self.assertEqual(1, code)
+        self.assertIn("Couldn't check the build's rules. 0 signals, 1 modules.", shown)
+        self.assertIn("BOOM", shown)
+        self.assertNotIn("0 causes", shown)
+        self.assertIn("Couldn't check the build's rules", assess.brief(report))
+        page = re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)[\s\S]*?</\1>", "", assess.render(report)))
+        self.assertIn("Couldn&#x27;t check the build&#x27;s rules", page)
+        for claim in ("Nothing breaks", "No findings", "No test findings", "without findings", "No module has findings",
+                      "more found during code review"):
+            self.assertNotIn(claim, page)
+        self.assertNotRegex(page, r"\b0 (findings|from the build|causes)")
+        # The filter line and the Set up line are written by the page's script.
+        script = assess.render(report)
+        self.assertIn("APPLY.built === false && !cards.length ? ''", script)
+        self.assertIn("APPLY.built === false ? 'The build didn’t finish, so how many of today’s violations", script)
+
+    def test_a_build_that_failed_part_way_counts_what_it_found_as_a_minimum(self):
+        found = [finding("CodeRulesTests.timeComesFromAClock", "orders", number) for number in range(2)]
+        code, shown, report = self.assess(found, "BuildSetupTests and ConfigurationKeysTests didn't run")
+        self.assertEqual(1, code)
+        self.assertIn("Couldn't check every build rule. So far: 1 causes behind 2 gate findings", shown)
+        self.assertEqual("Couldn't check every rule: at least 2 rule violations today, all of them in orders",
+                         assess.headline(report, assess.rule_catalog())[0])
+
+    def test_a_rule_that_fails_for_a_reason_this_cant_read_is_not_a_clean_one(self):
+        read = "BuildSetupTests > flywayMigrationsRun() FAILED\n    Expecting empty but was: [\"pom.xml: add it\"]\n"
+        broke = "BuildSetupTests > testJvmsAreReused() FAILED\n    java.io.IOException at BuildSetupTests.java:3\n"
+        for log, missing in ((read, ""), (broke, "testJvmsAreReused"), (read + broke, "testJvmsAreReused")):
+            note = assess.build_setup_note(log, 1, assess.build_setup_findings(log, self.root, BASE), self.root)
+            self.assertEqual(bool(missing), bool(note), note)
+            self.assertIn(missing, note)
+            self.assertNotIn("flywayMigrationsRun", note.partition("\n")[0])
+
+    def test_a_build_that_skips_its_tests_checked_nothing(self):
+        write(self.root, {"src/test/java/com/acme/shop/BuildSetupTests.java": "class BuildSetupTests {}\n"})
+        self.assertIn("ran no tests", assess.build_setup_note("[INFO] Tests are skipped.\n", 0, [], self.root))
+        for counts in ("Tests run: 0, Failures: 0, Errors: 0, Skipped: 0", "Tests run: 9, Failures: 0, Errors: 0, Skipped: 9"):
+            self.assertIn("ran no tests", assess.build_setup_note(f"[INFO] {counts}\n", 0, [], self.root))
+        ran = "[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 1\n"
+        self.assertEqual("", assess.build_setup_note(ran, 0, [], self.root))
+        # baseline.py's run just before leaves the reports of other tests.
+        for case in ('<testcase classname="a.BuildSetupTests" name="b"><skipped/></testcase>',
+                     '<testcase classname="a.CodeRulesTests" name="b"/>'):
+            write(self.root, {"build/test-results/test/TEST-a.xml": f"<testsuite>{case}</testsuite>"})
+            self.assertIn("ran no tests", assess.build_setup_note("BUILD SUCCESSFUL\n", 0, [], self.root))
+        write(self.root, {"build/test-results/test/TEST-a.xml": '<testsuite><testcase classname="a.BuildSetupTests" name="b"/></testsuite>'})
+        self.assertEqual("", assess.build_setup_note("BUILD SUCCESSFUL\n", 0, [], self.root))
+
+    def test_a_secret_a_build_message_quotes_is_masked_in_its_finding(self):
+        log = 'BuildSetupTests > x() FAILED\n    Expecting empty but was: ["pom.xml: password=FAKE-CANARY"]\n'
+        found = assess.build_setup_findings(log, self.root, BASE)
+        self.assertEqual(["pom.xml: password=***"], [finding["detail"] for finding in found])
+
+    def test_the_clone_keeps_the_projects_own_filters_such_as_lfs(self):
+        self.git("config", "filter.shout.smudge", "tr a-z A-Z")
+        self.git("config", "filter.shout.clean", "tr A-Z a-z")
+        write(self.root, {".gitattributes": "*.txt filter=shout\n", "note.txt": "quiet\n"})
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "filtered")
+        with assess.snapshot(self.root, self.git("rev-parse", "HEAD").strip()) as copy:
+            self.assertEqual("QUIET", (copy / "note.txt").read_text(encoding="utf-8").strip())
+
+    def test_the_clone_reads_lfs_files_from_the_store_the_project_uses(self):
+        self.git("config", "filter.lfs.smudge", "git-lfs smudge -- %f")
+        git_dir, elsewhere = (self.root / ".git").resolve(), (self.root / "elsewhere").resolve()
+        for configured, expected in ((None, git_dir / "lfs"), ("media", git_dir / "media"), (elsewhere.as_posix(), elsewhere)):
+            if configured:
+                self.git("config", "lfs.storage", configured)
+            with self.subTest(configured), assess.snapshot(self.root, self.git("rev-parse", "HEAD").strip()) as copy:
+                self.assertEqual(expected, Path(self.git("-C", str(copy), "config", "lfs.storage").strip()))
+
+    def test_a_secret_in_the_build_output_reaches_neither_the_report_nor_the_page(self):
+        note = "baseline.py failed, so the gate findings are incomplete:\nApp env {SOME_API_KEY=FAKE-CANARY, A=b}"
+        _, shown, report = self.assess([], note)
+        for text in (shown, json.dumps(report), assess.render(report)):
+            self.assertIn("SOME_API_KEY=***", text)
+            self.assertNotIn("FAKE-CANARY", text)
+
+    def test_a_finished_build_and_one_skipped_on_purpose_exit_0(self):
+        code, shown, report = self.assess([], "")
+        self.assertEqual(0, code)
+        self.assertIn("0 causes behind 0 gate findings", shown)
+        self.assertEqual("Nothing breaks the harness's rules today",
+                         assess.headline(report, assess.rule_catalog())[0])
+        code, shown, _ = self.assess([], "", "--no-build")
+        self.assertEqual(0, code)
+        self.assertNotIn("0 causes", shown)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ Run from the repository root:
 import contextlib
 import importlib.util
 import io
+import os
 import shutil
 import sys
 import tempfile
@@ -385,6 +386,42 @@ class MainTests(unittest.TestCase):
         self.assertIn("spotless:apply failed", str(stopped.exception))
         self.assertIn("bad formatter config", str(stopped.exception))
         self.assertIn("bad formatter config", log.read_text(encoding="utf-8"))
+
+    def test_a_failure_saves_and_shows_no_secret(self):
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+        output = "App env {SOME_API_KEY=FAKE-CANARY}\nException in seed(): FAKE-ENVIRONMENT-VALUE in postgres/Repo.java\n"
+        plain_word = "postgres"
+        with mock.patch.dict(os.environ, {"DEPLOY_TOKEN": "FAKE-ENVIRONMENT-VALUE", "DB_PASSWORD": plain_word}):
+            os.environ.pop("HARNESS_BUILD_LOG", None)
+            message = baseline.failure(project, "the rule tests failed.", output)
+        for text in (message, (project / "target/harness-build.log").read_text(encoding="utf-8")):
+            self.assertIn("SOME_API_KEY=***", text)
+            self.assertNotIn("FAKE", text)
+            # A password that is a plain word would blank it everywhere, in the paths and names a reader needs too.
+            self.assertIn("in postgres/Repo.java", text)
+
+    def test_masking_covers_the_ways_a_secret_is_written_and_keeps_what_a_reader_needs(self):
+        for secret in ("password=hunter2", "db.password: hunter2", '{"apiKey": "hun ter2"}', "AWS_SECRET_ACCESS_KEY=hunter2",
+                       "Authorization: Basic hunter2hunter2", "sent Bearer hunter2hunter2", "--token='hunter2'",
+                       '{\\"clientSecret\\":\\"hunter2\\"}', "jdbc:postgresql://app:hunter2@db/x",
+                       "eyJhunter2.eyJzdWIi.c2ln", "jwt.secret.value=hunter2",
+                       "-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----",
+                       "PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----",
+                       "PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nhunter2"):
+            with self.subTest(secret=secret):
+                self.assertNotRegex(baseline.masked(secret), "ter2")
+                self.assertEqual(baseline.masked(secret), baseline.masked(baseline.masked(secret)))
+        for kept in ("[ERROR] /src/TokenService.java:[12,5] cannot find symbol", "/src/TokenService.java:12: error: x",
+                     "token: null", "  symbol:   method getToken()", "https://repo.example.com/a:b", "PWD=/home/me",
+                     "Missing token:\n[ERROR] BUILD FAILURE", "BadCredentialsException: Bad credentials",
+                     "[ERROR]   CodeRulesTests.recordsKeepSecretsOutOfToString:812 Architecture Violation",
+                     "[ERROR]   TokenServiceIT.rejectsABadToken:45 expected: <401>"):
+            self.assertEqual(kept, baseline.masked(kept))
+        self.assertEqual("password:*** connection failed", baseline.masked("password:1234 connection failed"))
+        self.assertEqual("[ERROR] db.password:*** refused", baseline.masked("[ERROR] db.password:1234 refused"))
+        # Without a limit on the name's length this takes minutes.
+        baseline.masked("token" * 20000)
 
     def test_a_failure_names_the_known_causes_and_saves_the_whole_output(self):
         project = Path(tempfile.mkdtemp())

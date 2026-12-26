@@ -2708,8 +2708,11 @@ else fail "HandledFailureFilter: sync or async failure missed"; grep -E "Tests r
 perl -pi -e 's|return false;|return true;|' src/main/java/com/acme/shop/HandledFailureFilter.java
 expect_failure "HandledFailureTests: a filter that skips async dispatches" 'aHandledAsyncFailure' test -Dtest=HandledFailureTests -Dsurefire.failIfNoSpecifiedTests=false
 
-# assess.py reports what the harness would record on a commit, from a worktree, and leaves the checkout alone. The
-# commit already holds violation records from the checks above; assess.py reports past them.
+# assess.py reports what the harness would record on a commit, from a clone, and leaves the checkout alone. The
+# commit already holds violation records from the checks above; assess.py reports past them. The planted enforcer rule
+# stands in for a build that reads the repository: it fails where .git is a file, as in a worktree.
+perl -0pi -e 's|<plugins>|<plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-enforcer-plugin</artifactId><executions><execution><id>needs-git-folder</id><goals><goal>enforce</goal></goals><configuration><rules><requireFilesExist><files><file>\$\{project.basedir\}/.git/HEAD</file></files></requireFilesExist></rules></configuration></execution></executions></plugin>|' pom.xml
+grep -q needs-git-folder pom.xml || fail "assess.py: the enforcer rule was not planted"
 cat > src/main/java/com/acme/shop/orders/Loud.java <<'JAVA'
 package com.acme.shop.orders;
 
@@ -2748,7 +2751,7 @@ missing = wanted - found
 assert not missing, f"missing {missing}; found {sorted(found)}; note {report['build_note']}"
 assert not report["build_note"], report["build_note"]
 PY
-then pass "assess.py: reports the planted test and print rules and the TODO from a worktree"
+then pass "assess.py: reports the planted test and print rules and the TODO, on a build that needs a .git folder"
 else fail "assess.py: report incomplete"; tail -30 "$assessed/assess.log"; fi
 if [ "$(git status --porcelain)" = "$before" ] && [ "$(git worktree list | wc -l)" -eq 1 ]; then pass "assess.py: leaves the checkout and its worktrees as they were"
 else fail "assess.py: changed the checkout or left a worktree"; git status --porcelain; git worktree list; fi
@@ -2767,6 +2770,13 @@ if python3 "$HARNESS/assess.py" . --check "$item" --against "$assessed/report.js
 then fail "assess.py --check: passed an item cleared by deleting its test"
 elif grep -Eq "FAIL orders has [0-9]+ test methods" "$assessed/check.log"; then pass "assess.py --check: fails an item cleared by deleting its test"
 else fail "assess.py --check: failed for another reason"; tail -20 "$assessed/check.log"; fi
+git reset -q --hard HEAD~1
+echo "class Broken {" > src/main/java/com/acme/shop/Broken.java
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "break the build"
+if python3 "$HARNESS/assess.py" . --out "$assessed/broken" > "$assessed/check.log" 2>&1
+then fail "assess.py: exited 0 on a build that fails"
+elif grep -q "^Couldn't check" "$assessed/check.log" && [ -f "$assessed/broken/report.json" ]; then pass "assess.py: says it couldn't check a build that fails, and exits 1"
+else fail "assess.py: a failed build gave no report"; tail -20 "$assessed/check.log"; fi
 git reset -q --hard HEAD~1
 git reset -q --hard HEAD~1 && git clean -qfd && rm -rf "$assessed"
 
