@@ -63,7 +63,7 @@ from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_
                            gradle_declared, installed_rule_areas, last_install_options, nullaway_stays_out, rule_area,
                            runs_nullaway)
 import jev  # noqa: E402
-from baseline import NEVER_RECORDED, masked, nullaway_only  # noqa: E402
+from baseline import NEVER_RECORDED, RULE_CHOICES, masked, nullaway_only  # noqa: E402
 
 AREAS = (*INSTALLABLE, "comments")
 # The harness's own tests, timed apart: a suite measured before it was installed didn't run them.
@@ -220,6 +220,7 @@ BUILD_RULE_WHY = {
                           "stays green",
     "parallelSettingsLiveInOneFile": "a parallel setting in the build file wins over junit-platform.properties, "
                                      "where the rules that make Spring tests take turns read it",
+    "teamChoicesAreReadable": "a line nobody can read in harness-rules.properties drops the team's decision about a rule",
     "everyBootKeyIsDefinedAndCurrent": "Boot ignores a key no dependency defines, and a deprecated key stops working "
                                        "in a later version, so the setting silently has no effect",
     "shippedConfigKeepsActuatorPrivate": "an actuator endpoint on the public port, or health details shown to "
@@ -280,6 +281,7 @@ PROBLEMS = {
     "shippedConfigKeepsActuatorPrivate": "Actuator exposes internals on the public port",
     "shippedConfigHasNoStandInDefaults": "A shipped setting falls back to a stand-in value",
     "parallelSettingsLiveInOneFile": "The build file sets JUnit's parallel execution",
+    "teamChoicesAreReadable": "harness-rules.properties has a line nobody can read",
     "entryPointsAreNotTimedByHand": "Requests are timed by hand, though Boot already measures them",
     "requestBodiesAreValidated": "A request body's constraints are never checked",
     "recordsKeepSecretsOutOfToString": "A record prints a password or token in toString",
@@ -1052,6 +1054,8 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     for store in (ARCHUNIT_STORE, HARNESS_STORE):
         shutil.rmtree(target / store, ignore_errors=True)
     (target / MODULITH_STORE).unlink(missing_ok=True)
+    # The report says what every rule finds, also one the team set to warn.
+    (target / RULE_CHOICES).unlink(missing_ok=True)
     baselined = run([sys.executable, str(SCRIPTS / "baseline.py"), str(target)], target, env)
     output = baselined.stdout + baselined.stderr
     bugs = error_prone_findings(target, base, output)

@@ -41,10 +41,20 @@ class ModuleBoundariesTests {
     private static final String STORE_PATH = "src/test/resources/modulith_store";
     private static final Path STORE = Path.of(STORE_PATH);
     private static final int CONSTANT_CLASS = 7;
+    private static final String RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries";
 
     @Test
     void modulesRespectTheirBoundaries() throws IOException {
         var violations = violations(ApplicationModules.of({{APP_CLASS}}.class));
+        RuleChoices.Level level = RuleChoices.level(RULE);
+        if (level == RuleChoices.Level.WARN) {
+            RuleChoices.warn(RULE, violations.values());
+            return;
+        }
+        if (level == RuleChoices.Level.ERROR) {
+            assertThat(violations.values()).as("module-boundary violations").isEmpty();
+            return;
+        }
         if (Boolean.getBoolean("modulith.store.record") && Files.notExists(STORE)) {
             write(violations.keySet());
             return;

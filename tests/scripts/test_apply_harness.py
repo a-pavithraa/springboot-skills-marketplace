@@ -1296,7 +1296,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     BUILD_SETUP_RULES = {"bootDependenciesAreNotTestOnly", "bootAutoConfigurationIsModular", "flywayMigrationsRun",
                          "schemaComesFromMigrations", "scheduledJobsDontShareOneThread",
-                         "completedEventPublicationsAreRemoved"}
+                         "completedEventPublicationsAreRemoved", "teamChoicesAreReadable"}
     BUILD_SETUP_TEST_RULES = {"testJvmsAreReused", "testsRunOnTheProductionDatabase", "testsRunTheMigrations",
                               "parallelSettingsLiveInOneFile", "testsRunInTheBuild"}
 
@@ -1310,6 +1310,17 @@ class ApplyHarnessTests(unittest.TestCase):
     def build_setup_rules(self, root: Path) -> set[str]:
         text = (root / "src/test/java/com/acme/orders/BuildSetupTests.java").read_text(encoding="utf-8")
         return set(re.findall(r"@Test\s+void (\w+)\(\)", text))
+
+    def test_an_edited_rule_test_from_before_the_teams_choices_is_named(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        rules = root / "src/test/java/com/acme/orders/CodeRulesTests.java"
+        text = rules.read_text(encoding="utf-8")
+        rules.write_text(text.replace("class CodeRulesTests {", "class CodeRulesTests {\n    int ours;"), encoding="utf-8")
+        self.assertNotIn("ignore harness-rules.properties", self.run_script(root).stdout)
+        rules.write_text(text.replace("RuleChoices.", "HarnessSupport."), encoding="utf-8")
+        kept = [line for line in self.run_script(root).stdout.splitlines() if "ignore harness-rules.properties" in line]
+        self.assertEqual(["CodeRulesTests.java"], [name for line in kept for name in re.findall(r"\w+\.java(?= \()", line)])
 
     def test_areas_without_tests_leave_out_the_build_setup_test_rules(self):
         root = self.project(STANDARD)

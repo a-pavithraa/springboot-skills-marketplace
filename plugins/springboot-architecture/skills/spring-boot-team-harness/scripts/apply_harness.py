@@ -945,15 +945,17 @@ class Changes:
         else:
             content = target.read_text(encoding="utf-8")
             printed = fingerprint(relative, content)
+            older = ("; until then its rules ignore harness-rules.properties"
+                     if "RuleChoices." in text and "RuleChoices." not in content else "")
             if printed == fingerprint(relative, text):
                 self.keep(relative, "up to date")
             elif self.matches_lock(key, content, printed) or digest(content) in RELEASED.get(key, ()):
                 self.write(relative, text, "updated")
             elif key in self.lock:
-                self.keep(relative, f"edited since the harness wrote it; merge {source} by hand")
+                self.keep(relative, f"edited since the harness wrote it; merge {source} by hand{older}")
                 return
             else:
-                self.keep(relative, f"not written by this harness; to take {source}, delete it and rerun")
+                self.keep(relative, f"not written by this harness; to take {source}, delete it and rerun{older}")
                 return
         self.locked[key] = fingerprint(relative, text)
 

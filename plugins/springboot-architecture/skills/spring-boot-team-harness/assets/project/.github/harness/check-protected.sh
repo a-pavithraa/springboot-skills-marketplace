@@ -11,6 +11,8 @@
 #   - adds lines or files to src/test/resources/archunit_store (removing fixed violations is fine)
 #   - adds lines to src/test/resources/modulith_store (removing fixed violations is fine)
 #   - adds lines to a file in src/test/resources/harness_store (removing fixed problems is fine)
+#   - lowers a rule's level in src/test/resources/harness-rules.properties, or adds a line there it can't read (raising
+#     a level or adding a reason is fine)
 #   - widens a module's boundary rules in package-info.java: adds to allowedDependencies, removes it, or changes
 #     @ApplicationModule otherwise (removing entries from allowedDependencies is fine)
 #   - changes archunit.properties
@@ -89,6 +91,30 @@ harness_owned() {
   git show "$1:.claude/harness.lock" 2> /dev/null | grep -Fq "\"$2\":"
 }
 
+# lowered_levels <choices-file>: each rule whose level is lower than on the base branch, and each line that isn't
+# <rule>=<level> <reason>. An unnamed rule tolerates what is recorded; one that has no record fails on everything.
+lowered_levels() {
+  { git show "$fork:$1" 2> /dev/null | tr -d '\r' | sed 's/^/B/'
+    git show "HEAD:$1" 2> /dev/null | tr -d '\r' | sed 's/^/H/'; } | awk '
+    function unnamed(rule) {
+      return rule ~ /^LogLeakCheck\.|\.(springTestsHoldTheContextLock|testsThatChangeGlobalStateHoldItsLock|parallelSettingsLiveInOneFile)$/ ? 3 : 2
+    }
+    {
+      side = substr($0, 1, 1); line = substr($0, 2)
+      if (line ~ /^[[:space:]]*$/ || line ~ /^#/) next
+      if (line !~ /^[A-Za-z0-9]+\.[A-Za-z0-9-]+=(error|new-only|warn)( .*)?$/) { if (side == "H") print line; next }
+      rule = substr(line, 1, index(line, "=") - 1); level = substr(line, index(line, "=") + 1); sub(/ .*/, "", level)
+      rank = level == "error" ? 3 : level == "new-only" ? 2 : 1
+      rules[rule] = 1
+      if (side == "B") before[rule] = rank
+      else if (!(rule in after) || rank < after[rule]) after[rule] = rank
+    }
+    END {
+      for (rule in rules)
+        if ((rule in after ? after[rule] : unnamed(rule)) < (rule in before ? before[rule] : unnamed(rule))) print rule
+    }' | sort
+}
+
 allowed_value='allowedDependencies=(\{[^}]*\}|"[^"]*")'
 
 # allowed_entries <rules>: the quoted entries of allowedDependencies, one per line, sorted.
@@ -129,6 +155,9 @@ while IFS=$'\t' read -r status path; do
       if [ "$status" != D ] && [ "$(git diff --numstat "$base"...HEAD -- "$path" | cut -f1)" != 0 ]; then
         problem "$path" "adds entries to the record of build and configuration problems, which accepts new ones. Fix them instead."
       fi ;;
+    */harness-rules.properties)
+      lowered=$(lowered_levels "$path")
+      [ -z "$lowered" ] || problem "$path" "lets the build pass on violations it refused before, or can't be read: $(printf '%s' "$lowered" | tr '\n' ',' | sed 's/,/, /g'). Fix the violations instead." ;;
     */package-info.java)
       before=$(module_rules "$fork" "$path")
       if [ -n "$before" ] && [ "$status" != A ]; then

@@ -2790,6 +2790,28 @@ expect_failures test -Dtest=LeakyTests -Dsurefire.failIfNoSpecifiedTests=false -
   "LogLeakCheck: every leaking line of a test" 'they are: second \{\}' \
   "LogLeakCheck: a token beside a page token" 'logsATokenBesideAPageToken.* logged a credential' \
   "LogLeakCheck: a homepage token is no page token" 'logsAHomepageToken.* logged a credential and an email address'
+cat > src/test/java/com/acme/shop/TeamLogTests.java <<'JAVA'
+package com.acme.shop;
+
+class TeamLogTests {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TeamLogTests.class);
+
+    @org.junit.jupiter.api.Test
+    void logsAnEmail() {
+        log.info("signed in {}", "person@example.com");
+    }
+
+    @org.junit.jupiter.api.Test
+    void logsAnEmailAndAPassword() {
+        log.info("signed in with {}", "person@example.com password=example");
+    }
+}
+JAVA
+echo 'LogLeakCheck.email-address=warn' > src/test/resources/harness-rules.properties
+expect_failures test -Dtest=TeamLogTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "LogLeakCheck: an accepted email address doesn't hide the password beside it" 'logsAnEmailAndAPassword.* logged a credential on' \
+  "LogLeakCheck: an accepted email address passes" 'Tests run: 2, Failures: 1, Errors: 0' \
+  "LogLeakCheck: an accepted email address is still reported" 'WARNING. harness:   com.acme.shop.TeamLogTests logged an email address: signed in'
 
 perl -pi -e 's|return catalog|new IllegalStateException().printStackTrace();\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: printStackTrace" 'printStackTrace' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
@@ -2892,6 +2914,39 @@ perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discoun
   src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "baseline: a new boundary violation still fails" '1 module-boundary violations are new' \
   test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
+# What the team decides about a rule, in harness-rules.properties.
+rules=src/test/resources/harness-rules.properties
+three=-Dtest=CodeRulesTests,ConfigurationKeysTests,ModuleBoundariesTests,BuildSetupTests
+printf '%s=error\n' CodeRulesTests.codeLogsInsteadOfPrinting ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent \
+  ModuleBoundariesTests.modulesRespectTheirBoundaries > $rules
+expect_failures test $three -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "choices: at error a recorded ArchUnit violation fails" 'ERROR.*CodeRulesTests.codeLogsInsteadOfPrinting' \
+  "choices: at error a recorded configuration problem fails" 'ERROR.*ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent' \
+  "choices: at error a recorded boundary violation fails" 'ERROR.*ModuleBoundariesTests.modulesRespectTheirBoundaries'
+perl -pi -e 's|return catalog|System.out.println(quantity + com.acme.shop.catalog.internal.Discounts.cap());\n        return catalog|' \
+  src/main/java/com/acme/shop/orders/Orders.java
+echo 'spring.aplication.group=shop' >> src/main/resources/application.properties
+printf '# ours\r\n\r\nCodeRulesTests.codeLogsInsteadOfPrinting=warn\r\nCodeRulesTests.noSuchRule=error\r\n' > $rules
+printf 'ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent=warn goes with the rename\nModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n' >> $rules
+if "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+  pass "choices: at warn new violations don't fail"
+  for line in 'CodeRulesTests.codeLogsInsteadOfPrinting: 2 to decide on' '  Method <com.acme.shop.orders.Orders.total(' \
+    'ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted: goes with the rename' \
+    'ModuleBoundariesTests.modulesRespectTheirBoundaries: 2 to decide on' \
+    'CodeRulesTests.noSuchRule is set in harness-rules.properties, but no test here reads it'; do
+    if grep -qF "[WARNING] harness: $line" out.log; then pass "choices: prints '$line'"
+    else fail "choices: didn't print '$line'"; grep -F 'harness: ' out.log | head -20; fi
+  done
+  if [ -z "$(git status --porcelain src/test/resources | grep -v harness-rules)" ]; then pass "choices: warn leaves the records alone"
+  else fail "choices: warn changed a record"; git status --short; fi
+else fail "choices: at warn a violation failed the build"; tail -60 out.log; fi
+reset
+printf '%s\n' 'CodeRulesTests.codeLogsInsteadOfPrinting:warn' 'CodeRulesTests.springTestsHoldTheContextLock=new-only' \
+  'DesignRulesTests.exceptionsAreUnchecked=warn' 'DesignRulesTests.exceptionsAreUnchecked=error' > $rules
+expect_failures test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "choices: a line it can't read fails" 'line 1: write <rule>=<level> <reason>' \
+  "choices: new-only on a rule without a record fails" 'line 2: .* has no record of older problems' \
+  "choices: a rule set twice fails" 'line 4: .* is already set above'
 # The first rerun finds the recorded violation fixed and another in its place; the second starts from an empty record.
 perl -pi -e 's|Discounts\.percent\(\)|Discounts.cap()|' src/main/java/com/acme/shop/orders/Orders.java
 for record in "a record of older ones" "an empty record"; do

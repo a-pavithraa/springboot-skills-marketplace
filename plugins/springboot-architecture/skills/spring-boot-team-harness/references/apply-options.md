@@ -32,6 +32,33 @@ On a build that targets Java 17 to 20 (`<java.version>`, `<maven.compiler.releas
 
 A first install leaves NullAway out unless `--nullaway` or `null-safety` in `--areas` asks for it, and a build that runs it keeps it. `--nullaway all` checks every class under the base package. On an existing codebase with many null findings, offer `--nullaway marked`: NullAway then checks only packages whose `package-info.java` has `@NullMarked`, so the team adopts null-safety one package at a time instead of marking classes `@NullUnmarked` across the codebase. The script reports how many packages are marked. With none, NullAway checks nothing, so mark at least the packages the team changes most. A rerun keeps the pom's mode unless `--nullaway` is passed again. Switch to `--nullaway all` once every package is marked.
 
+## Choosing a rule's level
+
+`src/test/resources/harness-rules.properties` holds the team's exceptions, one a line, in the module that has the harness. The installer doesn't create it. A rule it doesn't name is `new-only`.
+
+```properties
+# <rule>=<level> <reason>
+BuildSetupTests.testsRunOnTheProductionDatabase=warn H2 keeps the suite fast; revisit with the MySQL container
+CodeRulesTests.timeComesFromAClock=error
+LogLeakCheck.email-address=warn
+```
+
+| Level | Recorded violations | New violations |
+|---|---|---|
+| `error` | fail | fail |
+| `new-only` | tolerated | fail |
+| `warn` | reported | reported |
+
+- The rule is the test class and method a failure names. `LogLeakCheck` has one per kind: `email-address`, `credential`, `bearer-token`, `jwt`.
+- `warn` without a reason is an open question, and every run prints what the rule found. With a reason it prints one line. Ask the user for the reason; don't make one up. Keep credentials and tokens at `error`.
+- Log leaks, the two test-lock rules and `parallelSettingsLiveInOneFile` have no record, so they are `error` unless set to `warn`, and `new-only` is refused.
+- A line that isn't in this form, or a rule named twice, fails `BuildSetupTests.teamChoicesAreReadable`. A rule nothing here checks prints a warning.
+- `baseline.py` records nothing for a rule at `error` or `warn`. NullAway has no level.
+- The assessment ignores the file: it reports what every rule finds.
+- Warnings are in the test output. Gradle hides the output of passing tests, so there they show with `--info`.
+- With `--guardrails`, agents can't edit the file, and a pull request that lowers a level needs the `harness-rule-change` label. Without it, only the diff shows the change.
+- A rule test the team edited before this file existed ignores it. The installer names each one.
+
 ## Guardrails
 
 `--guardrails` adds what holds an agent to the rules while it works: the Stop hook, the guard, the shared settings, and the CI check that fails a pull request which weakens a rule. A first install leaves them out, since the build and CI already hold the rules for everyone, and the Stop hook compiles and runs the rule tests at the end of every turn that changed code. Add them when agents finish turns with failing gates, or edit rules to pass. A rerun without the flag keeps what is there; `--no-guardrails` removes the ones nobody edited, and leaves the team's own hooks and settings.
@@ -94,7 +121,7 @@ Leave mixed commits in place. Use `git show HASH` where available. Read `.claude
 Check these changes outside the lock. Undo only what the harness added. Delete files left empty.
 
 - Remove the marked pom blocks. If the installer moved `maven-compiler-plugin` to `<pluginManagement>`, move the team's plugin back to `<build><plugins>` with its processors and arguments. Remove the Error Prone flags from `.mvn/jvm.config`. On Gradle remove the line applying `gradle/harness.gradle`.
-- Remove baseline `@NullUnmarked` marks (including fully qualified ones) and the harness's records in `src/test/resources/archunit_store`, `src/test/resources/harness_store` and `src/test/resources/modulith_store`.
+- Remove baseline `@NullUnmarked` marks (including fully qualified ones) and the harness's records in `src/test/resources/archunit_store`, `src/test/resources/harness_store` and `src/test/resources/modulith_store`. Delete `src/test/resources/harness-rules.properties`.
 - Under `src/test/resources`, undo the freeze settings in `archunit.properties`, autodetection and parallel settings in `junit-platform.properties` and the `LogLeakCheck` entry in `META-INF/services/org.junit.jupiter.api.extension.Extension`. Check any seeded `IntegrationTest`, `PersistenceTest`, `TestcontainersConfiguration`, application test and their build dependencies before dropping them.
 - Clean up `AGENTS.md` as above, any root pointer, the `@AGENTS.md` import in `CLAUDE.md` and the generated `REVIEW.md`. Remove the `guard.sh` and `verify-on-stop.sh` registrations in `.codex/hooks.json` and `.claude/settings.json`, the added permissions and the entries under `enabledPlugins` and `extraKnownMarketplaces` for this plugin. Remove `*.sh text eol=lf` from `.gitattributes` if the harness added it.
 - For observability, undo the defaults import and review the actuator exposure changes in `application.properties` or YAML and the appender in `logback-spring.xml`.
@@ -108,7 +135,7 @@ With `--guardrails`, removal changes protected files. Have a maintainer add the 
 These searches should print nothing for the removed harness. Keep matches that predate it, and the `springboot-skills-marketplace` entry when the team uses its other skills.
 
 ```bash
-git ls-files '*harness.lock' '*archunit_store/*' '*harness_store/*' '*modulith_store*' '*harness*.yml'
+git ls-files '*harness.lock' '*archunit_store/*' '*harness_store/*' '*modulith_store*' '*harness-rules.properties' '*harness*.yml'
 git grep -nE 'harness:|harness[.]gradle|HarnessSupport|RuleChoices|NullUnmarked|archunit_store|harness_store|modulith_store|LogLeakCheck|verify-on-stop|springboot-skills-marketplace'
 ```
 

@@ -4,7 +4,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.codeUnits;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
-import static {{TEST_PACKAGE}}.HarnessSupport.frozenIfRecorded;
+import static {{TEST_PACKAGE}}.RuleChoices.chosen;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
@@ -126,7 +126,7 @@ class DesignRulesTests {
 
     @Test
     void asyncListenersWaitForTheCommit() {
-        frozenIfRecorded(methods()
+        chosen("DesignRulesTests.asyncListenersWaitForTheCommit", methods()
                 .that()
                 .areAnnotatedWith("org.springframework.scheduling.annotation.Async")
                 .and()
@@ -144,7 +144,7 @@ class DesignRulesTests {
 
     @Test
     void exceptionsAreUnchecked() {
-        frozenIfRecorded(classes()
+        chosen("DesignRulesTests.exceptionsAreUnchecked", classes()
                 .that()
                 .areAssignableTo(Exception.class)
                 .should()
@@ -158,7 +158,7 @@ class DesignRulesTests {
 
     @Test
     void optionalIsAReturnType() {
-        frozenIfRecorded(classes()
+        chosen("DesignRulesTests.optionalIsAReturnType", classes()
                 .should(keepOptionalForReturnValues())
                 .because("Optional is for return values. A field or parameter of that type can still be null, makes "
                         + "every caller wrap, and costs an allocation per instance (Effective Java, Item 55). Mark the "
@@ -169,7 +169,7 @@ class DesignRulesTests {
 
     @Test
     void threadsComeFromTheExecutor() {
-        frozenIfRecorded(noClasses()
+        chosen("DesignRulesTests.threadsComeFromTheExecutor", noClasses()
                 .that()
                 .areNotMetaAnnotatedWith(CONFIGURATION)
                 .should()
@@ -188,7 +188,7 @@ class DesignRulesTests {
 
     @Test
     void parameterListsStayShort() {
-        frozenIfRecorded(codeUnits()
+        chosen("DesignRulesTests.parameterListsStayShort", codeUnits()
                 .should(takeAtMostMaxParameters())
                 .because("a method with more than " + MAX_PARAMETERS + " parameters, or a bean with that many "
                         + "collaborators, does more than one thing (Code Complete, 7.5; Clean Code, ch. 3 and 10). "
@@ -199,7 +199,7 @@ class DesignRulesTests {
 
     @Test
     void beansDoMoreThanPassCallsOn() {
-        frozenIfRecorded(classes()
+        chosen("DesignRulesTests.beansDoMoreThanPassCallsOn", classes()
                 .that(PROJECT_BEANS)
                 .should(doMoreThanPassCallsOn())
                 .because("a bean whose every method only calls one method of one collaborator adds a type to learn "
@@ -213,7 +213,7 @@ class DesignRulesTests {
 
     @Test
     void domainDependsOnNothingOuter() {
-        frozenIfRecorded(noClasses()
+        chosen("DesignRulesTests.domainDependsOnNothingOuter", noClasses()
                 .that(DOMAIN)
                 .should()
                 .dependOnClassesThat(OUTER.and(DescribedPredicate.not(DOMAIN)))
@@ -232,7 +232,7 @@ class DesignRulesTests {
 
     @Test
     void innerLayersDontDependOnTheWebLayer() {
-        frozenIfRecorded(noClasses()
+        chosen("DesignRulesTests.innerLayersDontDependOnTheWebLayer", noClasses()
                 .that(INNER)
                 .should()
                 .dependOnClassesThat(WEB)
@@ -245,7 +245,7 @@ class DesignRulesTests {
 
     @Test
     void vendorSdksLiveInOneModule() {
-        frozenIfRecorded(classes()
+        chosen("DesignRulesTests.vendorSdksLiveInOneModule", classes()
                 .should(keepEachVendorSdkInOneModule())
                 .because("a vendor's types in several modules tie all of them to that vendor and copy its error "
                         + "handling (Clean Architecture: frameworks are details; Domain-Driven Design: "

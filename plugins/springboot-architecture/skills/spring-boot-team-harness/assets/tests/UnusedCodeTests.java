@@ -1,7 +1,7 @@
 package {{TEST_PACKAGE}};
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
-import static {{TEST_PACKAGE}}.HarnessSupport.frozenIfRecorded;
+import static {{TEST_PACKAGE}}.RuleChoices.chosen;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAccess;
@@ -80,7 +80,7 @@ class UnusedCodeTests {
                         + "nothing is meant to call it yet, don't route existing code through it to pass this rule: "
                         + "stop and ask the user")
                 .allowEmptyShould(true);
-        frozenIfRecorded(rule).check(ALL);
+        chosen("UnusedCodeTests.productionMethodsAreNotThereOnlyForTests", rule).check(ALL);
     }
 
     @Test
@@ -94,7 +94,7 @@ class UnusedCodeTests {
                         collectUnread(method.getRawReturnType(), prefix(annotation), "", unread, new HashSet<>()));
             }
         }
-        frozenIfRecorded(halfWired("not declare settings nothing reads", unread)
+        chosen("UnusedCodeTests.settingsAreRead", halfWired("not declare settings nothing reads", unread)
                 .because("whoever sets it changes nothing. Use it where the feature runs, with a test that a different "
                         + "value changes the outcome, or delete it with its lines in application.yml. If you can't "
                         + "tell what was meant, ask the user")
@@ -111,7 +111,7 @@ class UnusedCodeTests {
                 unset.put(name(field), "nothing sets it, so it always holds its default");
             }
         }
-        frozenIfRecorded(halfWired("not have columns nothing fills", unset)
+        chosen("UnusedCodeTests.columnsAreFilled", halfWired("not have columns nothing fills", unset)
                 .because("every reader and every screen shows a value no one can change. Add the write path, or delete "
                         + "the column and what reads it. When another system writes it, say so in the mapping: "
                         + "@Column(insertable = false, updatable = false), or @Immutable on the entity. If you can't "
@@ -132,7 +132,7 @@ class UnusedCodeTests {
                         : "it is stored and shown again, and no code acts on it");
             }
         }
-        frozenIfRecorded(halfWired("not store flags nothing checks", unchecked)
+        chosen("UnusedCodeTests.flagsAreChecked", halfWired("not store flags nothing checks", unchecked)
                 .because("what it stands for never happens: a must-reset-password flag no login reads lets the "
                         + "temporary password work forever. Check it where it should take effect, with a test, or "
                         + "delete it. If you can't tell what was meant, ask the user")
@@ -155,7 +155,7 @@ class UnusedCodeTests {
                                 && !QUERIES.contains(type.getSimpleName() + "." + constant.getName())
                                 && !QUERIES.contains("'" + constant.getName() + "'"))
                         .forEach(constant -> unreached.put(name(constant), "no code uses it, so nothing ever has it")));
-        frozenIfRecorded(halfWired("not declare statuses nothing uses", unreached)
+        chosen("UnusedCodeTests.statusesAreReached", halfWired("not declare statuses nothing uses", unreached)
                 .because("a filter, a count or a screen for it is always empty. Set it where that state begins, or "
                         + "delete it. If you can't tell what was meant, ask the user")
                 .allowEmptyShould(true))

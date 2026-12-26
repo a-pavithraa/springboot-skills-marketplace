@@ -62,6 +62,10 @@ RECORD_FLAG = "modulith.store.record=true"
 SKIP_FORMAT_CHECK = ("-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true")
 MODULITH_STORE = "src/test/resources/modulith_store"
 HARNESS_STORE = "src/test/resources/harness_store"
+# The levels the team chose, one "<rule>=<level> <reason>" a line. BuildSetupTests fails on a line it can't read.
+RULE_CHOICES = "src/test/resources/harness-rules.properties"
+CHOICE = re.compile(r"([A-Za-z0-9]+\.[A-Za-z0-9-]+)=(error|new-only|warn)(?: .*)?")
+BOUNDARY_RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries"
 # What a failed build's last lines often hide, found in the whole output, and what to do about each.
 KNOWN_FAILURES = (
     ("TypeTag :: UNKNOWN", "An annotation processor is older than the JDK running the build: Lombok before 1.18.40 "
@@ -331,10 +335,19 @@ def nullaway_only(project: Path):
         path.write_bytes(original)
 
 
-def never_recorded_failures(output: str) -> list[str]:
-    """The failed rules, when every one is a rule that is never recorded; else none, and the failure stops."""
+def choices(project: Path) -> dict[str, str]:
+    """The level of each rule the team's file names."""
+    file = project / RULE_CHOICES
+    lines = file.read_text(encoding="utf-8", errors="replace").splitlines() if file.is_file() else []
+    return {choice[1]: choice[2] for choice in map(CHOICE.fullmatch, lines) if choice}
+
+
+def never_recorded_failures(output: str, levels: dict[str, str]) -> list[str]:
+    """The failed rules, when every one is a rule that is never recorded or that the team set to error; else none, and
+    the failure stops."""
     failed = sorted({f"{match[1] or match[3]}.{match[2] or match[4]}" for match in FAILED_RULE.finditer(output)})
-    return failed if failed and all(rule.split(".")[1] in NEVER_RECORDED for rule in failed) else []
+    return failed if failed and all(
+        rule.split(".")[1] in NEVER_RECORDED or levels.get(rule) == "error" for rule in failed) else []
 
 
 def unrecorded_violations(output: str) -> list[tuple[str, str]]:
@@ -385,6 +398,10 @@ def wrapper_and_verify(project: Path) -> tuple[str, str]:
 def record_module_violations(project: Path):
     if not any((project / "src" / "test").rglob(BOUNDARY_TEST)):
         return
+    level = choices(project).get(BOUNDARY_RULE, "new-only")
+    if level != "new-only":
+        print(f"Spring Modulith: {BOUNDARY_RULE} is set to {level}, so its violations aren't recorded")
+        return
     store = project / MODULITH_STORE
     rerun = store.exists()
     code, output = build(project, *steps(project)["modules"])
@@ -403,7 +420,7 @@ def record_rule_violations(project: Path):
                                               for name in recording_tests(project)):
         return
     code, output = build(project, *steps(project)["rules"])
-    unrecorded = never_recorded_failures(output) if code != 0 else []
+    unrecorded = never_recorded_failures(output, choices(project)) if code != 0 else []
     if code != 0 and not unrecorded:
         sys.exit(failure(project, "the rule tests failed while recording today's violations. A rule recorded before "
                          "takes no new ones: fix those.", output))

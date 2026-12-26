@@ -17,6 +17,7 @@ A small Spring Boot 4.2.1 project with two modules (`catalog`, marked `@NullMark
 - on a copy that formats with Spring Java Format, the harness adds no Spotless and `verify` passes, and neither does an install that names parts with `--areas`;
 - the Stop hook, on a real build, blocks a class that calls its own `@Async` method and lets the fixed code through;
 - on code that broke the rules before the harness, `baseline.py` marks and records it (including a module-boundary violation in `modulith_store`), `verify` passes, a recorded boundary violation moved down a line still passes, a new violation of either kind still fails, H2 beside PostgreSQL and a misspelt configuration key are recorded in `harness_store` under their source file while the same key in the test config and tests without the migrations still fail, a key that was fixed and comes back fails and a rerun of `baseline.py` doesn't accept it, `assess.py` still reports recorded problems, and the integrity check refuses a pull request that adds to the freeze record or to `modulith_store`.
+- a rule's level in `harness-rules.properties`: at `error` a recorded violation fails, at `warn` a new one is only reported and the records stay as they are, an accepted email address doesn't hide a password beside it, and a line that can't be read fails
 
 ```bash
 tests/harness-sample/check.sh all      # or: marked
