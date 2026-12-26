@@ -4,6 +4,7 @@ A new one that no doc names is invisible to the user and to the next agent, so e
 looks for it: in a skill's SKILL.md or a reference it links. Whether the prose around the name is right stays a review job.
 """
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,12 @@ class DocsNameWhatShipsTests(unittest.TestCase):
                         if reference.name not in content]
             with self.subTest(skill=skill.parent.name):
                 self.assertEqual(unlinked, [], f"{skill.relative_to(ROOT)} links none of these")
+
+    def test_every_skill_description_fits_tessls_limit(self):
+        for skill in sorted((ROOT / "plugins").glob("*/skills/*/SKILL.md")):
+            description = re.search(r"^description: (.+)$", skill.read_text(encoding="utf-8"), re.M)[1].strip("\"'")
+            with self.subTest(skill=skill.parent.name):
+                self.assertLessEqual(len(description), 1024, "tessl plugin lint refuses it, so nothing is published")
 
     def test_every_gate_is_named_in_the_skill_and_the_agents_template(self):
         gates = sorted(p.stem for p in (HARNESS / "assets/tests").glob("*.java"))
