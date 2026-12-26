@@ -63,7 +63,8 @@ from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_
                            gradle_declared, installed_rule_areas, last_install_options, nullaway_stays_out, rule_area,
                            runs_nullaway)
 import jev  # noqa: E402
-from baseline import NEVER_RECORDED, RULE_CHOICES, masked, nullaway_only  # noqa: E402
+from baseline import (NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder, declared_rules, masked,  # noqa: E402
+                      nullaway_only, rules_run, test_reports)
 
 AREAS = (*INSTALLABLE, "comments")
 # The harness's own tests, timed apart: a suite measured before it was installed didn't run them.
@@ -634,25 +635,21 @@ def build_setup_findings(log: str, clone: Path, base: str) -> list[dict]:
     return findings
 
 
-def build_setup_note(log: str, code: int, findings: list[dict], target: Path) -> str:
-    """Why the BuildSetupTests and ConfigurationKeysTests run says nothing or not everything: their findings are then
-    missing, not zero. Maven's console counts the tests it ran, Gradle's report files do."""
+def build_setup_note(log: str, code: int, findings: list[dict], missing: set[str]) -> str:
+    """Why the BuildSetupTests and ConfigurationKeysTests run says nothing or not everything, given their rules that
+    neither ran nor are switched off: their findings are then missing, not zero."""
     if code == 0:
-        installed = any(any((target / "src" / "test").rglob(name + ".java")) for name in BUILD_TESTS)
-        ran = (any(int(run) > int(skipped or 0) for run, skipped in
-                   re.findall(r"Tests run: (\d+)(?:, Failures: \d+, Errors: \d+, Skipped: (\d+))?", log))
-               or any(case.find("skipped") is None and case.get("classname", "").endswith(BUILD_TESTS)
-                      for case in test_cases(target)))
-        return ("The build ran no tests, so no rule was checked: something in it skips them, such as skipTests in the "
-                "build file." if installed and not ran else "")
+        return (f"The build didn't run {', '.join(sorted(missing))}, so what they would find is missing: something in it "
+                "skips tests, such as skipTests in the build file." if missing else "")
     failed = {f"{match[1] or match[4]}.{match[2] or match[5]}" for match in BUILD_SETUP_FAILURE.finditer(log)}
     unread = sorted(failed - {finding["rule"] for finding in findings})
-    if failed and not unread:
+    if failed and not unread and not missing:
         return ""
     if unread:
         return (f"{', '.join(unread)} failed without saying what is wrong with the project, so findings may be "
                 "missing:\n" + masked(log)[-2000:])
-    return "BuildSetupTests and ConfigurationKeysTests didn't run, so their findings are missing:\n" + masked(log)[-2000:]
+    return (f"{', '.join(sorted(missing)) or ' and '.join(BUILD_TESTS)} didn't run, so the findings are missing:\n"
+            + masked(log)[-2000:])
 
 
 def words(text: str) -> list[str]:
@@ -1000,13 +997,18 @@ def prefer_maven(clone: Path) -> bool:
     return True
 
 
+def rules_listed(target: Path) -> set[str]:
+    """The rules baseline.py says it checked; none when it stopped before the end."""
+    listed = build_folder(target) / RULES_RAN
+    return set(listed.read_text(encoding="utf-8").splitlines()) if listed.is_file() else set()
+
+
 def gates_run(target: Path) -> list[str]:
-    """The gates in a harnessed checkout: each rule of the rule tests, and the others as a whole."""
+    """The gates that ran in a harnessed checkout: each rule baseline.py found in the test reports, the module check as
+    a whole, and the compiler's checks where the build has them."""
     tool, build_file = build_of(target)
     declared = gradle_declared(target, build_file) if tool == "gradle" else build_file.read_text(encoding="utf-8")
-    tests = {f"{source.stem}.{rule}" if source.name in RULE_TEST_FILES else source.stem
-             for source in (target / "src" / "test" / "java").rglob("*Tests.java") if source.stem in HARNESS_TESTS
-             for rule in re.findall(r"@Test\s+(?:public\s+)?void\s+(\w+)", source.read_text(encoding="utf-8"))}
+    tests = {re.sub(r"^ModuleBoundariesTests\..*", "ModuleBoundariesTests", rule) for rule in rules_listed(target)}
     return sorted(tests | ({"NullAway", "ErrorProne"} if runs_nullaway(target, declared, tool == "gradle") else set()))
 
 
@@ -1091,12 +1093,19 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     if baselined.returncode != 0:
         return (gate_findings(target, base, output) + bugs,
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
+    off = declared_rules(target, HARNESS_TESTS) - rules_listed(target)
+    if off:
+        warning = " ".join(filter(None, (warning, f"Not checked: {', '.join(sorted(off))}. The test class switches it "
+                                                  "off, or is older than this version of the harness.")))
+    before = test_reports(target)
     code, build_setup = run_build_setup(target)
+    ran, skipped = rules_run(target, before)
+    missing = declared_rules(target, BUILD_TESTS) - ran - skipped
     log.parent.mkdir(parents=True, exist_ok=True)  # baseline.py writes build.log only when the build fails
     log.with_name("build-setup.log").write_text(masked(build_setup), encoding="utf-8")
     problems = build_setup_findings(build_setup, target, base)
     return (gate_findings(target, base, output) + bugs + problems,
-            build_setup_note(build_setup, code, problems, target), warning)
+            build_setup_note(build_setup, code, problems, missing), warning)
 
 
 def run_build_setup(target: Path) -> tuple[int, str]:
