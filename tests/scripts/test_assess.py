@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -346,6 +347,160 @@ class SignalTests(unittest.TestCase):
         found = assess.async_signals(self.root, BASE)
         self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("tests", "cover"))
         self.assertEqual([item["action"] for item in assess.work_items(found)], ["cover"])
+
+    def runtime_findings(self, name: str, body: str) -> list[str]:
+        write(self.root, {f"src/main/java/com/acme/shop/orders/{name}.java": body})
+        return [finding["detail"].removeprefix("src/main/java/com/acme/shop/orders/")
+                for finding in assess.transaction_signals(self.root, BASE)]
+
+    MAILER = {"src/main/java/com/acme/shop/orders/OrderMail.java": """\
+            interface OrderMail {
+                void confirm(Order order);
+                void preview(Order order);
+            }
+            """, "src/main/java/com/acme/shop/orders/OrderMailImpl.java": """\
+            class OrderMailImpl implements OrderMail {
+                @Async
+                @Override
+                public void confirm(Order order) {}
+
+                @Override
+                public void preview(Order order) {}
+            }
+            """}
+
+    def orders(self, annotation: str, call: str, on_class: str = "") -> list[str]:
+        return self.runtime_findings("Orders", f"""\
+            {on_class}
+            class Orders {{
+                private final OrderMail mail;
+
+                {annotation}
+                public void place(Order order) {{
+                    if (order.isNew()) {{ repository.save(order); }}
+                    {call}
+                }}
+
+                public void other(Order order) {{}}
+            }}
+            """)
+
+    def test_a_transaction_that_calls_an_async_method_is_a_signal(self):
+        write(self.root, self.MAILER)
+        expected = ["Orders.java:8: Orders calls @Async methods of OrderMail inside its transaction"]
+        twice = "mail.confirm(order); mail.confirm(order);"
+        self.assertEqual(expected, self.orders("@Transactional", twice))
+        self.assertEqual(expected, self.orders('@Transactional(timeout = 5)', twice))
+        self.assertEqual(expected, self.orders("", twice, on_class="@Service @Transactional"))
+        found = assess.transaction_signals(self.root, BASE)
+        self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("correctness", "fix"))
+        self.assertEqual([entry["id"] for entry in assess.causes(found)], assess.must_check({"findings": found}))
+
+    def test_an_async_call_with_nothing_to_roll_back_or_after_the_commit_is_no_signal(self):
+        write(self.root, self.MAILER)
+        for annotation, call in (("", "mail.confirm(order);"), ("@Transactional", "mail.preview(order);"),
+                                 ("@Transactional(readOnly = true)", "mail.confirm(order);"),
+                                 ("@Transactional(propagation = Propagation.NOT_SUPPORTED)", "mail.confirm(order);"),
+                                 ("@Transactional", "// mail.confirm(order);"),
+                                 ("@Transactional", "audit.confirm(order);"),
+                                 ("@Transactional", "register(new TransactionSynchronization() { public void afterCommit() "
+                                                    "{ mail.confirm(order); } });")):
+            with self.subTest(annotation=annotation, call=call):
+                self.assertEqual([], self.orders(annotation, call))
+
+    def listener(self, annotations: str, parameter: str = "OrderPlaced event"):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Statistics.java": f"""\
+            class Statistics {{
+                {annotations}
+                void on({parameter}) {{}}
+            }}
+            """})
+
+    def test_an_event_an_async_listener_handles_before_the_commit_is_a_signal(self):
+        publish = "events.publishEvent(new OrderPlaced(order.id()));"
+        expected = ["Statistics.java:2: Statistics handles OrderPlaced in an @Async @EventListener, before Orders commits"]
+        for annotations, parameter in (("@Async @EventListener", "OrderPlaced event"),
+                                       ("@EventListener\n@Async", "final @NonNull OrderPlaced event"),
+                                       ("@Async @EventListener(OrderPlaced.class)", ""),
+                                       ("@Async @EventListener(classes = {OrderPaid.class, OrderPlaced.class})", "Object event"),
+                                       ('@Async @EventListener(condition = "#event.big()")', "Orders.OrderPlaced event")):
+            with self.subTest(annotations=annotations, parameter=parameter):
+                self.listener(annotations, parameter)
+                self.assertEqual(expected, self.orders("@Transactional", publish))
+        self.listener("@Async @EventListener")
+        self.assertEqual(expected, self.orders("", publish, on_class="@Transactional"))
+        self.assertEqual(expected, self.orders("@Transactional", "var event = OrderPlaced.of(order); events.publishEvent(event);"))
+        self.assertEqual(expected, self.orders("@Transactional", "OrderPlaced placed = placed(order); events.publishEvent(placed);"))
+        found = assess.transaction_signals(self.root, BASE)
+        self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("correctness", "fix"))
+        self.assertEqual(expected, self.runtime_findings("Orders", """\
+            class Orders {
+                @Transactional
+                void forward(OrderPlaced placed) { events.publishEvent(placed); }
+            }
+            """))
+
+    def test_async_on_the_class_counts_for_each_of_its_methods(self):
+        write(self.root, {"src/main/java/com/acme/shop/orders/OrderMail.java": """\
+            @Service
+            @Async
+            class OrderMail {
+                public void confirm(Order order) {}
+
+                @EventListener
+                public void on(OrderPlaced event) {}
+            }
+            """})
+        self.assertEqual(["Orders.java:8: Orders calls @Async methods of OrderMail inside its transaction"],
+                         self.orders("@Transactional", "mail.confirm(order);"))
+        self.assertEqual(["OrderMail.java:6: OrderMail handles OrderPlaced in an @Async @EventListener, before Orders commits"],
+                         self.orders("@Transactional", "events.publishEvent(new OrderPlaced(order.id()));"))
+
+    def test_a_long_blank_line_does_not_stall_the_scan(self):
+        started = time.perf_counter()
+        self.assertEqual([], self.orders("@Transactional", " " * 1000 + "// far right"))
+        self.assertLess(time.perf_counter() - started, 1)
+
+    def test_a_listener_class_is_one_signal_however_many_events_it_handles(self):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Mails.java": """\
+            class Mails {
+                @Async
+                @EventListener
+                void on(OrderPlaced event) {}
+            }
+            """, "src/main/java/com/acme/shop/orders/Statistics.java": """\
+            class Statistics {
+                @Async @TransactionalEventListener
+                void on(OrderPaid event) {}
+
+                @Async @EventListener
+                void on(OrderShipped event) {}
+
+                @Async @EventListener
+                void on(OrderPlaced event) {}
+            }
+            """})
+        both = "events.publishEvent(new OrderPlaced(id)); events.publishEvent(new OrderShipped(id));"
+        self.assertEqual(
+            ["Mails.java:2: Mails handles OrderPlaced in an @Async @EventListener, before Orders commits",
+             "Statistics.java:5: Statistics handles OrderShipped in an @Async @EventListener, before Orders commits"],
+            self.orders("@Transactional", both))
+
+    def test_an_event_handled_after_the_commit_or_on_the_same_thread_is_no_signal(self):
+        publish = "events.publishEvent(new OrderPlaced(order.id()));"
+        for annotations in ("@Async @TransactionalEventListener", "@ApplicationModuleListener", "@EventListener"):
+            with self.subTest(annotations=annotations):
+                self.listener(annotations)
+                self.assertEqual([], self.orders("@Transactional", publish))
+        self.listener("@Async @EventListener")
+        for annotation, body in (("", publish), ("@Transactional(readOnly = true)", publish),
+                                 ("@Transactional", "events.publishEvent(new OrderPaid(order.id()));"),
+                                 ("@Transactional", "return new OrderPlaced(order.id());"),
+                                 ("@Transactional", "OrderPlaced placed = last(order); "
+                                                    "events.publishEvent(new OrderPaid(placed.id()));"),
+                                 ("@Transactional", "// " + publish)):
+            with self.subTest(annotation=annotation, body=body):
+                self.assertEqual([], self.orders(annotation, body))
 
     REGISTRY = {"pom.xml": """\
         <project>
