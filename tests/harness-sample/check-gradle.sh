@@ -245,7 +245,7 @@ for build in build.gradle build.gradle.kts; do
   if [ -f $build ]; then printf 'tasks.named("test") { enabled = false }\n' >> $build; fi
 done
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline.py: passed a build that skips its tests, on old records"
-elif grep -q "the rule tests didn't run, so nothing was recorded" baseline.log; then
+elif grep -q "didn't run, so nothing shows what they would find" baseline.log; then
   pass "baseline.py: a build that skips its tests proves nothing, whatever is already recorded"
 else fail "baseline.py: a build that skips its tests failed for another reason"; tail -30 baseline.log; fi
 rm -f baseline.log

@@ -637,7 +637,7 @@ def build_setup_findings(log: str, clone: Path, base: str) -> list[dict]:
 
 def build_setup_note(log: str, code: int, findings: list[dict], missing: set[str]) -> str:
     """Why the BuildSetupTests and ConfigurationKeysTests run says nothing or not everything, given their rules that
-    neither ran nor are switched off: their findings are then missing, not zero."""
+    the test reports don't name: their findings are then missing, not zero."""
     if code == 0:
         return (f"The build didn't run {', '.join(sorted(missing))}, so what they would find is missing: something in it "
                 "skips tests, such as skipTests in the build file." if missing else "")
@@ -1093,14 +1093,18 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     if baselined.returncode != 0:
         return (gate_findings(target, base, output) + bugs,
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
-    off = declared_rules(target, HARNESS_TESTS) - rules_listed(target)
-    if off:
-        warning = " ".join(filter(None, (warning, f"Not checked: {', '.join(sorted(off))}. The test class switches it "
-                                                  "off, or is older than this version of the harness.")))
     before = test_reports(target)
     code, build_setup = run_build_setup(target)
     ran, skipped = rules_run(target, before)
-    missing = declared_rules(target, BUILD_TESTS) - ran - skipped
+    build_rules = declared_rules(target, BUILD_TESTS)
+    missing = build_rules - ran - skipped
+    # What these two classes find is read from this run, so it decides which of their rules ran.
+    listed = (rules_listed(target) - build_rules) | (build_rules & ran)
+    (build_folder(target) / RULES_RAN).write_text("".join(rule + "\n" for rule in sorted(listed)), encoding="utf-8")
+    off = declared_rules(target, HARNESS_TESTS) - listed - missing
+    if off:
+        warning = " ".join(filter(None, (warning, f"Not checked: {', '.join(sorted(off))}. The test run skipped it, or "
+                                                  "the test class is older than this version of the harness.")))
     log.parent.mkdir(parents=True, exist_ok=True)  # baseline.py writes build.log only when the build fails
     log.with_name("build-setup.log").write_text(masked(build_setup), encoding="utf-8")
     problems = build_setup_findings(build_setup, target, base)

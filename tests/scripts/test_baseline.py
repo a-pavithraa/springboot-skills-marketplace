@@ -240,22 +240,22 @@ class RulesThatRanTests(unittest.TestCase):
                 write_report(self.project, "DesignRulesTests", ["three"], folder, call)
                 ran, printed = self.checked()
                 self.assertEqual({"CodeRulesTests.one", "DesignRulesTests.three"}, ran)
-                self.assertEqual("Not checked (switched off in the test class): CodeRulesTests.two\n", printed)
+                self.assertEqual("Not checked (skipped in the test run): CodeRulesTests.two\n", printed)
                 shutil.rmtree(self.project / folder)
 
     def test_a_class_that_did_not_run_stops_and_is_named(self):
         write_report(self.project, "CodeRulesTests", ["one", "two"])
-        with self.assertRaisesRegex(SystemExit, r"1 of 3 rules didn't run.*: DesignRulesTests\.three\. Something in the build"):
+        with self.assertRaisesRegex(SystemExit, r"1 of 3 rules didn't run \(DesignRulesTests\.three\), so nothing shows what"):
             self.checked()
 
     def test_a_report_from_before_the_run_proves_nothing(self):
         write_report(self.project, "CodeRulesTests", ["one", "two"])
         write_report(self.project, "DesignRulesTests", ["three"])
         before = baseline.test_reports(self.project)
-        with self.assertRaisesRegex(SystemExit, "didn't run, so nothing was recorded"):
+        with self.assertRaisesRegex(SystemExit, "CodeRulesTests and DesignRulesTests didn't run, so nothing shows what they"):
             self.checked(before)
         os.utime(self.project / "target/surefire-reports/TEST-com.acme.DesignRulesTests.xml", ns=(1, 1))
-        with self.assertRaisesRegex(SystemExit, r"2 of 3 rules didn't run.*CodeRulesTests\.one, CodeRulesTests\.two\."):
+        with self.assertRaisesRegex(SystemExit, r"2 of 3 rules didn't run \(CodeRulesTests\.one, CodeRulesTests\.two\)"):
             self.checked(before)
 
     def test_a_broken_report_and_another_modules_prove_nothing(self):
@@ -267,6 +267,26 @@ class RulesThatRanTests(unittest.TestCase):
         broken.write_text('<testsuite><testcase classname="com.acme.DesignRulesTests" name="three"/>')
         with self.assertRaisesRegex(SystemExit, "1 of 3 rules didn't run"):
             self.checked()
+
+    def test_a_rule_counts_however_its_method_is_declared(self):
+        tests = self.project / "src/test/java/com/acme"
+        (tests / "UnusedCodeTests.java").write_text(
+            "class UnusedCodeTests {\n    @org.junit.jupiter.api.Test\n    final void a() {}\n    @Test protected void b() {}\n"
+            "    @Test @Tag(\"x (y)\") void c(@TempDir Path dir) {}\n    @TestFactory void no() {}\n}\n", encoding="utf-8")
+        self.assertEqual({f"UnusedCodeTests.{rule}" for rule in "abc"}, baseline.declared_rules(self.project, ["UnusedCodeTests"]))
+        write_report(self.project, "UnusedCodeTests", ["a", "b", "c"], call="(Path)")
+        self.assertEqual({f"UnusedCodeTests.{rule}" for rule in "abc"}, baseline.rules_run(self.project, {})[0])
+
+    def test_a_report_that_disappears_is_no_report(self):
+        write_report(self.project, "CodeRulesTests", ["one"])
+        stat = Path.stat
+
+        def gone(path, **options):
+            if path.name.startswith("TEST-"):
+                raise FileNotFoundError(path)
+            return stat(path, **options)
+        with mock.patch.object(Path, "stat", gone):
+            self.assertEqual({}, baseline.test_reports(self.project))
 
 
 class MainTests(unittest.TestCase):
@@ -390,11 +410,25 @@ class MainTests(unittest.TestCase):
         self.assertEqual("BuildSetupTests.a\n", (project / "target" / baseline.RULES_RAN).read_text())
         # The records and the reports of the run before are still there, and prove nothing.
         with mock.patch.object(baseline.Path, "resolve", lambda self: project), \
-                self.assertRaisesRegex(SystemExit, "didn't run, so nothing was recorded"):
+                self.assertRaisesRegex(SystemExit, "BuildSetupTests didn't run, so nothing shows what they would find"):
             self.run_main(0)
         self.assertFalse((project / "target" / baseline.RULES_RAN).exists())
         (project / "build.gradle").write_text("")
         self.assertIn("*.BuildSetupTests", baseline.steps(project)["rules"])
+
+    def test_a_run_that_stops_leaves_no_list_of_checked_rules(self):
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, True)
+        listed = project / "target" / baseline.RULES_RAN
+        for failing in ("compile", "spotless:apply"):
+            listed.parent.mkdir(exist_ok=True)
+            listed.write_text("CodeRulesTests.one\n")
+            (project / "pom.xml").write_text("<project><artifactId>spotless-maven-plugin</artifactId></project>\n")
+            with self.subTest(failing), mock.patch.object(sys, "argv", ["baseline.py", str(project)]), \
+                    mock.patch.object(baseline, "build", lambda _, *args: (int(args[0] == failing), "")), \
+                    contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")), self.assertRaises(SystemExit):
+                baseline.main()
+            self.assertFalse(listed.exists())
 
     def test_a_failure_only_in_never_recorded_rules_records_the_rest(self):
         for output in ("[ERROR]   CodeRulesTests.springTestsHoldTheContextLock:812 Architecture Violation [Priority: "

@@ -73,7 +73,8 @@ CHOICE = re.compile(r"([A-Za-z0-9]+\.[A-Za-z0-9-]+)=(error|new-only|warn)(?: .*)
 BOUNDARY_RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries"
 # The rules the last run checked, one a line, in the build folder.
 RULES_RAN = "harness-rules-ran.txt"
-RULE = re.compile(r"@Test\b(?:\s*@[\w.]+(?:\([^)]*\))?)*\s+(?:public\s+)?void\s+(\w+)\s*\(")
+RULE = re.compile(r"@(?:org\.junit\.jupiter\.api\.)?Test\b(?:\s*@[\w.]+(?:\([^)]*\))?)*\s+"
+                  r"(?:(?:public|protected|final)\s+)*void\s+(\w+)\s*\(")
 # What a failed build's last lines often hide, found in the whole output, and what to do about each.
 KNOWN_FAILURES = (
     ("harness-rules.properties, line ", "Fix the line of harness-rules.properties that the output names: every rule stops "
@@ -401,8 +402,9 @@ def test_reports(project: Path) -> dict[Path, tuple[int, int]]:
                                    for build in ("pom.xml", "build.gradle", "build.gradle.kts"))]
         for name in files:
             if name.startswith("TEST-") and name.endswith(".xml"):
-                state = (Path(folder) / name).stat()
-                found[Path(folder) / name] = (state.st_mtime_ns, state.st_size)
+                with contextlib.suppress(FileNotFoundError):  # a link to nothing
+                    state = (Path(folder) / name).stat()
+                    found[Path(folder) / name] = (state.st_mtime_ns, state.st_size)
     return found
 
 
@@ -419,28 +421,27 @@ def rules_run(project: Path, before: dict[Path, tuple[int, int]]) -> tuple[set[s
             continue  # a report a killed fork left half-written proves nothing
         for case in cases:
             # Gradle writes rule(), and a display name generator can put words before it.
-            rule = re.search(r"(\w+)(?:\(\))?$", case.get("name", ""))
-            if rule:
-                (ran if case.find("skipped") is None else skipped).add(
-                    f"{case.get('classname', '').rsplit('.', 1)[-1]}.{rule[1]}")
+            rule = re.split(r"\W", re.split(r"[\[({]", case.get("name", ""))[0])[-1]
+            (ran if case.find("skipped") is None else skipped).add(
+                f"{case.get('classname', '').rsplit('.', 1)[-1]}.{rule}")
     return ran, skipped - ran
 
 
 def checked(project: Path, tests: Iterable[str], before: dict[Path, tuple[int, int]], output: str) -> set[str]:
-    """The rules of these test classes that this run checked. One that neither ran nor was switched off stops: the
-    build skipped it, and a record from an earlier run would make that read as a pass."""
+    """The rules of these test classes that this run checked. One the reports don't name stops: the build left
+    it out, and a record from an earlier run would make that read as a pass."""
     ran, skipped = rules_run(project, before)
     declared = declared_rules(project, tests)
     missing = sorted(declared - ran - skipped)
     if missing:
-        none = len(missing) == len(declared)
-        sys.exit(failure(project, ("the rule tests didn't run, so nothing was recorded." if none else
-                                   f"{len(missing)} of {len(declared)} rules didn't run, so nothing shows what they "
-                                   f"would find: {', '.join(missing)}.")
-                         + " Something in the build skips them, such as skipTests, a test group or an exclude in the "
-                           "build file, or it writes no JUnit XML reports.", output))
+        which = (" and ".join(sorted({rule.split(".")[0] for rule in missing})) if len(missing) == len(declared) else
+                 f"{len(missing)} of {len(declared)} rules")
+        named = "" if len(missing) == len(declared) else f" ({', '.join(missing)})"
+        sys.exit(failure(project, f"{which} didn't run{named}, so nothing shows what they would find. Something in the "
+                         "build skips them, such as skipTests, a test group or an exclude in the build file, or it "
+                         "writes no JUnit XML reports that name the test methods.", output))
     if declared & skipped:
-        print(f"Not checked (switched off in the test class): {', '.join(sorted(declared & skipped))}")
+        print(f"Not checked (skipped in the test run): {', '.join(sorted(declared & skipped))}")
     return declared & ran
 
 
@@ -524,6 +525,9 @@ def main():
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     project = Path(args.project).resolve()
+    ran_file = build_folder(project) / RULES_RAN
+    if not args.dry_run:
+        ran_file.unlink(missing_ok=True)
 
     # A mark goes on each method or constructor with an error, so the rest of its class stays checked. An error
     # outside a method, or one a method mark didn't silence, marks the class on the next round.
@@ -563,11 +567,7 @@ def main():
     if code != 0:
         sys.exit(failure(project, "the project still doesn't compile, for reasons other than NullAway.", output))
 
-    ran_file = build_folder(project) / RULES_RAN
-    ran_file.unlink(missing_ok=True)
     ran = record_rule_violations(project) | record_module_violations(project)
-    ran_file.parent.mkdir(exist_ok=True)
-    ran_file.write_text("".join(rule + "\n" for rule in sorted(ran)), encoding="utf-8")
     goal = format_goal(project)
     wrapper, verify = wrapper_and_verify(project)
     code, output = build(project, goal) if goal else (0, "")
@@ -575,6 +575,8 @@ def main():
         sys.exit(failure(project, f"{goal} failed, so the marked classes may not be formatted. The NullAway marks "
                          f"and the ArchUnit record are in place; fix the formatter error, rerun {wrapper} {goal}, then "
                          "commit.", output))
+    ran_file.parent.mkdir(exist_ok=True)
+    ran_file.write_text("".join(rule + "\n" for rule in sorted(ran)), encoding="utf-8")
     print(f"\nNext: {verify}, then commit the marked classes, archunit_store, harness_store and modulith_store.")
 
 

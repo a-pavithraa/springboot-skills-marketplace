@@ -2888,7 +2888,7 @@ if grep -qx CodeRulesTests.timeComesFromAClock target/harness-rules-ran.txt \
 else fail "baseline.py: the list of checked rules is wrong"; cat target/harness-rules-ran.txt; fi
 mkdir -p .mvn && printf '%s\n' -DskipTests >> .mvn/maven.config
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline.py: passed a build that skips its tests, on old records"
-elif grep -q "the rule tests didn't run, so nothing was recorded" baseline.log && [ ! -f target/harness-rules-ran.txt ]; then
+elif grep -q "didn't run, so nothing shows what they would find" baseline.log && [ ! -f target/harness-rules-ran.txt ]; then
   pass "baseline.py: a build that skips its tests proves nothing, whatever is already recorded"
 else fail "baseline.py: a build that skips its tests failed for another reason"; tail -30 baseline.log; fi
 rm -f baseline.log

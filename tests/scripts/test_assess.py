@@ -1709,6 +1709,37 @@ class PartialInstallCheckTests(unittest.TestCase):
                      "CodeRulesTests.recordsKeepSecretsOutOfToString", "NullAway"):
             self.assertIn(rule, ran)
 
+    def test_what_the_build_rules_found_comes_from_the_run_without_their_record(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        write(root, {"pom.xml": "<project><properties><java.version>17</java.version></properties></project>", "mvnw": "",
+                     "src/test/java/com/acme/BuildSetupTests.java": "class BuildSetupTests { @Test void a() {}\n@Test void b() {} }",
+                     "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests { @Test void one() {} }"})
+        report = root / "target/surefire-reports/TEST-com.acme.BuildSetupTests.xml"
+
+        def assessed(**follow_up: str) -> tuple[str, str]:
+            def run(command, *_):
+                if "baseline.py" in " ".join(command):
+                    case = '<testcase classname="com.acme.BuildSetupTests" name="{}"/>'.format
+                    write(root, {"target/harness-rules-ran.txt": "BuildSetupTests.a\nCodeRulesTests.one\n",
+                                 report.relative_to(root).as_posix(): f"<testsuite>{case('a')}{case('b')}</testsuite>"})
+                elif "-B" in command and follow_up:
+                    report.write_text("<testsuite>" + "".join(
+                        f'<testcase classname="com.acme.BuildSetupTests" name="{name}">{inner}</testcase>'
+                        for name, inner in follow_up.items()) + "</testsuite><!-- again -->", encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, "", "")
+            with mock.patch.object(assess, "run", run):
+                _, note, warning = assess.assess_gates(root, "com.acme", root / "build.log")
+            return note, warning
+
+        note, _ = assessed()
+        self.assertIn("didn't run BuildSetupTests.a, BuildSetupTests.b", note, "the reports are from baseline.py's own run")
+        self.assertEqual(["CodeRulesTests.one"], assess.gates_run(root))
+        note, warning = assessed(a="<skipped/>", b="")
+        self.assertEqual("", note)
+        self.assertIn("Not checked: BuildSetupTests.a.", warning)
+        self.assertEqual(["BuildSetupTests.b", "CodeRulesTests.one"], assess.gates_run(root), "b is older than its record")
+
     def test_a_partial_install_is_assessed_by_every_rule(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
