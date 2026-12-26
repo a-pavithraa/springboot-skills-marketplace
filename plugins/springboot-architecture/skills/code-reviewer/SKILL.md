@@ -55,10 +55,11 @@ For a full review, run them in this order.
 
 Read the matching reference from Step 1 and report against it. Report the affected entry points and how a caller reaches the flaw, not only the rule it breaks.
 
-Whatever the references cover, check these two on any change that calls another system:
+Whatever the references cover, check these three on any change that calls another system:
 
 - An idempotency or deduplication key sent to it is the same on every retry: built from the business fact (an invoice id plus the attempt), never a row id or timestamp that a rollback or a retry generates again. Otherwise a retry after a rollback charges, sends or books twice.
-- A side effect the requirement wants when something happens (charge when issued, notify when shipped) starts after the commit, from an `@ApplicationModuleListener`, not at the next poll. A poller stays only to retry what the listener didn't finish.
+- A side effect the requirement wants when something happens (charge when issued, notify when shipped) starts after the commit, from a listener, not at the next poll. A poller stays only to retry what the listener didn't finish.
+- That listener is an `@Async @TransactionalEventListener` method with no transaction of its own when it calls another system, and it saves the result through a `@Transactional` method of another bean. An `@ApplicationModuleListener` keeps its transaction, and a database connection, open for the whole call. The failed call is retried only if the event publication registry stores the event and something resubmits it.
 
 ### Pass D: Null safety
 
