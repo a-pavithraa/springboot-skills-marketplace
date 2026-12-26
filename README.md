@@ -128,7 +128,7 @@ The [gate audit](docs/plans/2026-12-15-gate-audit-findings.md) records how often
 
 ```mermaid
 flowchart LR
-    A["assess.py<br/>finds causes, times the suite,<br/>in temporary worktrees"] --> B["Agent reads the code<br/>behind each cause:<br/>bug · real · guarded · unknown"]
+    A["assess.py<br/>finds causes, times the suite,<br/>in temporary clones"] --> B["Agent reads the code<br/>behind each cause:<br/>bug · real · guarded · unknown"]
     B --> C["fix-audit<br/>fixes the runtime bugs,<br/>each with a test"]
     C --> D["Missing tests added,<br/>slow tests moved<br/>to shared slices"]
     D --> E["apply_harness.py --areas …<br/>the rules the team will act on"]

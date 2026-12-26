@@ -248,14 +248,46 @@ def marks_summary(marked: dict[Path, list[str]], project: Path, verb: str) -> st
     return "\n".join(lines)
 
 
+SECRET_NAME = r"(?:passw(?:or)?d|passphrase|secret|credential|token|(?:api|access|private)[_-]?key|authorization)"
+QUOTE = r"\\*[\"']"
+SECRETS = (
+    # First: the next one would take the BEGIN line of a key for its whole value.
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "***"),
+    # A name that says it is a secret, then = or : and its value. TokenService.java:12 and, the first group,
+    # [ERROR] TokenServiceIT.aTest:45 are places in the code; what follows BadCredentialsException: is its message.
+    (re.compile(rf"(?i)(\[ERROR\][ \t]+(?-i:\w*(?:Test|IT)\w*)\.\w+:\d+ )|({SECRET_NAME}(?:[\w-]|\.(?!(?:java|kt):)){{0,60}}(?<!Exception)(?<!Error)"
+                rf"(?:{QUOTE})?[ \t]*[=:][ \t]*)(?!null\b)"
+                rf"(?:({QUOTE}).*?\3|(?:(?:basic|bearer)[ \t]+)?[^\s,{{}}\[\]\"']+)"),
+     lambda match: match[1] or match[2] + "***"),
+    (re.compile(r"(?i)(\bbearer[ \t]+)[\w.~+/=-]{8,}"), r"\1***"),
+    (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*"), "***"),
+    (re.compile(r"(://[^\s/:@]*:)[^\s/@]+@"), r"\1***@"),
+)
+
+
+def masked(output: str) -> str:
+    """Build output with its secrets taken out, before it is saved or shown: an app that logs its environment at
+    startup puts them in a failed build's last lines. It knows the usual ways to write one, and the value of each
+    environment variable named like one, unless that is a plain word such as postgres or shorter than 8, as the 4096 of
+    MAX_TOKENS is; a secret under another name stays."""
+    values = {value for name, value in os.environ.items() if re.search(SECRET_NAME, name, re.I)
+              and len(value) >= 8 and not value.isalpha()}
+    for value in sorted(values, key=len, reverse=True):
+        output = output.replace(value, "***")
+    for pattern, replacement in SECRETS:
+        output = pattern.sub(replacement, output)
+    return output
+
+
 def failure(project: Path, headline: str, output: str) -> str:
     """The message for a failed build: the known causes found anywhere in its output and where the whole output was
     saved, since the last lines are often only the build tool's stack trace. HARNESS_BUILD_LOG names the file."""
     log = Path(os.environ.get("HARNESS_BUILD_LOG")
                or project / ("build" if gradle_build_file(project) else "target") / "harness-build.log")
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(output, encoding="utf-8")
     causes = "".join(f"\n{advice}" for signature, advice in KNOWN_FAILURES if signature in output)
+    output = masked(output)
+    log.write_text(output, encoding="utf-8")
     return f"ERROR: {headline}{causes}\nFull build output: {log}\nIts last lines:\n{output[-3000:]}"
 
 
@@ -399,7 +431,7 @@ def main():
     if marked:
         print("NullAway: first error per file")
         for path in sorted(marked):
-            print(f"  {shown(path, project)}:{errors.get(path, '?: not reported')}")
+            print(f"  {shown(path, project)}:{masked(errors.get(path, '?: not reported'))}")
     if args.dry_run:
         return
     if code != 0:

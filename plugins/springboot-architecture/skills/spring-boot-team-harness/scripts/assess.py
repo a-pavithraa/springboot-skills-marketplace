@@ -6,7 +6,7 @@ Usage:
     python3 assess.py <project-dir> --check <item,...> --against <report.json>
     python3 assess.py --render <dir>
 
-It checks out the project's last commit in a temporary git worktree, applies the harness there and runs baseline.py,
+It checks out the project's last commit in a temporary git clone, applies the harness there and runs baseline.py,
 which records what fails today: the classes NullAway rejects, the ArchUnit rule violations and the module-boundary
 violations, including those a record in the commit already tolerates. Code already marked @NullUnmarked isn't
 reported. Those are the gate findings, and also what adopting the harness would freeze on day one. Uncommitted
@@ -15,8 +15,9 @@ commented-out code, comments that state a constraint or a workaround, suppressio
 the tests start, and how often each module changed in the last --days days.
 
 It writes report.json to --out (default: a new folder in the system temp directory) and no page: a rule match is not a
-bug, so nothing is shown until the agent has read the code behind it. --no-build skips the worktree and the build,
-for a quick look at the signals alone.
+bug, so nothing is shown until the agent has read the code behind it. --no-build skips the clone and the build,
+for a quick look at the signals alone. A build that fails leaves the gate findings unknown, not zero: the run says
+"Couldn't check", still writes what it could read, and exits 1.
 The agent then writes conclusions.json beside report.json: the commit it checked, a verdict for each cause that can
 misbehave at runtime and for the five largest (checked: id, bug | real | guarded | false-positive | unknown, why, the
 path:line that settles it, and optionally proved: the command run and what it printed), a verdict for the whole
@@ -39,6 +40,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -60,7 +62,7 @@ from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_
                            gradle_declared, installed_rule_areas, last_install_options, nullaway_stays_out, rule_area,
                            runs_nullaway)
 import jev  # noqa: E402
-from baseline import NEVER_RECORDED, nullaway_only  # noqa: E402
+from baseline import NEVER_RECORDED, masked, nullaway_only  # noqa: E402
 
 AREAS = (*INSTALLABLE, "comments")
 # The harness's own tests, timed apart: a suite measured before it was installed didn't run them.
@@ -522,7 +524,7 @@ def modulith_module(rest: str, base: str) -> str:
 LINE_NUMBER = re.compile(r"\((\w+\.java):\d+\)")
 
 
-def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]:
+def gate_findings(clone: Path, base: str, baseline_output: str) -> list[dict]:
     findings = []
     seen = Counter()
 
@@ -533,8 +535,8 @@ def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]
         seen[key] += 1
         return key if seen[key] == 1 else finding_id(key, str(seen[key]))
 
-    names = rule_names([path for name in RULE_TESTS for path in (worktree / "src" / "test").rglob(name + ".java")])
-    for description, violations in read_archunit_store(worktree / ARCHUNIT_STORE).items():
+    names = rule_names([path for name in RULE_TESTS for path in (clone / "src" / "test").rglob(name + ".java")])
+    for description, violations in read_archunit_store(clone / ARCHUNIT_STORE).items():
         test_class, rule = name_rule(description, names)
         area = rule_area(test_class, rule)
         for violation in violations:
@@ -542,7 +544,7 @@ def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]
             module = module_of_class(named, base) if named else "(root)"
             findings.append({"id": gate_id(test_class, rule, violation), "kind": "gate", "area": area,
                              "module": module, "rule": f"{test_class}.{rule}", "detail": violation.splitlines()[0]})
-    store = worktree / MODULITH_STORE
+    store = clone / MODULITH_STORE
     for key in store.read_text(encoding="utf-8").splitlines() if store.is_file() else []:
         kind, _, rest = key.partition("|")
         module = modulith_module(rest, base)
@@ -566,7 +568,7 @@ def gate_findings(worktree: Path, base: str, baseline_output: str) -> list[dict]
              re.finditer(r"^  (.+?\.java):(\d+): (.*)$", errors.group(1) if errors else "", re.M)}
     for line in (marked.group(1).splitlines() if marked else []):
         path = re.match(r"\s*(.+?\.java)", line)[1]
-        module = module_of_path(worktree / path, worktree, base) or "(root)"
+        module = module_of_path(clone / path, clone, base) or "(root)"
         number, message = first.get(path, ("", ""))
         detail = f"{path}:{number}: NullAway: {message}" if number else f"{path} is rejected by NullAway today"
         findings.append({"id": finding_id("nullaway", path), "kind": "gate", "area": "null-safety", "module": module,
@@ -581,7 +583,7 @@ BUILD_SETUP_FAILURE = re.compile(r"^\[ERROR\]\s+(BuildSetupTests|ConfigurationKe
                                  r"|^(BuildSetupTests|ConfigurationKeysTests) > (\w+)\(\) FAILED\s*$", re.M)
 
 
-def build_setup_findings(log: str, worktree: Path, base: str) -> list[dict]:
+def build_setup_findings(log: str, clone: Path, base: str) -> list[dict]:
     """One finding per problem a failed BuildSetupTests or ConfigurationKeysTests rule lists: an
     assertThat(problems).isEmpty() prints them as a list of strings, an .as(text).isTrue() prints its text in
     brackets."""
@@ -605,19 +607,32 @@ def build_setup_findings(log: str, worktree: Path, base: str) -> list[dict]:
                 continue
             seen.add(item)
             path = problem.split(": ", 1)[0]
-            module = module_of_path(worktree / path, worktree, base) if path.endswith(
+            module = module_of_path(clone / path, clone, base) if path.endswith(
                 (".java", ".properties", ".yml", ".yaml")) else None
             findings.append({"id": item, "kind": "gate", "area": rule_area(test_class, rule),
-                             "module": module or "(build)", "rule": f"{test_class}.{rule}", "detail": problem})
+                             "module": module or "(build)", "rule": f"{test_class}.{rule}", "detail": masked(problem)})
     return findings
 
 
-def build_setup_note(log: str, code: int) -> str:
-    """Why the BuildSetupTests and ConfigurationKeysTests run says nothing, when it failed without a rule failing:
-    their findings are then missing, not zero."""
-    if code == 0 or BUILD_SETUP_FAILURE.search(log):
+def build_setup_note(log: str, code: int, findings: list[dict], target: Path) -> str:
+    """Why the BuildSetupTests and ConfigurationKeysTests run says nothing or not everything: their findings are then
+    missing, not zero. Maven's console counts the tests it ran, Gradle's report files do."""
+    if code == 0:
+        installed = any(any((target / "src" / "test").rglob(name + ".java")) for name in UNRECORDED_TESTS)
+        ran = (any(int(run) > int(skipped or 0) for run, skipped in
+                   re.findall(r"Tests run: (\d+)(?:, Failures: \d+, Errors: \d+, Skipped: (\d+))?", log))
+               or any(case.find("skipped") is None and case.get("classname", "").endswith(UNRECORDED_TESTS)
+                      for case in test_cases(target)))
+        return ("The build ran no tests, so no rule was checked: something in it skips them, such as skipTests in the "
+                "build file." if installed and not ran else "")
+    failed = {f"{match[1] or match[4]}.{match[2] or match[5]}" for match in BUILD_SETUP_FAILURE.finditer(log)}
+    unread = sorted(failed - {finding["rule"] for finding in findings})
+    if failed and not unread:
         return ""
-    return "BuildSetupTests and ConfigurationKeysTests didn't run, so their findings are missing:\n" + log[-2000:]
+    if unread:
+        return (f"{', '.join(unread)} failed without saying what is wrong with the project, so findings may be "
+                "missing:\n" + masked(log)[-2000:])
+    return "BuildSetupTests and ConfigurationKeysTests didn't run, so their findings are missing:\n" + masked(log)[-2000:]
 
 
 def words(text: str) -> list[str]:
@@ -877,7 +892,7 @@ import java.util.stream.Stream;
 import org.springframework.modulith.core.ApplicationModuleDetectionStrategy;
 import org.springframework.modulith.core.JavaPackage;
 
-/** Written by assess.py into its worktree only: each package under a container package is a module of its own. */
+/** Written by assess.py into its clone only: each package under a container package is a module of its own. */
 public class AssessmentModuleDetection implements ApplicationModuleDetectionStrategy {{
 
     private static final Set<String> CONTAINERS = Set.of({containers});
@@ -893,7 +908,7 @@ public class AssessmentModuleDetection implements ApplicationModuleDetectionStra
 
 
 def detect_modules_under(target: Path, base: str) -> str:
-    """Writes the detection strategy into the worktree's test sources and returns its class name, for Spring Modulith's
+    """Writes the detection strategy into the clone's test sources and returns its class name, for Spring Modulith's
     spring.modulith.detection-strategy."""
     folder = target / "src" / "test" / "java" / Path(*base.split("."))
     folder.mkdir(parents=True, exist_ok=True)
@@ -904,7 +919,7 @@ def detect_modules_under(target: Path, base: str) -> str:
 
 
 def system_wrapper(target: Path) -> tuple[str, str]:
-    """Makes the missing wrapper in the worktree with the mvn or gradle on PATH: the tool used, or "" when there is
+    """Makes the missing wrapper in the clone with the mvn or gradle on PATH: the tool used, or "" when there is
     none, and what went wrong, or "" when it worked."""
     gradle = any((target / name).exists() for name in ("build.gradle", "build.gradle.kts"))
     tool = "gradle" if gradle else "mvn"
@@ -912,33 +927,56 @@ def system_wrapper(target: Path) -> tuple[str, str]:
     if not found:
         return "", ""
     made = run([found, "wrapper"] if gradle else [found, "-q", "-N", "wrapper:wrapper"], target)
-    return tool, "" if made.returncode == 0 else (made.stdout + made.stderr)[-2000:]
+    return tool, "" if made.returncode == 0 else masked(made.stdout + made.stderr)[-2000:]
+
+
+def remove(folder: Path) -> None:
+    """Deletes a temporary folder, with the read-only files git keeps in .git, which Windows refuses to delete."""
+    def writable(delete, path, _):
+        with contextlib.suppress(OSError):
+            os.chmod(path, stat.S_IWRITE)
+            delete(path)
+    shutil.rmtree(folder, onerror=writable)
 
 
 @contextlib.contextmanager
 def snapshot(project: Path, rev: str):
-    """The project as committed at rev, in a temporary worktree: every count is read from it, so untracked and changed
-    files in the working directory can't change what one commit reports."""
+    """The project as committed at rev, in a temporary clone: every count is read from it, so untracked and changed
+    files in the working directory can't change what one commit reports. A worktree won't do: its .git is a file, and a
+    build that reads the repository, such as git-commit-id-plugin's, fails there. --shared copies no history."""
     workdir = Path(tempfile.mkdtemp(prefix="sb-assess-"))
-    worktree = workdir / "project"
-    added = run(["git", "worktree", "add", "--detach", str(worktree), rev], project)
-    if added.returncode != 0:
-        shutil.rmtree(workdir, ignore_errors=True)
-        sys.exit("ERROR: could not create a worktree of the commit: " + added.stderr.strip())
+    clone = workdir / "project"
+    top = Path(run(["git", "rev-parse", "--show-toplevel"], project).stdout.strip()).resolve()
+    # A clone starts with the user's settings; these of the repository's own decide what its files look like. LFS files
+    # come from the project's own store, since its server may need a login.
+    settings = [entry.replace("\n", "=", 1) for entry in run(
+        ["git", "config", "-z", "--get-regexp", r"^(core\.(autocrlf|eol|longpaths)|filter\..+|lfs\..+)$"],
+        project).stdout.split("\0") if "\n" in entry]
+    if any(setting.startswith("filter.lfs.") for setting in settings):
+        common = (project / run(["git", "rev-parse", "--git-common-dir"], project).stdout.strip()).resolve()
+        store = next((setting.partition("=")[2] for setting in reversed(settings)
+                      if setting.startswith("lfs.storage=")), "lfs")
+        settings.append(f"lfs.storage={(common / store).as_posix()}")
     try:
-        top = Path(run(["git", "rev-parse", "--show-toplevel"], project).stdout.strip())
-        yield worktree / project.relative_to(top.resolve())
+        for command, folder in (
+                (["git", "clone", "--quiet", "--shared", "--no-checkout",
+                  *(part for setting in settings for part in ("-c", setting)),
+                  str(top), str(clone)], project),
+                (["git", "checkout", "--quiet", "--detach", rev], clone)):
+            made = run(command, folder)
+            if made.returncode != 0:
+                sys.exit("ERROR: could not clone the commit: " + made.stderr.strip())
+        yield clone / project.relative_to(top)
     finally:
-        run(["git", "worktree", "remove", "--force", str(worktree)], project)
-        shutil.rmtree(workdir, ignore_errors=True)
+        remove(workdir)
 
 
-def prefer_maven(worktree: Path) -> bool:
+def prefer_maven(clone: Path) -> bool:
     """Keep only the Maven build in a temporary checkout of a project that ships both builds."""
-    if not (worktree / "pom.xml").is_file() or not any((worktree / name).is_file() for name in GRADLE_BUILD_FILES):
+    if not (clone / "pom.xml").is_file() or not any((clone / name).is_file() for name in GRADLE_BUILD_FILES):
         return False
     for name in (*GRADLE_BUILD_FILES, "settings.gradle", "settings.gradle.kts", "gradlew", "gradlew.bat"):
-        (worktree / name).unlink(missing_ok=True)
+        (clone / name).unlink(missing_ok=True)
     return True
 
 
@@ -998,12 +1036,12 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     applied = run([sys.executable, str(SCRIPTS / "apply_harness.py"), str(target), *(["--boot3"] if boot3 else []),
                    *null_checks(target), *every_rule], target)
     if applied.returncode != 0:
-        return [], "apply_harness.py failed:\n" + (applied.stdout + applied.stderr)[-2000:], warning
+        return [], "apply_harness.py failed:\n" + masked(applied.stdout + applied.stderr)[-2000:], warning
     env, container = {**os.environ, "HARNESS_BUILD_LOG": str(log)}, container_package(target, base)
     if container:
         env["SPRING_MODULITH_DETECTION_STRATEGY"] = detect_modules_under(target, base)
         warning = " ".join(filter(None, (warning, (
-            f"Spring Modulith checked each package under {container} as a module, in the worktree only. Applied, "
+            f"Spring Modulith checked each package under {container} as a module, in the clone only. Applied, "
             f"the harness's ModuleBoundariesTests sees {container} as one module until the project sets "
             "spring.modulith.detection-strategy."))))
     # Records already in the commit tolerate their violations, and baseline.py adds only rules they don't list.
@@ -1014,7 +1052,7 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     bugs = error_prone_findings(target, base, output)
     pom = target / "pom.xml"
     # Error Prone errors stop the compile before the rule tests run: record them, warn on those checks in the
-    # worktree only, and run again. shortcut: Maven only; on Gradle the build still stops at them.
+    # clone only, and run again. shortcut: Maven only; on Gradle the build still stops at them.
     for _ in range(3):
         checks = {finding["rule"].removeprefix("ErrorProne.") for finding in bugs}
         if baselined.returncode == 0 or not checks or not pom.is_file():
@@ -1032,13 +1070,14 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
     code, build_setup = run_build_setup(target)
     log.parent.mkdir(parents=True, exist_ok=True)  # baseline.py writes build.log only when the build fails
-    log.with_name("build-setup.log").write_text(build_setup, encoding="utf-8")
-    return (gate_findings(target, base, output) + bugs + build_setup_findings(build_setup, target, base),
-            build_setup_note(build_setup, code), warning)
+    log.with_name("build-setup.log").write_text(masked(build_setup), encoding="utf-8")
+    problems = build_setup_findings(build_setup, target, base)
+    return (gate_findings(target, base, output) + bugs + problems,
+            build_setup_note(build_setup, code, problems, target), warning)
 
 
 def run_build_setup(target: Path) -> tuple[int, str]:
-    """BuildSetupTests and ConfigurationKeysTests on the baselined worktree: they have no record, so baseline.py
+    """BuildSetupTests and ConfigurationKeysTests on the baselined clone: they have no record, so baseline.py
     doesn't run them."""
     if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
         command = [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun",
@@ -1196,7 +1235,7 @@ def test_times(target: Path) -> dict:
 
 
 def order_randomly(target: Path, seed: int) -> None:
-    """JUnit's random class and method order with this seed, in the worktree's junit-platform.properties: Maven and
+    """JUnit's random class and method order with this seed, in the clone's junit-platform.properties: Maven and
     Gradle both read it in the test JVM, which a -D on the Gradle command line never reaches."""
     settings = target / "src" / "test" / "resources" / "junit-platform.properties"
     settings.parent.mkdir(parents=True, exist_ok=True)
@@ -1224,7 +1263,7 @@ def order_findings(project: Path, base: str, seed: int, default: set[str], rando
 
 
 def random_order(target: Path, base: str, seed: int) -> tuple[dict, list[dict]]:
-    """The whole suite twice in the worktree, in the default order and in a random one, and what fails only in the
+    """The whole suite twice in the clone, in the default order and in a random one, and what fails only in the
     second. Needs Docker for container tests."""
     if not shutil.which("docker") or run(["docker", "info"], target).returncode != 0:
         return {"not_run": "Docker isn't running, and the suite's container tests need it"}, []
@@ -1256,7 +1295,7 @@ def baseline_failure(output: str) -> str:
 
 
 def nullaway_preview(target: Path) -> dict | None:
-    """What fix_nullaway.py would propose on the baselined worktree, or None when it can't say: the page then
+    """What fix_nullaway.py would propose on the baselined clone, or None when it can't say: the page then
     leaves the preview out rather than show a partial one."""
     previewed = run([sys.executable, str(SCRIPTS / "fix_nullaway.py"), str(target), "--json"], target)
     try:
@@ -1650,8 +1689,11 @@ def count_line(report: dict) -> str:
     a type every module uses can be a thousand findings."""
     gates = sum(1 for finding in report["findings"] if finding["kind"] == "gate")
     gate_causes = sum(1 for entry in report.get("causes") or causes(report["findings"]) if entry["kind"] == "gate")
-    return (f"{gate_causes} causes behind {gates} gate findings, {len(report['findings']) - gates} signals, "
-            f"{len(report['modules'])} modules.")
+    read = f"{len(report['findings']) - gates} signals, {len(report['modules'])} modules."
+    if report["build_note"] and not gates:
+        return f"Couldn't check the build's rules. {read}"
+    return (("Couldn't check every build rule. So far: " if report["build_note"] else "")
+            + f"{gate_causes} causes behind {gates} gate findings, {read}")
 
 
 def settled_later(report: dict) -> Callable[[dict], bool]:
@@ -2666,13 +2708,13 @@ document.documentElement.classList.add('js');
       data.modules.forEach(module => modules.add(module));
     });
     $('impact').textContent = !chosen.length ? 'Pick at least one part to apply.'
-      : 'Applying ' + chosen.length + ' of ' + boxes.length + ' parts saves ' + frozen + ' of today’s violations as a baseline'
+      : (APPLY.built === false ? 'The build didn’t finish, so how many of today’s violations a baseline would save, and '
+        + 'whether it passes is unknown.' : 'Applying ' + chosen.length + ' of ' + boxes.length + ' parts saves ' + frozen + ' of today’s violations as a baseline'
         + (chosen.includes('null-safety') ? ' and leaves the failing methods of ' + marked + ' classes out of the null check' : '')
         + ', across ' + modules.size + ' modules. '
         + (fix ? fix + (fix === 1 ? ' finding' : ' findings') + ' can’t be saved in the baseline, so the build fails until '
                  + (fix === 1 ? 'it is' : 'they are') + ' fixed: listed below.'
-               : APPLY.built ? 'The build still passes; only new violations fail it.'
-               : 'The build didn’t run, so whether it passes is unknown.')
+               : 'The build still passes; only new violations fail it.'))
         + (APPLY.replace ? removal(left) : left.length ? ' Left out: ' + left.join(', ') + '.' : '')
         + (kept.length ? ' Build-setup and configuration-key rules install whatever is ticked, so their findings '
                          + 'stay with ' + kept.join(', ') + ' left out.' : '');
@@ -2775,7 +2817,7 @@ document.documentElement.classList.add('js');
       group.querySelector('.g-shown').textContent = visible < mine.length ? ' · ' + visible + ' shown' : '';
     });
     document.querySelectorAll('.tier').forEach(tier => tier.hidden = !tier.querySelector('details.cause:not([hidden])'));
-    $('filter-shown').textContent = shown + ' of ' + cards.length + ' causes, ' + found + ' findings';
+    $('filter-shown').textContent = APPLY.built === false && !cards.length ? '' : shown + ' of ' + cards.length + ' causes, ' + found + ' findings';
     document.querySelectorAll('table.summary tbody tr').forEach(row => {
       const button = row.querySelector('button[data-harm]');
       row.classList.toggle('active', !!harm.value && !!button && button.dataset.harm === harm.value);
@@ -3252,7 +3294,7 @@ def headline(report: dict, catalog: dict) -> tuple[str, str]:
     """One claim for the top of the page, and the line under it with what the claim rests on."""
     gates = [finding for finding in report["findings"] if finding["kind"] == "gate"]
     if not gates:
-        title = ("The build didn't run, so this shows comment signals only" if report["build_note"]
+        title = ("Couldn't check the build's rules, so this shows code signals only" if report["build_note"]
                  else "Nothing breaks the harness's rules today")
         return title, f"{len(report['findings'])} comment signals across {len(report['modules'])} modules."
     module, count = Counter(finding["module"] for finding in gates).most_common(1)[0]
@@ -3262,6 +3304,8 @@ def headline(report: dict, catalog: dict) -> tuple[str, str]:
     largest = "; ".join(f"{catalog.get(key, {}).get('title', key).rstrip('.')} ({count})" for key, count in rules)
     claim = (f"1 rule violation today, in {module}" if len(gates) == 1
              else f"{len(gates)} rule violations today, {share} in {module}")
+    if report["build_note"]:
+        claim = f"Couldn't check every rule: at least {claim}"
     return claim, f"Largest: {largest}."
 
 
@@ -3272,6 +3316,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     to apply, and what the assessment read."""
     conclusions = conclusions or {}
     rows = report["modules"]
+    built = not report["build_note"]
+    unchecked = "Couldn't check the build's rules, so their findings are missing here, not zero."
     gates = [finding for finding in report["findings"] if finding["kind"] == "gate"]
     catalog = rule_catalog()
     rule_counts = Counter(entry["area"] for key, entry in catalog.items() if key not in FIXED_RULES)
@@ -3531,7 +3577,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     still_open = len(grouped) - checked_count
     ruled = sum(1 for entry in grouped if ruled_out(entry["id"]))
     fixes = ("".join(fix_card(number, *pick) for number, pick in enumerate(chosen, 1))
-             or ('<p class="lead">No findings.</p>' if not grouped else
+             or (f'<p class="lead">{"No findings." if built else unchecked}</p>' if not grouped else
                  f'<p class="lead">No fixes recommended: {ruled} ruled out'
                  + (f', <a href="#causes?review=open">{still_open} not checked yet</a>' if still_open else "")
                  + '. <a href="#causes?review=ruled-out">See the evidence</a>.</p>'))
@@ -3589,7 +3635,6 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     clean_modules = sum(1 for row in code_rows if not row["gate_findings"])
     archunit = [key for key in catalog if key not in FIXED_RULES]
     broken = {rule_key(finding) for finding in gates} & set(archunit)
-    built = not report["build_note"]
     bars = [("Modules with no rule violations", clean_modules, len(code_rows)),
             ("ArchUnit rules nothing breaks", len(archunit) - len(broken), len(archunit))]
     if classes and not without_nullaway(report):
@@ -3627,7 +3672,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             f'<code>{html.escape(report["base_package"])}</code>: {classes} main classes in {len(code_rows)} modules. '
             'Uncommitted changes are not included.</dd>'
             '<dt>Gates</dt><dd>'
-            + ("The harness applied in a temporary worktree, and <code>baseline.py</code> recorded what fails: "
+            + ("The harness applied in a temporary clone, and <code>baseline.py</code> recorded what fails: "
                f"{len(archunit)} ArchUnit rules, Spring Modulith's boundary checks and NullAway."
                if built else html.escape(report["build_note"].partition("\n")[0]))
             + '</dd><dt>Signals</dt><dd>Comments, suppressions, tests that assert little, and Spring test contexts, '
@@ -3718,7 +3763,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'{row.get("decision_comments", 0)} why comments">{html.escape(module)}</button></th>{rank_cell}'
                 f'<td class="num" data-label="recent changes">{row["churn"]}</td>'
                 f'<td class="num" data-label="test methods">{row["tests"]}</td>'
-                f'<td class="num" data-label="build-rule findings"><b>{gate_count}</b></td>'
+                f'<td class="num" data-label="build-rule findings"><b>{gate_count if built or gate_count else "not run"}</b></td>'
                 f'<td class="num" data-label="read from the code">{total - gate_count}</td>'
                 f'<td class="harms" data-label="areas"><span class="track">{segments}</span></td>{start}'
                 f'<td>{agent_acts(("explain", "question"))}</td></tr>')
@@ -3735,14 +3780,14 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                                              f'{html.escape(HARM[key][0])}</span>' for key in HARM if key in present)
               + "</p>" if present else "")
     grid = (module_table("".join(module_row(row, rank) for rank, row in enumerate(ranked_rows, 1))) if ranked_rows
-            else '<p class="meta">No module has findings.</p>')
+            else f'<p class="meta">{"No module has findings." if built else unchecked}</p>')
     if quiet:
-        grid += (f'<details class="quiet"><summary>{len(quiet)} {"module" if len(quiet) == 1 else "modules"} without '
-                 f'findings</summary>{module_table("".join(module_row(row) for row in quiet))}</details>')
+        grid += (f'<details class="quiet"><summary>{len(quiet)} {"module" if len(quiet) == 1 else "modules"} '
+                 f'{"without findings" if built else "whose build rules did not run"}</summary>{module_table("".join(module_row(row) for row in quiet))}</details>')
     if project:
         held = sum(sum(row["areas"].values()) for row in project)
-        grid += (f'<details class="project"><summary>Project root and build · {held} '
-                 f'{"finding" if held == 1 else "findings"}</summary>'
+        counted = f' · {held} {"finding" if held == 1 else "findings"}' if built or held else ""
+        grid += (f'<details class="project"><summary>Project root and build{counted}</summary>'
                  f'{module_table("".join(module_row(row) for row in project))}</details>')
     totals = sorted((sum(row["areas"].values()) for row in ranked_rows), reverse=True)
     insight = ""
@@ -3923,7 +3968,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 
     signals = len(report["findings"]) - len(gates)
     found_line = (f'{len(report["findings"])} findings in {len(grouped)} {"cause" if len(grouped) == 1 else "causes"}: '
-                  f'{len(gates)} from the build\'s rules, {signals} read from the code.')
+                  f'{len(gates)} from the build\'s rules, {signals} read from the code.' if built or gates else
+                  f'{unchecked} {signals} read from the code.')
     bugs = len(checked_by["bug"]) + sum(1 for entry in found.values()
                                         if entry["verdict"] == "bug" and not entry.get("cause"))
     read_bugs = sum(1 for entry in found.values() if entry["verdict"] == "bug")
@@ -3947,8 +3993,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     test_rules = {group: defaultdict(list) for group in TEST_GROUPS}
     for entry in (entry for entry in grouped if HARM_OF[entry["area"]] == "t4"):
         test_rules[test_group(rule_key(entry))][rule_key(entry)].append(entry)
-    found = {group: sum(entry["count"] for mine in rules.values() for entry in mine)
-             for group, rules in test_rules.items()}
+    in_group = {group: sum(entry["count"] for mine in rules.values() for entry in mine)
+                for group, rules in test_rules.items()}
 
     def test_table(rules: dict) -> str:
         rows = "".join(
@@ -3961,9 +4007,12 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         return ('<div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th class="num">Findings</th>'
                 f'<th class="num">Causes</th><th></th></tr></thead>{rows}</table></div>' if rows else "")
 
-    tests_lead = ", ".join(f'<a href="#tests-{group}">{found[group]} {html.escape(TEST_GROUPS[group][1])}</a>'
-                           for group in TEST_GROUPS if found[group])
-    tests_panel = (f'<p class="lead">{tests_lead}.</p>' if tests_lead else '<p class="lead">No test findings.</p>')
+    tests_lead = ", ".join(f'<a href="#tests-{group}">{in_group[group]} {html.escape(TEST_GROUPS[group][1])}</a>'
+                           for group in TEST_GROUPS if in_group[group])
+    tests_panel = (f'<p class="lead">{tests_lead}.</p>' if tests_lead else
+                   '<p class="lead">No test findings.</p>' if built else "")
+    if not built:
+        tests_panel += f'<p class="lead">{unchecked}</p>'
     # One row per flagged test method, with its body: a reader judges the test, not a count of it.
     methods = [finding for finding in report["findings"] if finding["kind"] == "signal" and finding["area"] == "tests"
                and finding["rule"].startswith("test-")]
@@ -3978,7 +4027,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     signal_rules = {rule_key(finding) for finding in methods}
     for group, (heading, _, advice) in TEST_GROUPS.items():
         extra = f"<p>{html.escape(contexts)}</p>{shape_list}" if group == "slow" else ""
-        if found[group] or extra:
+        if in_group[group] or extra:
             rules = {key: mine for key, mine in test_rules[group].items() if key not in signal_rules}
             tests_panel += (f'<h3 id="tests-{group}">{heading}</h3><p class="lead">{html.escape(advice)}</p>{extra}'
                             f'{method_table if group == "wrong" else ""}{test_table(rules)}')
@@ -4047,11 +4096,14 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                   'behind, in its words. Open one for what it read, what a run proved, and the command that hands it to '
                   f'an agent.</p>{checked_html}<div class="brief">{"<h2>Reviewer conclusions</h2>" if verdict or not conclusions or blocks else ""}'
                   f'{concluded}</div>')
+    beside = sum(1 for entry in found.values() if not entry.get("cause"))
     panels = (panel("start", "Fix first", picked_by + paste, start_body)
-              + panel("causes", "Findings", f"{total} findings in {len(grouped)} causes, worst harm first. Filter, search, "
+              + panel("causes", "Findings", ("" if built else unchecked + " ")
+                      + (f"{total} findings in {len(grouped)} causes, worst harm first. " if built or grouped else "")
+                      + "Filter, search, "
                       "or hand several to an agent."
-                      + (f' {len(found)} more found during code review {"is" if len(found) == 1 else "are"} under '
-                         '<a href="#start">Fix first</a>.' if found else ""), causes_body)
+                      + (f' {beside} more found during code review {"is" if beside == 1 else "are"} under '
+                         '<a href="#start">Fix first</a>.' if beside else ""), causes_body)
               + panel("tests", "Tests", "Tests that may not catch a bug, and what makes the suite slow.", tests_panel)
               + panel("modules", "Modules", "Which module to start with, and the cause to fix there first. Click a "
                       "module to see its causes.", modules_body)
@@ -4059,7 +4111,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
               + panel("blind", "Limits", "What this assessment read, and what it could not. Nothing here is a pass.",
                       blind_body))
     # Each badge counts one thing, named in its tooltip; Tests' observations aren't causes, so it has none.
-    tabs = [("start", "Fix first", len(chosen), "things to fix first"), ("causes", "Findings", len(grouped), "causes"),
+    tabs = [("start", "Fix first", len(chosen), "things to fix first"), ("causes", "Findings", len(grouped) if built or grouped else "", "causes"),
             ("tests", "Tests", "", ""), ("modules", "Modules", len(ranked_rows) + len(quiet), "modules"),
             ("apply", "Set up", "", ""), ("blind", "Limits", len(blind) + len(skipped) + len(todo), "limits")]
     nav = "".join(f'<button type="button" role="tab" id="tab-{key}" data-panel="{key}" aria-controls="{key}">{label}'
@@ -4101,7 +4153,7 @@ def main():
                         help="Write FOLDER/report.html from its report.json and the agent's conclusions.json, which "
                              "must hold a verdict for each cause it has to check")
     parser.add_argument("--days", type=int, default=90, help="How far back churn counts commits (default 90)")
-    parser.add_argument("--no-build", action="store_true", help="Skip the worktree build; report the signals only")
+    parser.add_argument("--no-build", action="store_true", help="Skip the build in the clone; report the signals only")
     parser.add_argument("--measure-contexts", action="store_true",
                         help="Also run the project's own test suite, before the harness is added, with Spring's cache "
                              "statistics on, and record how long it took and how many contexts it built. With "
@@ -4184,6 +4236,7 @@ def main():
         findings, note, warning = (
             ([], "The build was skipped (--no-build), so there are no gate findings.", "") if args.no_build
             else assess_gates(source, base, out / "build.log"))
+        note = masked(note)
         if dual_build:
             scope = ("Selected Maven" if args.no_build else "Assessed the Maven build") + ". Gradle was not assessed."
             warning = " ".join(filter(None, (scope, warning)))
@@ -4197,7 +4250,7 @@ def main():
             facts["test_contexts"]["random_order"] = ordered
             signals += shuffled
         ran = [] if args.no_build else gates_run(source)
-        # One more compile in the baselined worktree, for the page's preview; --check only compares findings.
+        # One more compile in the baselined clone, for the page's preview; --check only compares findings.
         preview = (nullaway_preview(source) if not (args.no_build or note or args.check)
                    and any(finding["rule"] == "NullAway" for finding in findings) else None)
     if args.measure_contexts:
@@ -4239,6 +4292,10 @@ def main():
     print(f"Next: run assess.py --brief {out}, read the code behind each cause it must check ("
           f"{', '.join(must_check(report)) or 'none'}), write {out / 'conclusions.json'} with a verdict for each, "
           f"then run assess.py --render {out} for the page.")
+    failed = bool(note) and not args.no_build
+    if failed:
+        print("ERROR: the build failed, so this assessment is incomplete. Fix what it says above, or in "
+              f"{out / 'build.log'}, and assess again.", file=sys.stderr)
     if args.check:
         previous = json.loads(Path(args.against).read_text(encoding="utf-8"))
         concluded = Path(args.against).parent / "conclusions.json"
@@ -4246,6 +4303,8 @@ def main():
                               json.loads(concluded.read_text(encoding="utf-8")) if concluded.is_file() else None)
         print("\n".join(lines))
         sys.exit(0 if passed else 1)
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

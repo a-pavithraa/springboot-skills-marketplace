@@ -8,7 +8,7 @@ Spring suites are slow because they start things: application contexts, containe
 python3 ${CLAUDE_SKILL_DIR}/scripts/assess.py . --measure-contexts --no-build --out <folder>
 ```
 
-It runs the project's own suite on the last commit in a temporary worktree and prints the contexts built and reused, the time spent starting them and the containers, the slowest classes, the number of test methods and the time of the whole run. `report.json` has all of it under `test_contexts.measured`, and which classes share which settings under `test_contexts.shapes`.
+It runs the project's own suite on the last commit in a temporary clone and prints the contexts built and reused, the time spent starting them and the containers, the slowest classes, the number of test methods and the time of the whole run. `report.json` has all of it under `test_contexts.measured`, and which classes share which settings under `test_contexts.shapes`.
 
 Time the untouched and the changed version in turn, at least three runs of each with nothing else running, and compare the medians. On a developer machine two runs of the same commit can differ by a factor of two, so one fast run shows nothing. The contexts built and the containers started don't vary: when a change lowers neither, expect no saving.
 
