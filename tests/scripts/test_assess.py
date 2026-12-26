@@ -406,6 +406,70 @@ class SignalTests(unittest.TestCase):
             with self.subTest(annotation=annotation, call=call):
                 self.assertEqual([], self.orders(annotation, call))
 
+    def listener(self, annotations: str, parameter: str = "OrderPlaced event"):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Statistics.java": f"""\
+            class Statistics {{
+                {annotations}
+                void on({parameter}) {{}}
+            }}
+            """})
+
+    def test_an_event_an_async_listener_handles_before_the_commit_is_a_signal(self):
+        publish = "events.publishEvent(new OrderPlaced(order.id()));"
+        expected = ["Statistics.java:2: Statistics handles OrderPlaced in an @Async @EventListener, before Orders commits"]
+        for annotations, parameter in (("@Async @EventListener", "OrderPlaced event"),
+                                       ("@EventListener\n@Async", "final @NonNull OrderPlaced event"),
+                                       ("@Async @EventListener(OrderPlaced.class)", ""),
+                                       ("@Async @EventListener(classes = {OrderPaid.class, OrderPlaced.class})", "Object event"),
+                                       ('@Async @EventListener(condition = "#event.big()")', "Orders.OrderPlaced event")):
+            with self.subTest(annotations=annotations, parameter=parameter):
+                self.listener(annotations, parameter)
+                self.assertEqual(expected, self.orders("@Transactional", publish))
+        self.listener("@Async @EventListener")
+        self.assertEqual(expected, self.orders("", publish, on_class="@Transactional"))
+        self.assertEqual(expected, self.orders("@Transactional", "var event = OrderPlaced.of(order); events.publishEvent(event);"))
+        found = assess.transaction_signals(self.root, BASE)
+        self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("correctness", "fix"))
+
+    def test_a_listener_class_is_one_signal_however_many_events_it_handles(self):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Mails.java": """\
+            class Mails {
+                @Async
+                @EventListener
+                void on(OrderPlaced event) {}
+            }
+            """, "src/main/java/com/acme/shop/orders/Statistics.java": """\
+            class Statistics {
+                @Async @TransactionalEventListener
+                void on(OrderPaid event) {}
+
+                @Async @EventListener
+                void on(OrderShipped event) {}
+
+                @Async @EventListener
+                void on(OrderPlaced event) {}
+            }
+            """})
+        both = "events.publishEvent(new OrderPlaced(id)); events.publishEvent(new OrderShipped(id));"
+        self.assertEqual(
+            ["Mails.java:2: Mails handles OrderPlaced in an @Async @EventListener, before Orders commits",
+             "Statistics.java:5: Statistics handles OrderShipped in an @Async @EventListener, before Orders commits"],
+            self.orders("@Transactional", both))
+
+    def test_an_event_handled_after_the_commit_or_on_the_same_thread_is_no_signal(self):
+        publish = "events.publishEvent(new OrderPlaced(order.id()));"
+        for annotations in ("@Async @TransactionalEventListener", "@ApplicationModuleListener", "@EventListener"):
+            with self.subTest(annotations=annotations):
+                self.listener(annotations)
+                self.assertEqual([], self.orders("@Transactional", publish))
+        self.listener("@Async @EventListener")
+        for annotation, body in (("", publish), ("@Transactional(readOnly = true)", publish),
+                                 ("@Transactional", "events.publishEvent(new OrderPaid(order.id()));"),
+                                 ("@Transactional", "return new OrderPlaced(order.id());"),
+                                 ("@Transactional", "// " + publish)):
+            with self.subTest(annotation=annotation, body=body):
+                self.assertEqual([], self.orders(annotation, body))
+
     REGISTRY = {"pom.xml": """\
         <project>
           <dependencies>
