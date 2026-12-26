@@ -2819,6 +2819,11 @@ expect_failures test -Dtest=TeamLogTests -Dsurefire.failIfNoSpecifiedTests=false
   "LogLeakCheck: an accepted email address is still reported" 'WARNING. harness:   com.acme.shop.TeamLogTests logged an email address: signed in'
 if grep -q 'logged an email address: signed in' target/harness-warnings/LogLeakCheck.email-address.txt; then pass "warnings: a file for log leaks"
 else fail "warnings: no file for log leaks"; ls target/harness-warnings; fi
+printf 'LogLeakCheck.email-address=warn\n' > src/test/resources/harness-rules.properties
+"$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || { fail "warnings: a clean run failed"; tail -30 out.log; }
+if [ ! -f target/harness-warnings/LogLeakCheck.email-address.txt ]; then pass "warnings: a run that logs no email address clears the file"
+else fail "warnings: the log leak's file stayed"; fi
+reset
 
 perl -pi -e 's|return catalog|new IllegalStateException().printStackTrace();\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: printStackTrace" 'printStackTrace' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false

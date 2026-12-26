@@ -897,14 +897,14 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         reports = self.project / "target/harness-warnings"
         reports.mkdir(parents=True)
         (reports / "CodeRulesTests.a.txt").write_text(
-            "CodeRulesTests.a: 2 to decide on. Fix them\n  Method <one.A.print()> prints \"x\"\n  Method <two.B.print()> prints\n")
+            "CodeRulesTests.a: 2 to decide on. Fix them\n  Method <one.A.print()> prints \"x\\q\"\n  Method <two.B.print()> prints\n")
         (reports / "CodeRulesTests.b.txt").write_text("CodeRulesTests.b: 1 to decide on. Fix them\n  Method <two.B.c()> waits\n")
         (reports / "CodeRulesTests.c.txt").write_text("CodeRulesTests.c: 3 accepted: <one.A> is a legacy class\n")
         result = self.stop()
         self.assertEqual(result.blocked, False)
         message = json.loads(result.stdout)["systemMessage"]
         self.assertIn("The team still has to decide", message)
-        self.assertIn('CodeRulesTests.a: 2 to decide on. Fix them\n  Method <one.A.print()> prints "x"', message)
+        self.assertIn('CodeRulesTests.a: 2 to decide on. Fix them\n  Method <one.A.print()> prints "x\\q"', message)
         for other in ("two.B", "CodeRulesTests.b", "CodeRulesTests.c"):
             self.assertNotIn(other, message)
         self.assertEqual(["passed"], self.results()[-1:])
@@ -916,7 +916,8 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         self.start_session()
         build = self.project / "pom.xml"
         build.write_text(build.read_text() + "\n")
-        self.fail_with(f"[WARNING] harness:   pom.xml: the tests run on h2\n" + self.error_in("B", "already broken"))
+        # mvnd can put a prefix before a test's output.
+        self.fail_with("[INFO] [stdout] [WARNING] harness:   pom.xml: the tests run on h2\n" + self.error_in("B", "already broken"))
         result = self.stop()
         self.assertEqual(result.blocked, False, result.reason)
         self.assertIn("this session changed pom.xml", json.loads(result.stdout)["systemMessage"])
@@ -1273,6 +1274,9 @@ class GradleStopHookTests(StopHookFixture, unittest.TestCase):
     def test_mentions_the_warnings_of_the_task_it_runs(self):
         self.start_session()
         self.edit("A")
+        left_by_maven = self.project / "target/harness-warnings"
+        left_by_maven.mkdir(parents=True)
+        (left_by_maven / "CodeRulesTests.a.txt").write_text("CodeRulesTests.a: old\n  Method <one.A.print()> prints\n")
         for task in ("harnessCheck", "test"):
             reports = self.project / "build/harness-warnings" / task
             reports.mkdir(parents=True)

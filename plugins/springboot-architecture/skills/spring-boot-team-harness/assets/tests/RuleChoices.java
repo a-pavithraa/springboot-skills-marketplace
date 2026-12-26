@@ -73,10 +73,10 @@ final class RuleChoices {
     private static final int MOST_IN_THE_SUMMARY = 50;
 
     static {
-        // A rule the team took off warn no longer reports, so its last file would stay.
+        // A rule the team took off warn no longer reports, so its last file would stay. A mistake says nothing about levels.
         File[] reported = WARNINGS.toFile().listFiles();
         for (File file : reported == null ? new File[0] : reported) {
-            if (!warns(file.getName().replaceFirst("\\.txt$", ""))) {
+            if (MISTAKES.isEmpty() && !warns(file.getName().replaceFirst("\\.txt$", ""))) {
                 file.delete();
             }
         }

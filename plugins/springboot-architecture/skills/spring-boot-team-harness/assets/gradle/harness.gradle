@@ -161,7 +161,8 @@ tasks.withType(Test).configureEach {
     outputs.dir(warnings)
     systemProperty "harness.warnings", warnings.get().asFile.absolutePath
     doLast {
-        (warnings.get().asFile.listFiles() ?: []).sort().each { file ->
+        def reports = warnings.get().asFile.listFiles().findAll { it.name.endsWith(".txt") && it.length() > 0 }
+        reports.sort().each { file ->
             def lines = file.readLines("UTF-8")
             logger.warn("[WARNING] harness: ${lines[0]}")
             if (lines.size() > 1 && System.getenv("GITHUB_STEP_SUMMARY")) {

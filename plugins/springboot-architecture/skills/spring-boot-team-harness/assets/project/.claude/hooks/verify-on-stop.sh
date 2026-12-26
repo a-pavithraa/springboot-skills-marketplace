@@ -131,7 +131,7 @@ fi
 
 # Gradle indents test failures, and repeats compiler errors indented under "What went wrong".
 errors() {
-  sed 's/^[[:space:]]*//' | grep -v '^\[WARNING\] harness: ' \
+  sed 's/^[[:space:]]*//' | grep -vF '[WARNING] harness: ' \
     | grep -E "\[ERROR\]|\.java:[0-9]+: error:|was violated|^(Method|Field|Class|Constructor) <|is defined by no dependency|is deprecated|$BUILD_FILE_LINE|lets Hibernate change the schema|writes Flyway" \
     | grep -vE 'Re-run Maven|-> \[Help|To see the full stack trace|^\[ERROR\] *$|^\[ERROR\] +[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*:[0-9]+ ' \
     | awk '!seen[$0]++'
@@ -140,7 +140,7 @@ errors() {
 # stdin as the inside of a JSON string.
 json_text() {
   awk 'BEGIN { ORS = "" }
-       { gsub(/\r/, ""); gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
+       { gsub(/\r/, ""); gsub(/\\/, "&&"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
 }
 
 block() {
@@ -252,7 +252,7 @@ owned=$(printf '%s\n' "$changed" | names)
 # warnings: what a rule at warn found in a file this session changed, under the rule's heading. A rule the team accepted
 # with a reason has only a heading, so it says nothing here.
 warnings() {
-  cat target/harness-warnings/*.txt build/harness-warnings/harnessCheck/*.txt 2> /dev/null | tr -d '\r' \
+  cat "$($GRADLE && echo build/harness-warnings/harnessCheck || echo target/harness-warnings)"/*.txt 2> /dev/null | tr -d '\r' \
     | owned="$owned" awk '
         BEGIN { count = split(ENVIRON["owned"], names, "\n") }
         /^[^ ]/ { heading = $0; next }
