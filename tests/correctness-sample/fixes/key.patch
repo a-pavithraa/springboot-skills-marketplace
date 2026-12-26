@@ -1,0 +1,13 @@
+--- a/src/main/java/example/pickup/Dispatch.java
++++ b/src/main/java/example/pickup/Dispatch.java
+@@ -4,3 +4,2 @@
+ import java.time.Clock;
+-import java.util.UUID;
+ import org.springframework.jdbc.core.simple.JdbcClient;
+@@ -50,5 +49,3 @@
+         try {
+-            if (!carrier.recent().contains(intent)) {
+-                carrier.book(intent, UUID.randomUUID().toString());
+-            }
++            carrier.book(intent, intent);
+         } catch (IOException lostReply) {

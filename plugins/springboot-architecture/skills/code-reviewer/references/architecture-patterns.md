@@ -125,6 +125,11 @@ A table of pending deliveries, claimed by a scheduled job and sent over HTTP. Ch
 - [ ] The client has connect and read timeouts, and the claim lease is longer than the read timeout times the batch size, or each delivery is claimed separately.
 - [ ] The lease is tested with two claims in a row (the second returns nothing until the lease ends), not only with two claims racing.
 - [ ] A resubmitted or redelivered event creates no second delivery (the unique key above).
+- [ ] A missing marker on one page leaves the outcome unknown. Check the provider's effects after a lost reply.
+- [ ] Only the current claim can record failure. A late failure cannot undo confirmation or change a replacement worker's row.
+- [ ] Select eligible rows before applying the batch limit so a leased row cannot block ready work.
+- [ ] Replay preserves the original event time and reporting period across storage and reload.
+- [ ] Count discarded items separately from successful deliveries.
 - [ ] Subscriber URLs are checked against SSRF on registration and again before each send (DNS can change): `https` only in production, and no loopback, link-local (`169.254.0.0/16`, cloud metadata), private or unique-local addresses after resolution.
 - [ ] Unsubscribing keeps the delivery log (deactivate, don't cascade delete), and the signing secret is never returned after creation or written to logs.
 
