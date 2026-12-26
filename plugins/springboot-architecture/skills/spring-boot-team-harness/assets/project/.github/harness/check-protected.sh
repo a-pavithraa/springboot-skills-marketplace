@@ -10,6 +10,7 @@
 # A pull request fails when it:
 #   - adds lines or files to src/test/resources/archunit_store (removing fixed violations is fine)
 #   - adds lines to src/test/resources/modulith_store (removing fixed violations is fine)
+#   - adds lines to a file in src/test/resources/harness_store (removing fixed problems is fine)
 #   - widens a module's boundary rules in package-info.java: adds to allowedDependencies, removes it, or changes
 #     @ApplicationModule otherwise (removing entries from allowedDependencies is fine)
 #   - changes archunit.properties
@@ -28,7 +29,7 @@ set -u
 base=${1:?usage: check-protected.sh <base-commit>}
 # A test the team names *ArchRuleTests (see the add-rule skill) or *PropertyTests (a rule over every input, see
 # writing-springboot-tests) holds a rule of its own, and is protected like the harness's.
-rule_tests='HarnessSupport|CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
+rule_tests='HarnessSupport|RuleChoices|CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
 extensions=META-INF/services/org.junit.jupiter.api.extension.Extension
 fork=$(git merge-base "$base" HEAD)
 problems=()
@@ -123,6 +124,10 @@ while IFS=$'\t' read -r status path; do
     */modulith_store | modulith_store)
       if [ "$status" != D ] && [ "$(git diff --numstat "$base"...HEAD -- "$path" | cut -f1)" != 0 ]; then
         problem "$path" "adds entries to the module-boundary record, which accepts new violations. Fix them instead."
+      fi ;;
+    */harness_store/* | harness_store/*)
+      if [ "$status" != D ] && [ "$(git diff --numstat "$base"...HEAD -- "$path" | cut -f1)" != 0 ]; then
+        problem "$path" "adds entries to the record of build and configuration problems, which accepts new ones. Fix them instead."
       fi ;;
     */package-info.java)
       before=$(module_rules "$fork" "$path")

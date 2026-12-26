@@ -294,9 +294,32 @@ class MainTests(unittest.TestCase):
         out.flush()
         return code, out.buffer.getvalue().decode("utf-8")
 
-    def test_the_lock_rules_are_never_recorded(self):
-        self.assertEqual(baseline.NEVER_RECORDED,
-                         {"springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock"})
+    def test_the_lock_rules_and_the_setting_they_read_are_never_recorded(self):
+        self.assertEqual(baseline.NEVER_RECORDED, {"springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock",
+                                                   "parallelSettingsLiveInOneFile"})
+
+    def test_records_the_build_rules_and_names_each_that_found_something(self):
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+        tests = project / "src/test/java/com/acme"
+        store = project / baseline.HARNESS_STORE
+        for folder in (tests, store):
+            folder.mkdir(parents=True)
+        (tests / "BuildSetupTests.java").write_text("class BuildSetupTests { RuleChoices choices; }\n")
+        # The team edited this one before the record existed, so the installer left it: it can only fail.
+        (tests / "ConfigurationKeysTests.java").write_text("class ConfigurationKeysTests {}\n")
+        (store / "BuildSetupTests.testsRunOnTheProductionDatabase.txt").write_text("pom.xml|h2|test-database\n")
+        (store / "BuildSetupTests.testJvmsAreReused.txt").write_text("")
+        with mock.patch.object(baseline.Path, "resolve", lambda self: project):
+            calls, printed = self.run_main(0)
+        rules = next(call for call in calls if any("CodeRulesTests" in arg for arg in call))
+        self.assertIn("-Dtest=CodeRulesTests,DesignRulesTests,UnusedCodeTests,BuildSetupTests", rules)
+        self.assertIn("-Dharness.store.record=true", rules)
+        self.assertIn("Build and configuration: 1 problems are recorded in src/test/resources/harness_store\n"
+                      "  BuildSetupTests.testsRunOnTheProductionDatabase: 1\n", printed.replace("\r\n", "\n"))
+        self.assertNotIn("testJvmsAreReused", printed)
+        (project / "build.gradle").write_text("")
+        self.assertIn("*.BuildSetupTests", baseline.steps(project)["rules"])
 
     def test_a_failure_only_in_never_recorded_rules_records_the_rest(self):
         for output in ("[ERROR]   CodeRulesTests.springTestsHoldTheContextLock:812 Architecture Violation [Priority: "

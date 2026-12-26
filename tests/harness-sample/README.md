@@ -16,13 +16,13 @@ A small Spring Boot 4.2.1 project with two modules (`catalog`, marked `@NullMark
 - rerunning `apply_harness.py` changes nothing;
 - on a copy that formats with Spring Java Format, the harness adds no Spotless and `verify` passes, and neither does an install that names parts with `--areas`;
 - the Stop hook, on a real build, blocks a class that calls its own `@Async` method and lets the fixed code through;
-- on code that broke the rules before the harness, `baseline.py` marks and records it (including a module-boundary violation in `modulith_store`), `verify` passes, a recorded boundary violation moved down a line still passes, a new violation of either kind still fails, and the integrity check refuses a pull request that adds to the freeze record or to `modulith_store`.
+- on code that broke the rules before the harness, `baseline.py` marks and records it (including a module-boundary violation in `modulith_store`), `verify` passes, a recorded boundary violation moved down a line still passes, a new violation of either kind still fails, H2 beside PostgreSQL and a misspelt configuration key are recorded in `harness_store` under their source file while the same key in the test config and tests without the migrations still fail, a key that was fixed and comes back fails and a rerun of `baseline.py` doesn't accept it, `assess.py` still reports recorded problems, and the integrity check refuses a pull request that adds to the freeze record or to `modulith_store`.
 
 ```bash
 tests/harness-sample/check.sh all      # or: marked
 ```
 
-`check-gradle.sh` does the same on a Gradle build of the sample, in Groovy or Kotlin DSL: the build applies `gradle/harness.gradle` and passes clean; NullAway, `CodeRulesTests`, `ConfigurationKeysTests`, `ModuleBoundariesTests`, `BuildSetupTests` (reading the Gradle build's declared dependencies, and `forkEvery` from its test task), `LogLeakCheck` and Spotless each fail on their planted mistake; a rerun changes nothing; the Stop hook formats only the session's files, blocks a self-invoked `@Async` method and lets the fix through; `baseline.py` records legacy code and new violations still fail; the integrity check refuses a change to `gradle/harness.gradle`; and the `move-code` skill's OpenRewrite init script previews a move.
+`check-gradle.sh` does the same on a Gradle build of the sample, in Groovy or Kotlin DSL: the build applies `gradle/harness.gradle` and passes clean; NullAway, `CodeRulesTests`, `ConfigurationKeysTests`, `ModuleBoundariesTests`, `BuildSetupTests` (reading the Gradle build's declared dependencies, and `forkEvery` from its test task), `LogLeakCheck` and Spotless each fail on their planted mistake; a rerun changes nothing; the Stop hook formats only the session's files, blocks a self-invoked `@Async` method and lets the fix through; `baseline.py` records legacy code, a misspelt configuration key included, and new violations still fail; the integrity check refuses a change to `gradle/harness.gradle`; and the `move-code` skill's OpenRewrite init script previews a move.
 
 ```bash
 tests/harness-sample/check-gradle.sh groovy      # or: kotlin

@@ -2,10 +2,12 @@ package {{TEST_PACKAGE}};
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import {{TEST_PACKAGE}}.RuleChoices.Problem;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -49,7 +51,7 @@ class ConfigurationKeysTests {
     @Test
     void everyBootKeyIsDefinedAndCurrent() throws IOException {
         Metadata metadata = Metadata.load();
-        List<String> problems = new ArrayList<>();
+        List<Problem> problems = new ArrayList<>();
         for (Resource file : configFiles()) {
             for (String key : keysIn(file)) {
                 if (CHECKED_PREFIXES.stream().noneMatch(key::startsWith)) {
@@ -57,19 +59,22 @@ class ConfigurationKeysTests {
                 }
                 String canonical = canonical(key);
                 if (!metadata.isKnown(canonical)) {
-                    problems.add(file.getFilename() + ": " + key + " is defined by no dependency, so Boot ignores it");
+                    problems.add(new Problem(sourceOf(file), key + "|undefined",
+                            sourceOf(file) + ": " + key + " is defined by no dependency, so Boot ignores it"));
                 } else if (metadata.deprecations.containsKey(canonical)) {
-                    problems.add(
-                            file.getFilename() + ": " + key + " is deprecated" + metadata.deprecations.get(canonical));
+                    problems.add(new Problem(sourceOf(file), key + "|deprecated",
+                            sourceOf(file) + ": " + key + " is deprecated" + metadata.deprecations.get(canonical)));
                 }
             }
         }
-        assertThat(problems).as("Fix or remove these configuration keys").isEmpty();
+        assertThat(RuleChoices.unrecorded("ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent", problems))
+                .as("Fix or remove these configuration keys")
+                .isEmpty();
     }
 
     @Test
     void shippedConfigKeepsActuatorPrivate() throws IOException {
-        List<String> problems = new ArrayList<>();
+        List<Problem> problems = new ArrayList<>();
         Map<String, String> base = new HashMap<>();
         for (Resource file : configFiles()) {
             if (!String.valueOf(file.getFilename()).contains("-")) {
@@ -80,6 +85,7 @@ class ConfigurationKeysTests {
             if (isLocalProfile(file)) {
                 continue;
             }
+            Path source = sourceOf(file);
             Map<String, String> values = valuesIn(file);
             Map<String, String> effective = new HashMap<>(base);
             effective.putAll(values);
@@ -88,40 +94,48 @@ class ConfigurationKeysTests {
                     if (key.startsWith("management.endpoints.web.exposure.include")) {
                         for (String endpoint : value.split(",")) {
                             if (UNSAFE_ENDPOINTS.contains(endpoint.strip())) {
-                                problems.add(file.getFilename() + " exposes " + endpoint.strip()
-                                        + " on the public port. Move it to a local profile, or set "
-                                        + "management.server.port to a literal port other than server.port, "
-                                        + "and keep that port off the public network");
+                                problems.add(new Problem(source, "actuator " + endpoint.strip() + "|public-port",
+                                        source + " exposes " + endpoint.strip()
+                                                + " on the public port. Move it to a local profile, or set "
+                                                + "management.server.port to a literal port other than server.port, "
+                                                + "and keep that port off the public network"));
                             }
                         }
                     }
                 });
             }
             if ("always".equals(values.get("management.endpoint.health.show-details"))) {
-                problems.add(file.getFilename() + " shows health details to anyone. Use when-authorized");
+                problems.add(new Problem(source, "management.endpoint.health.show-details|always",
+                        source + " shows health details to anyone. Use when-authorized"));
             }
         }
-        assertThat(problems).as("Actuator can leak secrets and internals").isEmpty();
+        assertThat(RuleChoices.unrecorded("ConfigurationKeysTests.shippedConfigKeepsActuatorPrivate", problems))
+                .as("Actuator can leak secrets and internals")
+                .isEmpty();
     }
 
     @Test
     void shippedConfigHasNoStandInDefaults() throws IOException {
-        List<String> problems = new ArrayList<>();
+        List<Problem> problems = new ArrayList<>();
         for (Resource file : configFiles()) {
             if (isLocalProfile(file)) {
                 continue;
             }
+            Path source = sourceOf(file);
             valuesIn(file).forEach((key, value) -> PLACEHOLDER_DEFAULT.matcher(value).results()
                     .filter(placeholder -> STAND_IN_DEFAULTS.contains(placeholder.group(2).strip().toLowerCase()))
-                    .forEach(placeholder -> problems.add(file.getFilename() + ": " + key + " falls back to "
-                            + placeholder.group(2).strip() + " when " + placeholder.group(1) + " is unset, so a "
-                            + "deploy that forgets it runs on a stand-in. Keep the key and drop only the default: "
-                            + "without the key, a bean with matchIfMissing = true still picks the stand-in. A local "
-                            + "profile or a demo that wants the stand-in sets it by name. Where only "
-                            + "@ConfigurationProperties reads the key, an unset variable binds as the text ${"
-                            + placeholder.group(1) + "}: reject that there")));
+                    .forEach(placeholder -> problems.add(new Problem(source, key + "|stand-in",
+                            source + ": " + key + " falls back to "
+                                    + placeholder.group(2).strip() + " when " + placeholder.group(1) + " is unset, so a "
+                                    + "deploy that forgets it runs on a stand-in. Keep the key and drop only the default: "
+                                    + "without the key, a bean with matchIfMissing = true still picks the stand-in. A local "
+                                    + "profile or a demo that wants the stand-in sets it by name. Where only "
+                                    + "@ConfigurationProperties reads the key, an unset variable binds as the text ${"
+                                    + placeholder.group(1) + "}: reject that there"))));
         }
-        assertThat(problems).as("A shipped config file defaults to a stand-in").isEmpty();
+        assertThat(RuleChoices.unrecorded("ConfigurationKeysTests.shippedConfigHasNoStandInDefaults", problems))
+                .as("A shipped config file defaults to a stand-in")
+                .isEmpty();
     }
 
     /** Only says the ports differ. Whether the port is reachable depends on the deployment, which can't be read here. */
@@ -141,6 +155,16 @@ class ConfigurationKeysTests {
         }
         String port = value.strip().replaceAll("^\\$\\{[^:}]+:(.*)}$", "$1");
         return port.contains("${") ? null : port;
+    }
+
+    /** The file in src/ whose copy in the build's output folder the test reads, so main and test files stay apart. */
+    private static Path sourceOf(Resource file) throws IOException {
+        Path copy = file.getFile().toPath();
+        Path project = Path.of("").toAbsolutePath();
+        String path = (Objects.equals(copy.getRoot(), project.getRoot()) ? project.relativize(copy) : copy)
+                .toString().replace('\\', '/');
+        return Path.of(path.replaceFirst("(target/classes|build/resources/main|bin/main)/", "src/main/resources/")
+                .replaceFirst("(target/test-classes|build/resources/test|bin/test)/", "src/test/resources/"));
     }
 
     private static boolean isLocalProfile(Resource file) {

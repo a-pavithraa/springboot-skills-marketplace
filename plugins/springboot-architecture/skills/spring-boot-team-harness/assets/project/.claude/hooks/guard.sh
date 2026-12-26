@@ -10,7 +10,7 @@ input=$(cat)
 root=${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2> /dev/null || pwd)}
 # A test the team names *ArchRuleTests (see the add-rule skill) or *PropertyTests (a rule over every input, see
 # writing-springboot-tests) holds a rule of its own, and is protected like the harness's.
-rule_tests='HarnessSupport|CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
+rule_tests='HarnessSupport|RuleChoices|CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
 
 # block <reason> <rule>
 block() {
@@ -35,7 +35,7 @@ if printf '%s' "$input" | grep -q '"tool_name" *: *"Bash"'; then
     && block "git reset --hard discards uncommitted work. Use git stash, or ask the user." reset-hard
   printf '%s' "$command" | grep -Eq 'git[[:space:]].*clean([[:space:]].*)?[[:space:]]-[a-zA-Z]*f' \
     && block "git clean -f deletes untracked files for good. Ask the user." clean-force
-  printf '%s' "$command" | grep -Eq 'allowStoreCreation=true|freeze\.refreeze=true|modulith\.store\.record=true|harness\.record=true' \
+  printf '%s' "$command" | grep -Eq 'allowStoreCreation=true|freeze\.refreeze=true|modulith\.store\.record=true|harness\.(store\.)?record=true' \
     && block "that setting records today's ArchUnit or Spring Modulith violations as accepted. Fix the violation instead; to record a baseline on purpose, ask the user to run the harness's baseline.py." archunit-record
   # Skipping is fine for packaging a jar to run; a gate run that skips checks proves nothing.
   printf '%s' "$command" | grep -Eq '(^|[[:space:]])(verify|install|build|check)([[:space:]]|$)' \
@@ -46,7 +46,7 @@ if printf '%s' "$input" | grep -q '"tool_name" *: *"Bash"'; then
     && printf '%s' "$command" | grep -Eq -- '-Dmaven\.test\.failure\.ignore(=true)?([^[:alnum:]._=-]|$)|(^|[[:space:]])(-fn|--fail-never)([[:space:]]|$)' \
     && block "that runs the gates with test failures ignored, so the build succeeds over failing gates. Run it without that flag, and fix what fails." ignore-failures
   # Writing commands that name a protected file. Not exhaustive: the Harness integrity CI check is the backstop.
-  printf '%s' "$command" | grep -Eq "archunit_store|modulith_store|archunit\.properties|archunit_ignore_patterns\.txt|package-info\.java|($rule_tests)\.java" \
+  printf '%s' "$command" | grep -Eq "archunit_store|modulith_store|harness_store|archunit\.properties|archunit_ignore_patterns\.txt|package-info\.java|($rule_tests)\.java" \
     && printf '%s' "$command" | grep -Eq '(^|[^0-9&])>|(^|[[:space:];&|])(sed|perl)([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[a-zA-Z]*i|--in-place)|(^|[[:space:];&|])(tee|truncate|rm|mv|cp|python3?|node|ruby)([[:space:]]|$)' \
     && block "that command writes to a file holding the team's build rules or a record of tolerated violations. Fix the code the rule reports. To change a rule, ask the user." bash-protected-file
   exit 0
@@ -64,11 +64,13 @@ check_path() {
       block "src/test/resources/archunit_store records the rule violations that existed before the harness, so they're frozen. Fix the new violation instead. To accept one on purpose, ask the user." archunit-store ;;
     */modulith_store)
       block "src/test/resources/modulith_store records the module-boundary violations that existed before the harness, so they're tolerated. Fix the new violation instead. To accept one on purpose, ask the user." modulith-store ;;
+    */harness_store/*)
+      block "src/test/resources/harness_store records the build and configuration problems that existed before the harness, so they're tolerated. Fix the new problem instead. To accept one on purpose, ask the user." harness-store ;;
     */archunit.properties)
       block "archunit.properties sets how the freeze record works; with store creation allowed, new violations would be recorded as accepted. Fix the violation instead, or ask the user." archunit-properties ;;
     */archunit_ignore_patterns.txt)
       block "archunit_ignore_patterns.txt hides matching ArchUnit violations. Fix the violation instead, or ask the user." archunit-ignore-patterns ;;
-    */HarnessSupport.java | */CodeRulesTests.java | */DesignRulesTests.java | */ConfigurationKeysTests.java | */BuildSetupTests.java | */UnusedCodeTests.java | */ModuleBoundariesTests.java \
+    */HarnessSupport.java | */RuleChoices.java | */CodeRulesTests.java | */DesignRulesTests.java | */ConfigurationKeysTests.java | */BuildSetupTests.java | */UnusedCodeTests.java | */ModuleBoundariesTests.java \
       | */ModularityTests.java | */ArchUnitTests.java | */ArchitectureRulesTest.java | */LogLeakCheck.java | *ArchRuleTests.java | *PropertyTests.java)
       [ -e "$path" ] && block "${path##*/} holds the team's build rules, and a change to it changes what every developer's build accepts. Fix the code the rule reports. To change a rule, ask the user." rule-test
       return 0 ;;

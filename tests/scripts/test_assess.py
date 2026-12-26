@@ -999,8 +999,10 @@ class BuildSetupRunTests(unittest.TestCase):
         def run(command, cwd, env=None):
             seen.append((root / "pom.xml").read_text(encoding="utf-8"))
             commands.append(command)
+            self.assertFalse((root / assess.HARNESS_STORE).exists(), "a recorded problem would read as fixed")
             return subprocess.CompletedProcess(command, 0, "", "")
 
+        write(root, {f"{assess.HARNESS_STORE}/BuildSetupTests.testsRunOnTheProductionDatabase.txt": "pom.xml|h2|test-database\n"})
         with mock.patch.object(assess, "run", run):
             assess.run_build_setup(root)
         self.assertIn("-XepDisableAllChecks", seen[0], "Error Prone's other checks stop the compile otherwise")
@@ -1441,8 +1443,9 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("Nothing breaks them today", assess.effect("observability", 0, 4))
 
     def test_findings_the_record_cant_hold_are_not_promised_a_passing_build(self):
-        self.assertTrue(assess.fails_until_fixed({"rule": "BuildSetupTests.flywayMigrationsRun"}))
-        self.assertTrue(assess.fails_until_fixed({"rule": "ConfigurationKeysTests.shippedConfigHasNoStandInDefaults"}))
+        self.assertFalse(assess.fails_until_fixed({"rule": "BuildSetupTests.flywayMigrationsRun"}))
+        self.assertFalse(assess.fails_until_fixed({"rule": "ConfigurationKeysTests.shippedConfigHasNoStandInDefaults"}))
+        self.assertTrue(assess.fails_until_fixed({"rule": "BuildSetupTests.parallelSettingsLiveInOneFile"}))
         self.assertTrue(assess.fails_until_fixed({"rule": "CodeRulesTests.springTestsHoldTheContextLock"}))
         self.assertFalse(assess.fails_until_fixed({"rule": "CodeRulesTests.timeComesFromAClock"}))
         self.assertTrue(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.flywayMigrationsRun"}))
@@ -1575,9 +1578,10 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn("(fix ? fix + (fix === 1 ? ' finding' : ' findings') + ' can’t be saved in the baseline", page)
             setup = {"id": "b1", "kind": "gate", "area": "correctness", "module": "(build)",
                      "rule": "BuildSetupTests.flywayMigrationsRun", "detail": "pom.xml: add spring-boot-starter-flyway"}
-            failing = assess.render({**report, "findings": [*findings, setup],
-                                     "modules": assess.summarise([*findings, setup], {}, {}, {}),
-                                     "work_items": assess.work_items([*findings, setup])})
+            with mock.patch.object(assess, "NEVER_RECORDED", {"flywayMigrationsRun"}):
+                failing = assess.render({**report, "findings": [*findings, setup],
+                                         "modules": assess.summarise([*findings, setup], {}, {}, {}),
+                                         "work_items": assess.work_items([*findings, setup])})
             self.assertIn('"correctness": {"findings": 1, "fix": 0, "kept": 1,', failing)
             self.assertIn("1 finding can&#x27;t be saved in the baseline, so the build fails until it is fixed.", failing)
             self.assertIn('<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3>', failing)

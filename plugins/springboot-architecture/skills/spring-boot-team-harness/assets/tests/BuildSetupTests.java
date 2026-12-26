@@ -2,6 +2,7 @@ package {{TEST_PACKAGE}};
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import {{TEST_PACKAGE}}.RuleChoices.Problem;
 import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaMethod;
@@ -99,55 +100,59 @@ class BuildSetupTests {
 
     @Test
     void bootDependenciesAreNotTestOnly() throws Exception {
-        List<String> problems = dependencies().stream()
+        List<Problem> problems = dependencies().stream()
                 .filter(dependency -> dependency.group().equals("org.springframework.boot")
                         && dependency.scope().equals("test")
                         && !dependency.artifact().endsWith("-test")
                         && !TEST_ONLY.contains(dependency.artifact())
                         && !onlyTestsCallOverHttp(dependency.artifact()))
-                .map(dependency -> BUILD_FILE + ": " + dependency.artifact() + " is on the test classpath only, so the tests pass with it "
-                        + "and the application runs without it. "
-                        + (DECLARED == null ? "Remove <scope>test</scope>" : "Declare it with implementation"))
+                .map(dependency -> new Problem(Path.of(BUILD_FILE), dependency.artifact() + "|test-only",
+                        BUILD_FILE + ": " + dependency.artifact() + " is on the test classpath only, so the tests pass with it "
+                                + "and the application runs without it. "
+                                + (DECLARED == null ? "Remove <scope>test</scope>" : "Declare it with implementation")))
                 .toList();
-        assertThat(problems).isEmpty();
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.bootDependenciesAreNotTestOnly", problems)).isEmpty();
     }
 
     @Test
     void bootAutoConfigurationIsModular() throws Exception {
-        List<String> problems = dependencies().stream()
+        List<Problem> problems = dependencies().stream()
                 .filter(dependency -> dependency.group().equals("org.springframework.boot")
                         && dependency.artifact().contains("-classic"))
-                .map(dependency -> BUILD_FILE + ": " + dependency.artifact() + " brings back Boot 3's all-in-one auto-configuration and "
-                        + "hides which modules the application needs. Remove it and add the starter for the feature "
-                        + "that stopped working, for example spring-boot-starter-flyway")
+                .map(dependency -> new Problem(Path.of(BUILD_FILE), dependency.artifact() + "|classic",
+                        BUILD_FILE + ": " + dependency.artifact() + " brings back Boot 3's all-in-one auto-configuration and "
+                                + "hides which modules the application needs. Remove it and add the starter for the feature "
+                                + "that stopped working, for example spring-boot-starter-flyway"))
                 .toList();
-        assertThat(problems).isEmpty();
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.bootAutoConfigurationIsModular", problems)).isEmpty();
     }
 
     @Test
     void flywayMigrationsRun() throws Exception {
         // An app with more than one database often builds Flyway itself for one of them, and then it migrates.
-        if (!hasFiles(Path.of("src/main/resources/db/migration")) || buildsFlywayItself()) {
-            return;
-        }
-        boolean runs = dependencies().stream()
-                .anyMatch(dependency -> dependency.group().equals("org.springframework.boot")
-                        && !dependency.scope().equals("test")
-                        && (dependency.artifact().equals("spring-boot-starter-flyway")
-                                || dependency.artifact().equals("spring-boot-flyway")));
-        assertThat(runs)
-                .as(BUILD_FILE + ": src/main/resources/db/migration has migrations, but Boot 4 runs them only with "
-                        + "spring-boot-starter-flyway; flyway-core alone never migrates. Add the starter")
-                .isTrue();
+        boolean runs = !hasFiles(Path.of("src/main/resources/db/migration")) || buildsFlywayItself()
+                || dependencies().stream()
+                        .anyMatch(dependency -> dependency.group().equals("org.springframework.boot")
+                                && !dependency.scope().equals("test")
+                                && (dependency.artifact().equals("spring-boot-starter-flyway")
+                                        || dependency.artifact().equals("spring-boot-flyway")));
+        List<Problem> problems = runs ? List.of() : List.of(new Problem(Path.of(BUILD_FILE), "flyway-starter|missing",
+                BUILD_FILE + ": src/main/resources/db/migration has migrations, but Boot 4 runs them only with "
+                        + "spring-boot-starter-flyway; flyway-core alone never migrates. Add the starter"));
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.flywayMigrationsRun", problems)).isEmpty();
     }
 
     @Test
     void schemaComesFromMigrations() throws IOException {
-        if (!hasFiles(Path.of("src/main/resources/db/migration"))
-                && !hasFiles(Path.of("src/main/resources/db/changelog"))) {
-            return;
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.schemaComesFromMigrations", schemaChangedOutsideMigrations()))
+                .isEmpty();
+    }
+
+    private static List<Problem> schemaChangedOutsideMigrations() throws IOException {
+        if (!hasMigrations()) {
+            return List.of();
         }
-        List<String> problems = new ArrayList<>();
+        List<Problem> problems = new ArrayList<>();
         for (Path file : configFiles()) {
             for (PropertySource<?> source : load(file)) {
                 if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
@@ -161,9 +166,10 @@ class BuildSetupTests {
                             && SCHEMA_FROM_HIBERNATE.contains(value);
                     boolean generated = canonical.equals("spring.jpa.generateddl") && value.equals("true");
                     if (hibernate || generated) {
-                        problems.add(file + ": " + key + "=" + value + " lets Hibernate change the schema, so it "
-                                + "drifts from the migrations. Write a migration, and set ddl-auto to validate or "
-                                + "none");
+                        problems.add(new Problem(file, key + "=" + value + "|schema-from-hibernate",
+                                file + ": " + key + "=" + value + " lets Hibernate change the schema, so it "
+                                        + "drifts from the migrations. Write a migration, and set ddl-auto to validate or "
+                                        + "none"));
                     }
                 }
             }
@@ -171,10 +177,11 @@ class BuildSetupTests {
         try (Stream<Path> sources = Files.walk(Path.of("src/main/java"))) {
             sources.filter(path -> path.toString().endsWith(".java"))
                     .filter(path -> read(path).contains("flyway_schema_history"))
-                    .forEach(path -> problems.add(path + " writes Flyway's history table, so Flyway skips migrations "
-                            + "that never ran. Let Flyway run them"));
+                    .forEach(path -> problems.add(new Problem(path, "flyway_schema_history|written",
+                            path + " writes Flyway's history table, so Flyway skips migrations "
+                                    + "that never ran. Let Flyway run them")));
         }
-        assertThat(problems).isEmpty();
+        return problems;
     }
 
     /**
@@ -188,10 +195,7 @@ class BuildSetupTests {
                 .flatMap(BuildSetupTests::jobsOf)
                 .sorted(Comparator.comparing(Job::name))
                 .toList();
-        if (jobs.size() < 2 || runsItsOwnScheduler()) {
-            return;
-        }
-        boolean pooled = false;
+        boolean pooled = jobs.size() < 2 || runsItsOwnScheduler();
         boolean virtual = false;
         for (Path file : configFiles()) {
             if (!file.startsWith(Path.of("src/main/resources"))) {
@@ -212,16 +216,18 @@ class BuildSetupTests {
             }
         }
         List<String> fixedDelay = jobs.stream().filter(Job::fixedDelay).map(Job::name).toList();
-        assertThat(pooled || (virtual && fixedDelay.isEmpty()))
-                .as("src/main/java has " + jobs.size() + " @Scheduled jobs ("
-                        + jobs.stream().map(Job::name).collect(Collectors.joining(", "))
-                        + "), and Boot runs them all on one scheduler thread, so one slow job delays the rest. Set "
-                        + "spring.task.scheduling.pool.size to the number of jobs that may run at once"
-                        + (fixedDelay.isEmpty()
-                                ? ", or spring.threads.virtual.enabled=true"
-                                : "; virtual threads don't help fixedDelay jobs (" + String.join(", ", fixedDelay)
-                                        + ")"))
-                .isTrue();
+        List<Problem> problems = pooled || (virtual && fixedDelay.isEmpty())
+                ? List.of()
+                : List.of(new Problem(Path.of("src/main/java"), "@Scheduled|one-thread",
+                        "src/main/java has " + jobs.size() + " @Scheduled jobs ("
+                                + jobs.stream().map(Job::name).collect(Collectors.joining(", "))
+                                + "), and Boot runs them all on one scheduler thread, so one slow job delays the rest. Set "
+                                + "spring.task.scheduling.pool.size to the number of jobs that may run at once"
+                                + (fixedDelay.isEmpty()
+                                        ? ", or spring.threads.virtual.enabled=true"
+                                        : "; virtual threads don't help fixedDelay jobs (" + String.join(", ", fixedDelay)
+                                                + ")")));
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.scheduledJobsDontShareOneThread", problems)).isEmpty();
     }
 
     /**
@@ -232,19 +238,19 @@ class BuildSetupTests {
     void completedEventPublicationsAreRemoved() throws IOException {
         boolean registry = EVENT_REGISTRIES.stream()
                 .anyMatch(name -> ClassUtils.isPresent(name, BuildSetupTests.class.getClassLoader()));
-        if (!registry || completionMode().filter(mode -> chosen(mode, "delete"::equalsIgnoreCase)).isPresent()) {
-            return;
-        }
-        boolean purged = MAIN.stream()
-                .flatMap(type -> type.getMethodCallsFromSelf().stream())
-                .anyMatch(call -> call.getTargetOwner().isAssignableTo(COMPLETED_PUBLICATIONS)
-                        && call.getName().startsWith("delete"));
-        assertThat(purged)
-                .as("Spring Modulith stores every event publication and keeps the completed ones, so the "
+        boolean purged = !registry
+                || completionMode().filter(mode -> chosen(mode, "delete"::equalsIgnoreCase)).isPresent()
+                || MAIN.stream()
+                        .flatMap(type -> type.getMethodCallsFromSelf().stream())
+                        .anyMatch(call -> call.getTargetOwner().isAssignableTo(COMPLETED_PUBLICATIONS)
+                                && call.getName().startsWith("delete"));
+        List<Problem> problems = purged ? List.of() : List.of(new Problem(Path.of("src/main/resources"),
+                "spring.modulith.events.completion-mode|publications-kept",
+                "Spring Modulith stores every event publication and keeps the completed ones, so the "
                         + "event_publication table grows with every event the app publishes. Set "
                         + "spring.modulith.events.completion-mode=delete, or delete old ones on a schedule with "
-                        + "CompletedEventPublications.deletePublicationsOlderThan(...)")
-                .isTrue();
+                        + "CompletedEventPublications.deletePublicationsOlderThan(...)"));
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.completedEventPublicationsAreRemoved", problems)).isEmpty();
     }
 
     private static Optional<String> completionMode() throws IOException {
@@ -350,16 +356,18 @@ class BuildSetupTests {
                 }
             }
         }
-        List<String> problems = settings.stream()
-                .map(setting -> BUILD_FILE + ": " + setting + " starts a new JVM for every test class, so Spring "
-                        + "can't reuse a context between classes and every class starts the application and its "
-                        + "containers again. Remove it. To run tests side by side, either keep one JVM and rerun "
-                        + "apply_harness.py with --parallel-tests, which the harness prefers, or use several JVMs that "
-                        + "are reused (forkCount=2 with reuseForks=true), each with its own contexts and containers")
+        List<Problem> problems = settings.stream()
+                .map(setting -> new Problem(Path.of(BUILD_FILE), setting.replaceAll("=.*", "") + "|jvm-per-class",
+                        BUILD_FILE + ": " + setting + " starts a new JVM for every test class, so Spring "
+                                + "can't reuse a context between classes and every class starts the application and its "
+                                + "containers again. Remove it. To run tests side by side, either keep one JVM and rerun "
+                                + "apply_harness.py with --parallel-tests, which the harness prefers, or use several JVMs that "
+                                + "are reused (forkCount=2 with reuseForks=true), each with its own contexts and containers"))
                 .toList();
-        assertThat(problems).isEmpty();
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.testJvmsAreReused", problems)).isEmpty();
     }
 
+    /** Never recorded: a tolerated setting here would have the lock rules check the wrong one. */
     @Test
     void parallelSettingsLiveInOneFile() throws Exception {
         List<String> settings = new ArrayList<>();
@@ -402,7 +410,7 @@ class BuildSetupTests {
 
     @Test
     void testsRunOnTheProductionDatabase() throws Exception {
-        List<String> problems = new ArrayList<>();
+        List<Problem> problems = new ArrayList<>();
         List<Dependency> dependencies = dependencies();
         Optional<String> server = dependencies.stream()
                 .filter(dependency -> !dependency.scope().equals("test") && driverIn(SERVER_DRIVERS, dependency))
@@ -411,43 +419,54 @@ class BuildSetupTests {
         dependencies.stream()
                 .filter(dependency -> dependency.scope().equals("test") && driverIn(EMBEDDED_DRIVERS, dependency))
                 .filter(dependency -> server.isPresent())
-                .forEach(dependency -> problems.add(BUILD_FILE + ": the tests run on " + dependency.artifact()
-                        + " while production runs " + server.get() + " with its migrations, so SQL, types, constraints "
-                        + "and the schema the tests pass with are not production's. Run them on the production "
-                        + "database in a container: TestcontainersConfiguration with @ServiceConnection "
-                        + "(writing-springboot-tests), with the migrations on"));
-        if (hasFiles(Path.of("src/main/resources/db/migration")) || hasFiles(Path.of("src/main/resources/db/changelog"))) {
-            for (Path file : configFiles()) {
-                if (!file.startsWith(Path.of("src/test/resources"))) {
+                .forEach(dependency -> problems.add(new Problem(Path.of(BUILD_FILE), dependency.artifact() + "|test-database",
+                        BUILD_FILE + ": the tests run on " + dependency.artifact()
+                                + " while production runs " + server.get() + " with its migrations, so SQL, types, constraints "
+                                + "and the schema the tests pass with are not production's. Run them on the production "
+                                + "database in a container: TestcontainersConfiguration with @ServiceConnection "
+                                + "(writing-springboot-tests), with the migrations on")));
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.testsRunOnTheProductionDatabase", problems)).isEmpty();
+    }
+
+    /** A rule of its own: a team that accepts another database in its tests hasn't accepted skipping the migrations. */
+    @Test
+    void testsRunTheMigrations() throws IOException {
+        List<Problem> problems = new ArrayList<>();
+        for (Path file : hasMigrations() ? configFiles() : List.<Path>of()) {
+            if (!file.startsWith(Path.of("src/test/resources"))) {
+                continue;
+            }
+            for (PropertySource<?> source : load(file)) {
+                if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
                     continue;
                 }
-                for (PropertySource<?> source : load(file)) {
-                    if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
-                        continue;
-                    }
-                    for (String key : enumerable.getPropertyNames()) {
-                        String canonical = key.toLowerCase().replaceAll("[-_]", "");
-                        String value = String.valueOf(enumerable.getProperty(key)).trim().toLowerCase();
-                        if ((canonical.equals("spring.flyway.enabled") || canonical.equals("spring.liquibase.enabled"))
-                                && value.equals("false")) {
-                            problems.add(file + ": " + key + "=false runs the tests with no migrations while "
-                                    + "production runs them, so the schema the tests pass with is not production's. "
-                                    + "Remove it and let the migrations run on the test database, in a container: "
-                                    + "TestcontainersConfiguration with @ServiceConnection (writing-springboot-tests)");
-                        }
+                for (String key : enumerable.getPropertyNames()) {
+                    String canonical = key.toLowerCase().replaceAll("[-_]", "");
+                    String value = String.valueOf(enumerable.getProperty(key)).trim().toLowerCase();
+                    if ((canonical.equals("spring.flyway.enabled") || canonical.equals("spring.liquibase.enabled"))
+                            && value.equals("false")) {
+                        problems.add(new Problem(file, key + "|migrations-off",
+                                file + ": " + key + "=false runs the tests with no migrations while "
+                                        + "production runs them, so the schema the tests pass with is not production's. "
+                                        + "Remove it and let the migrations run on the test database, in a container: "
+                                        + "TestcontainersConfiguration with @ServiceConnection (writing-springboot-tests)"));
                     }
                 }
             }
         }
-        assertThat(problems).isEmpty();
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.testsRunTheMigrations", problems)).isEmpty();
     }
 
     /** Surefire picks test classes by file name and says nothing about the ones it leaves out. Gradle runs them all. */
     @Test
     void testsRunInTheBuild() throws Exception {
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.testsRunInTheBuild", testsSurefireLeavesOut())).isEmpty();
+    }
+
+    private static List<Problem> testsSurefireLeavesOut() throws Exception {
         if (DECLARED != null || !Files.isDirectory(Path.of("src/test/java")) || !children(pom(), "parent").stream()
                 .allMatch(parent -> text(parent, "artifactId").equals("spring-boot-starter-parent"))) {
-            return;
+            return List.of();
         }
         boolean failsafe = false;
         var plugins = pom().getElementsByTagName("plugin");
@@ -459,11 +478,11 @@ class BuildSetupTests {
             boolean surefire = text(plugin, "artifactId").equals("maven-surefire-plugin");
             boolean failsafePlugin = text(plugin, "artifactId").equals("maven-failsafe-plugin");
             if ((surefire || failsafePlugin) && plugin.getElementsByTagName("include").getLength() > 0) {
-                return;
+                return List.of();
             }
             failsafe |= failsafePlugin && !inside(plugin, "pluginManagement");
         }
-        List<String> problems = new ArrayList<>();
+        List<Problem> problems = new ArrayList<>();
         try (Stream<Path> sources = Files.walk(Path.of("src/test/java"))) {
             for (Path source : sources.filter(path -> path.toString().endsWith(".java")).sorted().toList()) {
                 String name = source.getFileName().toString().replace(".java", "");
@@ -472,13 +491,14 @@ class BuildSetupTests {
                         && !(failsafe && name.matches("IT.*|.*(IT|ITCase)"))
                         && TEST_METHOD.matcher(code).find()
                         && !code.matches("(?s).*\\b(abstract\\s+class|interface|@interface)\\s+" + name + "\\b.*")) {
-                    problems.add(source + ": the build never runs its tests, since Surefire runs only classes named "
-                            + "*Test, *Tests, *TestCase or Test*. Rename it to " + name.replaceFirst("(IT|ITCase)$", "")
-                            + "Tests" + (failsafe ? "" : ", or run *IT classes with maven-failsafe-plugin"));
+                    problems.add(new Problem(source, "tests|never-run",
+                            source + ": the build never runs its tests, since Surefire runs only classes named "
+                                    + "*Test, *Tests, *TestCase or Test*. Rename it to " + name.replaceFirst("(IT|ITCase)$", "")
+                                    + "Tests" + (failsafe ? "" : ", or run *IT classes with maven-failsafe-plugin")));
                 }
             }
         }
-        assertThat(problems).isEmpty();
+        return problems;
     }
 
     private static boolean driverIn(Set<String> drivers, Dependency dependency) {
@@ -561,6 +581,10 @@ class BuildSetupTests {
                     .map(BuildSetupTests::read)
                     .anyMatch(source -> source.contains("Flyway.configure(") || source.contains("new Flyway("));
         }
+    }
+
+    private static boolean hasMigrations() throws IOException {
+        return hasFiles(Path.of("src/main/resources/db/migration")) || hasFiles(Path.of("src/main/resources/db/changelog"));
     }
 
     private static boolean hasFiles(Path directory) throws IOException {

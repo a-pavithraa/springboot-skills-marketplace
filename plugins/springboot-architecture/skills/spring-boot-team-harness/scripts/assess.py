@@ -55,6 +55,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 MODULITH_STORE = "src/test/resources/modulith_store"
 ARCHUNIT_STORE = "src/test/resources/archunit_store"
+HARNESS_STORE = "src/test/resources/harness_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
@@ -212,8 +213,9 @@ BUILD_RULE_WHY = {
                                             "its table only grows",
     "testJvmsAreReused": "a JVM per test class means Spring can't reuse a context between classes, so every class "
                          "starts the application and its containers again",
-    "testsRunOnTheProductionDatabase": "on another database, or without the migrations, the SQL, types, "
-                                       "constraints and schema the tests pass with are not production's",
+    "testsRunOnTheProductionDatabase": "on another database, the SQL, types, constraints and schema the tests pass "
+                                       "with are not production's",
+    "testsRunTheMigrations": "with the migrations off, the schema the tests pass with is not production's",
     "testsRunInTheBuild": "Surefire picks test classes by name, so a test named otherwise never runs and its build "
                           "stays green",
     "parallelSettingsLiveInOneFile": "a parallel setting in the build file wins over junit-platform.properties, "
@@ -273,6 +275,7 @@ PROBLEMS = {
     "testsRunInTheBuild": "A test class the build never runs",
     "testJvmsAreReused": "The build starts a JVM per test class",
     "testsRunOnTheProductionDatabase": "Tests run on another database than production",
+    "testsRunTheMigrations": "Tests run without the migrations production runs",
     "everyBootKeyIsDefinedAndCurrent": "A configuration key Boot ignores or has deprecated",
     "shippedConfigKeepsActuatorPrivate": "Actuator exposes internals on the public port",
     "shippedConfigHasNoStandInDefaults": "A shipped setting falls back to a stand-in value",
@@ -576,8 +579,9 @@ def gate_findings(clone: Path, base: str, baseline_output: str) -> list[dict]:
     return findings
 
 
-# The rule tests with no record, which baseline.py doesn't run: each failure lists its problems.
-UNRECORDED_TESTS = ("BuildSetupTests", "ConfigurationKeysTests")
+# Their record in harness_store holds only what each problem is; the failure says what to do, so the findings are read
+# from a run without the record.
+BUILD_TESTS = ("BuildSetupTests", "ConfigurationKeysTests")
 # "[ERROR]   BuildSetupTests.rule:540 message" in Maven's summary, "BuildSetupTests > rule() FAILED" on Gradle.
 BUILD_SETUP_FAILURE = re.compile(r"^\[ERROR\]\s+(BuildSetupTests|ConfigurationKeysTests)\.(\w+):\d+ ?(.*)$"
                                  r"|^(BuildSetupTests|ConfigurationKeysTests) > (\w+)\(\) FAILED\s*$", re.M)
@@ -618,10 +622,10 @@ def build_setup_note(log: str, code: int, findings: list[dict], target: Path) ->
     """Why the BuildSetupTests and ConfigurationKeysTests run says nothing or not everything: their findings are then
     missing, not zero. Maven's console counts the tests it ran, Gradle's report files do."""
     if code == 0:
-        installed = any(any((target / "src" / "test").rglob(name + ".java")) for name in UNRECORDED_TESTS)
+        installed = any(any((target / "src" / "test").rglob(name + ".java")) for name in BUILD_TESTS)
         ran = (any(int(run) > int(skipped or 0) for run, skipped in
                    re.findall(r"Tests run: (\d+)(?:, Failures: \d+, Errors: \d+, Skipped: (\d+))?", log))
-               or any(case.find("skipped") is None and case.get("classname", "").endswith(UNRECORDED_TESTS)
+               or any(case.find("skipped") is None and case.get("classname", "").endswith(BUILD_TESTS)
                       for case in test_cases(target)))
         return ("The build ran no tests, so no rule was checked: something in it skips them, such as skipTests in the "
                 "build file." if installed and not ran else "")
@@ -1045,7 +1049,8 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
             f"the harness's ModuleBoundariesTests sees {container} as one module until the project sets "
             "spring.modulith.detection-strategy."))))
     # Records already in the commit tolerate their violations, and baseline.py adds only rules they don't list.
-    shutil.rmtree(target / ARCHUNIT_STORE, ignore_errors=True)
+    for store in (ARCHUNIT_STORE, HARNESS_STORE):
+        shutil.rmtree(target / store, ignore_errors=True)
     (target / MODULITH_STORE).unlink(missing_ok=True)
     baselined = run([sys.executable, str(SCRIPTS / "baseline.py"), str(target)], target, env)
     output = baselined.stdout + baselined.stderr
@@ -1077,14 +1082,15 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
 
 
 def run_build_setup(target: Path) -> tuple[int, str]:
-    """BuildSetupTests and ConfigurationKeysTests on the baselined clone: they have no record, so baseline.py
-    doesn't run them."""
+    """BuildSetupTests and ConfigurationKeysTests on the baselined clone, without the record baseline.py made of what
+    they find."""
+    shutil.rmtree(target / HARNESS_STORE, ignore_errors=True)
     if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
         command = [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun",
-                   *(argument for name in UNRECORDED_TESTS for argument in ("--tests", f"*.{name}"))]
+                   *(argument for name in BUILD_TESTS for argument in ("--tests", f"*.{name}"))]
     else:
         command = [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test",
-                   "-Dtest=" + ",".join(UNRECORDED_TESTS),
+                   "-Dtest=" + ",".join(BUILD_TESTS),
                    "-Dsurefire.failIfNoSpecifiedTests=false", "-Dspotless.check.skip=true",
                    "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
     # Like baseline.py, with Error Prone's other checks off: their errors would stop the compile before the tests run.
@@ -3244,8 +3250,7 @@ def violations(count: int) -> str:
 
 def fails_until_fixed(finding: dict) -> bool:
     """A finding the record can't hold, so the build fails on it after applying until it is fixed."""
-    test_class, _, rule = finding["rule"].partition(".")
-    return test_class in UNRECORDED_TESTS or rule in NEVER_RECORDED
+    return finding["rule"].partition(".")[2] in NEVER_RECORDED
 
 
 def installed_whatever_is_chosen(finding: dict) -> bool:
@@ -3281,7 +3286,7 @@ def effect(area: str, found: int, rules: int, assessed: bool = True, fix: int = 
         return "Nothing to install: these are heuristics. Hand them to fix-audit to prune or encode."
     recorded = found - fix
     today = (f"Today's {violations(recorded)} saved as a baseline, so only a new one fails the build (the "
-             "baseline is archunit_store)." if recorded
+             "baseline is archunit_store and harness_store)." if recorded
              else "Nothing breaks them today; a new violation fails the build." if not fix else "")
     must = (f" {fix} {'finding' if fix == 1 else 'findings'} can't be saved in the baseline, so the build fails "
             f"until {'it is' if fix == 1 else 'they are'} fixed." if fix else "")

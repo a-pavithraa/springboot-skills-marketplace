@@ -2835,17 +2835,44 @@ printf 'package com.acme.shop.catalog.internal;\n\npublic class Discounts {\n   
   > src/main/java/com/acme/shop/catalog/internal/Discounts.java
 perl -pi -e 's|return catalog|int legacy = com.acme.shop.catalog.internal.Discounts.percent();\n        return catalog|' \
   src/main/java/com/acme/shop/orders/Orders.java
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>|' pom.xml
+misspelt='spring.aplication.name=shop'
+echo "$misspelt" >> src/main/resources/application.properties
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm legacy
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked @NullUnmarked in 1 files: 0 whole classes, 1 methods" baseline.log \
   && grep -q "recorded 1 module-boundary violations" baseline.log; then
   pass "baseline.py: marks the legacy method and records the legacy violations"
 else fail "baseline.py failed"; tail -30 baseline.log; fi
 rm -f baseline.log
+problems=src/test/resources/harness_store
+keys=$problems/ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent.txt
+if [ "$(cat $problems/*.txt)" = "pom.xml|h2|test-database
+src/main/resources/application.properties|spring.aplication.name|undefined" ] && [ "$(ls $problems | wc -l)" -eq 13 ]; then
+  pass "baseline.py: records the build and configuration problems, and the rules that found none"
+else fail "baseline.py: the build and configuration record is wrong"; head -50 $problems/*; fi
 if "$MVN" -B verify > out.log 2>&1; then pass "baseline: verify passes on the legacy code"
 else fail "baseline: verify failed on the legacy code"; tail -60 out.log; fi
 rm -f out.log
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm baseline
 base=$(git rev-parse HEAD)
+mkdir -p src/main/resources/db/migration
+printf 'create table orders (id bigint primary key);\n' > src/main/resources/db/migration/V1__init.sql
+printf '%s\nspring.flyway.enabled=false\n' "$misspelt" > src/test/resources/application.properties
+expect_failures test -Dtest=BuildSetupTests,ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "baseline: a key recorded in the main config still fails in the test config" \
+    'src/test/resources/application.properties: spring.aplication.name is defined by no dependency' \
+  "baseline: recording H2 in the tests doesn't accept tests without the migrations" 'runs the tests with no migrations'
+perl -ni -e 'print unless /aplication/' src/main/resources/application.properties
+"$MVN" -B test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if [ -f $keys ] && [ ! -s $keys ]; then pass "baseline: a fixed configuration problem drops out of the record"
+else fail "baseline: a fixed configuration problem stayed in the record"; tail -20 out.log; fi
+echo "$misspelt" >> src/main/resources/application.properties
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun accepted a configuration problem that came back"
+elif grep -q "spring.aplication.name is defined by no dependency" baseline.log && [ ! -s $keys ]; then
+  pass "baseline: a rerun doesn't accept a configuration problem that came back"
+else fail "baseline: a rerun failed for another reason"; tail -30 baseline.log; fi
+rm -f baseline.log out.log
+reset
 perl -pi -e 's|return catalog|System.out.println(quantity);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "baseline: a new violation still fails" 'CodeRulesTests' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
 
@@ -3047,9 +3074,11 @@ wanted = {("CodeRulesTests.testsWaitForWhatTheyNeed", "orders"), ("CodeRulesTest
           ("workaround-comment", "orders")}
 missing = wanted - found
 assert not missing, f"missing {missing}; found {sorted(found)}; note {report['build_note']}"
+recorded = {"BuildSetupTests.testsRunOnTheProductionDatabase", "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent"}
+assert recorded <= {rule for rule, _ in found}, f"recorded build problems are missing; found {sorted(found)}"
 assert not report["build_note"], report["build_note"]
 PY
-then pass "assess.py: reports the planted test and print rules and the TODO, on a build that needs a .git folder"
+then pass "assess.py: reports the planted test and print rules, the TODO and recorded build problems, on a build that needs a .git folder"
 else fail "assess.py: report incomplete"; tail -30 "$assessed/assess.log"; fi
 if [ "$(git status --porcelain)" = "$before" ] && [ "$(git worktree list | wc -l)" -eq 1 ]; then pass "assess.py: leaves the checkout and its worktrees as they were"
 else fail "assess.py: changed the checkout or left a worktree"; git status --porcelain; git worktree list; fi
