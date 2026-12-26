@@ -171,7 +171,7 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
             String text = text(event);
             Map<Boolean, List<Kind>> found = SENSITIVE.stream()
                     .filter(kind -> kind.in(text))
-                    .collect(Collectors.partitioningBy(kind -> RuleChoices.level(kind.rule()) == RuleChoices.Level.WARN));
+                    .collect(Collectors.partitioningBy(kind -> RuleChoices.warns(kind.rule())));
             synchronized (tolerated) {
                 found.get(true).forEach(kind -> tolerated.computeIfAbsent(kind.rule(), rule -> new TreeSet<>())
                         .add(event.getLoggerName() + " logged " + kind.name() + ": " + withoutValue(event.getMessage())));

@@ -67,7 +67,8 @@ final class RuleChoices {
 
     private static Map<String, Choice> read() {
         Map<String, Choice> choices = new HashMap<>();
-        List<String> lines = Files.exists(FILE) ? contents(FILE).lines().toList() : List.of();
+        // Some Windows tools put a byte order mark first.
+        List<String> lines = Files.exists(FILE) ? contents(FILE).replaceFirst("^\\uFEFF", "").lines().toList() : List.of();
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
             if (line.isBlank() || line.startsWith("#")) {
@@ -135,6 +136,11 @@ final class RuleChoices {
                 : NEVER_RECORDED.contains(rule) ? Level.ERROR : Level.NEW_ONLY;
     }
 
+    /** Whether the team only wants to hear of it. While the file has a mistake in it, nothing is let through. */
+    static boolean warns(String rule) {
+        return MISTAKES.isEmpty() && level(rule) == Level.WARN;
+    }
+
     /** Prints what a rule at warn found: one line when the team gave its reason, everything while it is undecided. */
     static void warn(String rule, Collection<String> problems) {
         if (problems.isEmpty()) {
@@ -166,7 +172,8 @@ final class RuleChoices {
 
         @Override
         public void check(JavaClasses classes) {
-            ArchRule recorded = RECORDING ? rule : HarnessSupport.frozenIfRecorded(rule);
+            boolean recording = RECORDING || Boolean.getBoolean("archunit.freeze.store.default.allowStoreCreation");
+            ArchRule recorded = recording ? rule : HarnessSupport.frozenIfRecorded(rule);
             if (recorded != rule) {
                 recorded.evaluate(classes);
             }

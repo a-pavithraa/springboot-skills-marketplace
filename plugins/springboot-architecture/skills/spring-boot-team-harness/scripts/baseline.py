@@ -68,6 +68,8 @@ CHOICE = re.compile(r"([A-Za-z0-9]+\.[A-Za-z0-9-]+)=(error|new-only|warn)(?: .*)
 BOUNDARY_RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries"
 # What a failed build's last lines often hide, found in the whole output, and what to do about each.
 KNOWN_FAILURES = (
+    ("harness-rules.properties, line ", "Fix the line of harness-rules.properties that the output names: every rule stops "
+     "until it can be read."),
     ("TypeTag :: UNKNOWN", "An annotation processor is older than the JDK running the build: Lombok before 1.18.40 "
      "fails like this on JDK 25. Raise lombok.version, or build on JDK 21.0.8 or later."),
     ("Java heap space", "A JVM ran out of heap. If it was the test fork, which loads every class for the rule tests, "
@@ -338,7 +340,7 @@ def nullaway_only(project: Path):
 def choices(project: Path) -> dict[str, str]:
     """The level of each rule the team's file names."""
     file = project / RULE_CHOICES
-    lines = file.read_text(encoding="utf-8", errors="replace").splitlines() if file.is_file() else []
+    lines = file.read_text(encoding="utf-8-sig", errors="replace").splitlines() if file.is_file() else []
     return {choice[1]: choice[2] for choice in map(CHOICE.fullmatch, lines) if choice}
 
 

@@ -448,6 +448,7 @@ class IntegrityCheckTests(unittest.TestCase):
                 "stricter": CHOICES.replace("A.asked=warn", "A.asked=new-only").replace("A.kept=new-only we know", "A.kept=error"),
                 "back to the default": CHOICES.replace("A.asked=warn\n", "").replace("A.kept=new-only we know\n", ""),
                 "a new strict rule, Windows line endings": (CHOICES + "\nB.new=error why\n").replace("\n", "\r\n"),
+                "a byte order mark": "\ufeff" + CHOICES[CHOICES.index("A.strict"):],
                 "a log leak named at its default": CHOICES + "LogLeakCheck.jwt=error\n"}.items():
             with self.subTest(passes):
                 self.setUp()

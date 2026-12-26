@@ -2807,7 +2807,12 @@ class TeamLogTests {
     }
 }
 JAVA
-echo 'LogLeakCheck.email-address=warn' > src/test/resources/harness-rules.properties
+printf 'LogLeakCheck.email-address:warn\n' > src/test/resources/harness-rules.properties
+leaks=$(cat src/test/java/com/acme/shop/TeamLogTests.java)
+expect_failures test -Dtest=TeamLogTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "LogLeakCheck: a mistake in the choices file doesn't stop it" 'Tests run: 2, Failures: 2, Errors: 0'
+echo "$leaks" > src/test/java/com/acme/shop/TeamLogTests.java
+printf '\xef\xbb\xbfLogLeakCheck.email-address=warn\n' > src/test/resources/harness-rules.properties
 expect_failures test -Dtest=TeamLogTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "LogLeakCheck: an accepted email address doesn't hide the password beside it" 'logsAnEmailAndAPassword.* logged a credential on' \
   "LogLeakCheck: an accepted email address passes" 'Tests run: 2, Failures: 1, Errors: 0' \
@@ -2923,6 +2928,15 @@ expect_failures test $three -Dsurefire.failIfNoSpecifiedTests=false -- \
   "choices: at error a recorded ArchUnit violation fails" 'ERROR.*CodeRulesTests.codeLogsInsteadOfPrinting' \
   "choices: at error a recorded configuration problem fails" 'ERROR.*ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent' \
   "choices: at error a recorded boundary violation fails" 'ERROR.*ModuleBoundariesTests.modulesRespectTheirBoundaries'
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=error' > $rules
+perl -ni -e 'print unless /standard/' src/test/resources/archunit_store/stored.rules
+if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false \
+    -Darchunit.freeze.store.default.allowStoreCreation=true > out.log 2>&1; then fail "choices: at error a violation passed while recording"
+elif ! grep -q 'ERROR.*CodeRulesTests.codeLogsInsteadOfPrinting' out.log; then
+  fail "choices: a run that records failed for another reason"; tail -40 out.log
+elif grep -q standard src/test/resources/archunit_store/stored.rules; then fail "choices: recorded a rule at error"
+else pass "choices: ArchUnit's own recording flag doesn't record a rule at error"; fi
+reset
 perl -pi -e 's|return catalog|System.out.println(quantity + com.acme.shop.catalog.internal.Discounts.cap());\n        return catalog|' \
   src/main/java/com/acme/shop/orders/Orders.java
 echo 'spring.aplication.group=shop' >> src/main/resources/application.properties

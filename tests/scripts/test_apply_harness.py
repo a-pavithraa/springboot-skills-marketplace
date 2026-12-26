@@ -1317,10 +1317,20 @@ class ApplyHarnessTests(unittest.TestCase):
         rules = root / "src/test/java/com/acme/orders/CodeRulesTests.java"
         text = rules.read_text(encoding="utf-8")
         rules.write_text(text.replace("class CodeRulesTests {", "class CodeRulesTests {\n    int ours;"), encoding="utf-8")
-        self.assertNotIn("ignore harness-rules.properties", self.run_script(root).stdout)
-        rules.write_text(text.replace("RuleChoices.", "HarnessSupport."), encoding="utf-8")
-        kept = [line for line in self.run_script(root).stdout.splitlines() if "ignore harness-rules.properties" in line]
+        self.assertNotIn("harness-rules.properties", self.run_script(root).stdout)
+        rules.write_text(re.sub(r'chosen\("[^"]+", ', "frozenIfRecorded(", text), encoding="utf-8")
+        kept = [line for line in self.run_script(root).stdout.splitlines() if "harness-rules.properties" in line]
         self.assertEqual(["CodeRulesTests.java"], [name for line in kept for name in re.findall(r"\w+\.java(?= \()", line)])
+
+        # As 2.8.0 wrote it: only this rule didn't ask RuleChoices.
+        setup = rules.with_name("BuildSetupTests.java")
+        setup.write_text(setup.read_text(encoding="utf-8").replace(
+            'RuleChoices.unrecorded("BuildSetupTests.parallelSettingsLiveInOneFile", problems)', "problems"), encoding="utf-8")
+        self.assertIn("until then harness-rules.properties doesn't reach BuildSetupTests.parallelSettingsLiveInOneFile",
+                      self.run_script(root).stdout)
+        choices = rules.with_name("RuleChoices.java")
+        choices.write_text(choices.read_text(encoding="utf-8").replace("ArchRule chosen(", "ArchRule ours("), encoding="utf-8")
+        self.assertIn("the rule tests don't compile until then", self.run_script(root).stdout)
 
     def test_areas_without_tests_leave_out_the_build_setup_test_rules(self):
         root = self.project(STANDARD)
