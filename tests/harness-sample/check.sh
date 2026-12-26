@@ -2837,7 +2837,7 @@ perl -pi -e 's|return catalog|int legacy = com.acme.shop.catalog.internal.Discou
   src/main/java/com/acme/shop/orders/Orders.java
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>|' pom.xml
 misspelt='spring.aplication.name=shop'
-echo "$misspelt" >> src/main/resources/application.properties
+printf '%s\nmanagement.endpoints.web.exposure.include=health,env\n' "$misspelt" >> src/main/resources/application.properties
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm legacy
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked @NullUnmarked in 1 files: 0 whole classes, 1 methods" baseline.log \
   && grep -q "recorded 1 module-boundary violations" baseline.log; then
@@ -2847,7 +2847,8 @@ rm -f baseline.log
 problems=src/test/resources/harness_store
 keys=$problems/ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent.txt
 if [ "$(cat $problems/*.txt)" = "pom.xml|h2|test-database
-src/main/resources/application.properties|spring.aplication.name|undefined" ] && [ "$(ls $problems | wc -l)" -eq 13 ]; then
+src/main/resources/application.properties|spring.aplication.name|undefined
+src/main/resources/application.properties|actuator env|public-port" ] && [ "$(ls $problems | wc -l)" -eq 13 ]; then
   pass "baseline.py: records the build and configuration problems, and the rules that found none"
 else fail "baseline.py: the build and configuration record is wrong"; head -50 $problems/*; fi
 if "$MVN" -B verify > out.log 2>&1; then pass "baseline: verify passes on the legacy code"
@@ -2855,6 +2856,12 @@ else fail "baseline: verify failed on the legacy code"; tail -60 out.log; fi
 rm -f out.log
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm baseline
 base=$(git rev-parse HEAD)
+printf 'shop.currency=EUR\n' > src/main/resources/application-staging.properties
+# Where IntelliJ puts the files when it builds a Gradle project itself.
+perl -0pi -e 's|(<build>)|$1\n    <outputDirectory>out/production/resources</outputDirectory>|' pom.xml
+expect_passes test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "baseline: a recorded configuration problem passes from another output folder" 'defined by no dependency|application.properties exposes env' \
+  "baseline: a new profile file isn't blamed for the exposure it inherits" 'application-staging.properties exposes env'
 mkdir -p src/main/resources/db/migration
 printf 'create table orders (id bigint primary key);\n' > src/main/resources/db/migration/V1__init.sql
 printf '%s\nspring.flyway.enabled=false\n' "$misspelt" > src/test/resources/application.properties

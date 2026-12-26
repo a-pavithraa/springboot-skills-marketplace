@@ -318,6 +318,10 @@ class MainTests(unittest.TestCase):
         self.assertIn("Build and configuration: 1 problems are recorded in src/test/resources/harness_store\n"
                       "  BuildSetupTests.testsRunOnTheProductionDatabase: 1\n", printed.replace("\r\n", "\n"))
         self.assertNotIn("testJvmsAreReused", printed)
+        shutil.rmtree(store)
+        with mock.patch.object(baseline.Path, "resolve", lambda self: project), \
+                self.assertRaisesRegex(SystemExit, "didn't run, so nothing was recorded"):
+            self.run_main(0)
         (project / "build.gradle").write_text("")
         self.assertIn("*.BuildSetupTests", baseline.steps(project)["rules"])
 

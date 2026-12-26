@@ -16,7 +16,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.env.PropertiesPropertySourceLoader;
 import org.springframework.boot.env.PropertySourceLoader;
@@ -34,6 +36,8 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 class ConfigurationKeysTests {
 
     private static final List<String> CHECKED_PREFIXES = List.of("spring.", "management.", "server.", "logging.");
+
+    private static final String EXPOSURE = "management.endpoints.web.exposure.include";
 
     private static final Set<String> UNSAFE_ENDPOINTS =
             Set.of("*", "env", "configprops", "beans", "heapdump", "threaddump", "logfile", "loggers", "shutdown");
@@ -89,20 +93,16 @@ class ConfigurationKeysTests {
             Map<String, String> values = valuesIn(file);
             Map<String, String> effective = new HashMap<>(base);
             effective.putAll(values);
-            if (!actuatorHasItsOwnPort(effective)) {
-                effective.forEach((key, value) -> {
-                    if (key.startsWith("management.endpoints.web.exposure.include")) {
-                        for (String endpoint : value.split(",")) {
-                            if (UNSAFE_ENDPOINTS.contains(endpoint.strip())) {
-                                problems.add(new Problem(source, "actuator " + endpoint.strip() + "|public-port",
-                                        source + " exposes " + endpoint.strip()
-                                                + " on the public port. Move it to a local profile, or set "
-                                                + "management.server.port to a literal port other than server.port, "
-                                                + "and keep that port off the public network"));
-                            }
-                        }
-                    }
-                });
+            Set<String> exposed = exposedOnThePublicPort(effective);
+            if (values.keySet().stream().noneMatch(key -> key.startsWith(EXPOSURE))) {
+                // What the file only inherits is reported for the file that sets it.
+                exposed.removeAll(exposedOnThePublicPort(base));
+            }
+            for (String endpoint : exposed) {
+                problems.add(new Problem(source, "actuator " + endpoint + "|public-port",
+                        source + " exposes " + endpoint + " on the public port. Move it to a local profile, or set "
+                                + "management.server.port to a literal port other than server.port, "
+                                + "and keep that port off the public network"));
             }
             if ("always".equals(values.get("management.endpoint.health.show-details"))) {
                 problems.add(new Problem(source, "management.endpoint.health.show-details|always",
@@ -138,6 +138,18 @@ class ConfigurationKeysTests {
                 .isEmpty();
     }
 
+    private static Set<String> exposedOnThePublicPort(Map<String, String> values) {
+        Set<String> exposed = new TreeSet<>();
+        if (!actuatorHasItsOwnPort(values)) {
+            values.forEach((key, value) -> {
+                if (key.startsWith(EXPOSURE)) {
+                    Stream.of(value.split(",")).map(String::strip).filter(UNSAFE_ENDPOINTS::contains).forEach(exposed::add);
+                }
+            });
+        }
+        return exposed;
+    }
+
     /** Only says the ports differ. Whether the port is reachable depends on the deployment, which can't be read here. */
     private static boolean actuatorHasItsOwnPort(Map<String, String> values) {
         String management = port(values.get("management.server.port"));
@@ -163,8 +175,11 @@ class ConfigurationKeysTests {
         Path project = Path.of("").toAbsolutePath();
         String path = (Objects.equals(copy.getRoot(), project.getRoot()) ? project.relativize(copy) : copy)
                 .toString().replace('\\', '/');
-        return Path.of(path.replaceFirst("(target/classes|build/resources/main|bin/main)/", "src/main/resources/")
-                .replaceFirst("(target/test-classes|build/resources/test|bin/test)/", "src/test/resources/"));
+        return Path.of(path
+                .replaceFirst(
+                        "(target/classes|build/resources/main|bin/main|out/production/resources)/", "src/main/resources/")
+                .replaceFirst(
+                        "(target/test-classes|build/resources/test|bin/test|out/test/resources)/", "src/test/resources/"));
     }
 
     private static boolean isLocalProfile(Resource file) {

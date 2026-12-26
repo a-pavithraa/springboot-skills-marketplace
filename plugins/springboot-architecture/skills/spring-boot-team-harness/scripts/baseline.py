@@ -407,6 +407,10 @@ def record_rule_violations(project: Path):
     if code != 0 and not unrecorded:
         sys.exit(failure(project, "the rule tests failed while recording today's violations. A rule recorded before "
                          "takes no new ones: fix those.", output))
+    # Every build rule writes its record, also when it found nothing.
+    if len(recording_tests(project)) > len(RULE_TESTS) and not any((project / HARNESS_STORE).glob("*.txt")):
+        sys.exit(failure(project, "the rule tests didn't run, so nothing was recorded. Something in the build skips them, "
+                         "such as skipTests in the build file.", output))
     if unrecorded:
         print(f"Not recorded (fix these): {', '.join(unrecorded)}")
         for rule, violation in unrecorded_violations(output):
