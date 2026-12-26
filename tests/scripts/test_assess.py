@@ -897,7 +897,7 @@ class SignalTests(unittest.TestCase):
     def test_a_long_text_block_does_not_stall_the_scan(self):
         lines = " ".join(["row"] * 3) + "\n"
         write(self.root, {"src/test/java/com/acme/shop/orders/LongTests.java":
-                          'class LongTests {\n    @Test\n    void loads() { load("""\n' + lines * 8000 + '""");\n    }\n}\n'})
+                          'class LongTests {\n    @Test\n    void loads() { load("""\n' + lines * 20000 + '""");\n    }\n}\n'})
         started = time.perf_counter()
         self.assertEqual(["LongTests.loads()"], self.unasserted())
         self.assertLess(time.perf_counter() - started, 3)
