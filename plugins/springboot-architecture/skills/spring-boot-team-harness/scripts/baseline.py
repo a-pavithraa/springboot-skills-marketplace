@@ -14,6 +14,9 @@ already fails:
   violations fail; fixed ones drop out of the record. Only this script creates the record: without it, every violation
   fails, so a fresh checkout or CI never records violations by itself. A rule the record doesn't list fails in full
   too; after a harness update adds rules, run this again to record theirs.
+- Build and configuration: BuildSetupTests and ConfigurationKeysTests run with them and record today's problems in
+  src/test/resources/harness_store, one file per rule, empty for a rule that found nothing. A rerun records only rules
+  with no file yet.
 - Spring Modulith: when the project has ModuleBoundariesTests, it runs once in record mode and writes today's
   module-boundary violations to src/test/resources/modulith_store, one per line. Each is keyed by what it is, not
   where: a cycle by its modules, a disallowed dependency by its two modules, an internal-type access by caller and
@@ -31,9 +34,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ANNOTATION = "@org.jspecify.annotations.NullUnmarked"
-# Rules whose violations are never recorded as accepted: a recorded race is still a race. Their failures don't stop
-# the recording; they are printed for the team to fix, and the assessment reports them.
-NEVER_RECORDED = frozenset({"springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock"})
+# Rules whose violations are never recorded as accepted: a recorded race is still a race, and a tolerated parallel
+# setting in the build file would have the lock rules read the wrong one. Their failures don't stop the recording; they
+# are printed for the team to fix, and the assessment reports them.
+NEVER_RECORDED = frozenset({"springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock",
+                            "parallelSettingsLiveInOneFile"})
 # "[ERROR]   CodeRulesTests.rule:812 ..." on Maven, "CodeRulesTests > rule() FAILED" on Gradle.
 FAILED_RULE = re.compile(r"^\[ERROR\]\s+(\w+)\.(\w+):\d+|^(\w+) > (\w+)\(\) FAILED", re.M)
 MARKED = re.compile(r"@(?:org\.jspecify\.annotations\.)?NullUnmarked\b")
@@ -49,12 +54,14 @@ TYPE_DECLARATION = re.compile(
     r"(?:class|interface|enum|record)\s+\w", re.M)
 MAX_ROUNDS = 10
 RULE_TESTS = ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java")
+BUILD_TESTS = ("BuildSetupTests.java", "ConfigurationKeysTests.java")
 BOUNDARY_TEST = "ModuleBoundariesTests.java"
 RECORD_FLAG = "modulith.store.record=true"
 # The recording steps build code the formatter hasn't run on yet (the harness's own tests, the @NullUnmarked marks);
 # a format check bound to compile or test would fail them before anything is recorded. main() formats at the end.
 SKIP_FORMAT_CHECK = ("-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true")
 MODULITH_STORE = "src/test/resources/modulith_store"
+HARNESS_STORE = "src/test/resources/harness_store"
 # What a failed build's last lines often hide, found in the whole output, and what to do about each.
 KNOWN_FAILURES = (
     ("TypeTag :: UNKNOWN", "An annotation processor is older than the JDK running the build: Lombok before 1.18.40 "
@@ -344,19 +351,28 @@ def unrecorded_violations(output: str) -> list[tuple[str, str]]:
     return found
 
 
+def recording_tests(project: Path) -> list[str]:
+    """The test classes that record. A BuildSetupTests or ConfigurationKeysTests from before its record existed, which
+    the installer leaves alone when the team edited it, can only fail."""
+    build_tests = [name for name in BUILD_TESTS if any("RuleChoices" in path.read_text(encoding="utf-8", errors="replace")
+                                                       for path in (project / "src" / "test").rglob(name))]
+    return [name.removesuffix(".java") for name in (*RULE_TESTS, *build_tests)]
+
+
 def steps(project: Path) -> dict[str, tuple[str, ...]]:
-    """The build arguments for each step. gradle/harness.gradle turns -Pharness.record=true into both record flags,
+    """The build arguments for each step. gradle/harness.gradle turns -Pharness.record=true into the record flags,
     since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date."""
     record_modules = () if (project / MODULITH_STORE).exists() else (
         "-Pharness.record=true" if gradle_build_file(project) else f"-D{RECORD_FLAG}",)
     if gradle_build_file(project):
         return {"compile": ("compileJava",),
-                "rules": ("test", "--rerun", "--tests", "*.CodeRulesTests", "--tests", "*.DesignRulesTests", "--tests", "*.UnusedCodeTests",
+                "rules": ("test", "--rerun", *(part for name in recording_tests(project) for part in ("--tests", f"*.{name}")),
                           "-Pharness.record=true"),
                 "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", *record_modules)}
     return {"compile": ("compile", *SKIP_FORMAT_CHECK),
-            "rules": ("test", "-Dtest=CodeRulesTests,DesignRulesTests,UnusedCodeTests",
-                      "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dsurefire.failIfNoSpecifiedTests=false",
+            "rules": ("test", "-Dtest=" + ",".join(recording_tests(project)),
+                      "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dharness.store.record=true",
+                      "-Dsurefire.failIfNoSpecifiedTests=false",
                       *SKIP_FORMAT_CHECK),
             "modules": ("test", "-Dtest=ModuleBoundariesTests", "-Dsurefire.failIfNoSpecifiedTests=false",
                         *SKIP_FORMAT_CHECK, *record_modules)}
@@ -383,17 +399,30 @@ def record_module_violations(project: Path):
 
 def record_rule_violations(project: Path):
     # Gradle, unlike Surefire here, fails a run whose --tests match no class.
-    if gradle_build_file(project) and not any(any((project / "src" / "test").rglob(name)) for name in RULE_TESTS):
+    if gradle_build_file(project) and not any(any((project / "src" / "test").rglob(name + ".java"))
+                                              for name in recording_tests(project)):
         return
     code, output = build(project, *steps(project)["rules"])
     unrecorded = never_recorded_failures(output) if code != 0 else []
     if code != 0 and not unrecorded:
-        sys.exit(failure(project, "the ArchUnit rule tests failed while recording today's violations.", output))
+        sys.exit(failure(project, "the rule tests failed while recording today's violations. A rule recorded before "
+                         "takes no new ones: fix those.", output))
+    # Every build rule writes its record, also when it found nothing.
+    if len(recording_tests(project)) > len(RULE_TESTS) and not any((project / HARNESS_STORE).glob("*.txt")):
+        sys.exit(failure(project, "the rule tests didn't run, so nothing was recorded. Something in the build skips them, "
+                         "such as skipTests in the build file.", output))
     if unrecorded:
         print(f"Not recorded (fix these): {', '.join(unrecorded)}")
         for rule, violation in unrecorded_violations(output):
             print(f"  {rule}: {violation}")
     print("ArchUnit: recorded today's violations in src/test/resources/archunit_store")
+    problems = {record.stem: len(record.read_text(encoding="utf-8").splitlines())
+                for record in sorted((project / HARNESS_STORE).glob("*.txt"))}
+    if problems:
+        print(f"Build and configuration: {sum(problems.values())} problems are recorded in {HARNESS_STORE}")
+        for rule, count in problems.items():
+            if count:
+                print(f"  {rule}: {count}")
 
 
 def main():
@@ -451,7 +480,7 @@ def main():
         sys.exit(failure(project, f"{goal} failed, so the marked classes may not be formatted. The NullAway marks "
                          f"and the ArchUnit record are in place; fix the formatter error, rerun {wrapper} {goal}, then "
                          "commit.", output))
-    print(f"\nNext: {verify}, then commit the marked classes, archunit_store and modulith_store.")
+    print(f"\nNext: {verify}, then commit the marked classes, archunit_store, harness_store and modulith_store.")
 
 
 if __name__ == "__main__":

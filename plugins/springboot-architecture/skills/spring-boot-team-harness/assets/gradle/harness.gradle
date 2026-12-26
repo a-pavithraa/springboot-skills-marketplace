@@ -158,6 +158,7 @@ tasks.withType(Test).configureEach {
     if (recordViolations.get()) {
         systemProperty "archunit.freeze.store.default.allowStoreCreation", "true"
         systemProperty "modulith.store.record", "true"
+        systemProperty "harness.store.record", "true"
     }
     // The failure messages say how to fix each rule, so they must reach the console, also under -q.
     testLogging {

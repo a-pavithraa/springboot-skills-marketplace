@@ -57,7 +57,7 @@ Start at the repository root with a clean working tree. Find the install, each r
 ```bash
 git switch -c remove-harness
 git log --first-parent --oneline
-git log --oneline -- .claude/harness.lock src/test/resources/archunit_store src/test/resources/modulith_store
+git log --oneline -- .claude/harness.lock src/test/resources/archunit_store src/test/resources/harness_store src/test/resources/modulith_store
 git log --oneline -SNullUnmarked -- '*.java'
 ```
 
@@ -94,7 +94,7 @@ Leave mixed commits in place. Use `git show HASH` where available. Read `.claude
 Check these changes outside the lock. Undo only what the harness added. Delete files left empty.
 
 - Remove the marked pom blocks. If the installer moved `maven-compiler-plugin` to `<pluginManagement>`, move the team's plugin back to `<build><plugins>` with its processors and arguments. Remove the Error Prone flags from `.mvn/jvm.config`. On Gradle remove the line applying `gradle/harness.gradle`.
-- Remove baseline `@NullUnmarked` marks (including fully qualified ones) and the harness's records in `src/test/resources/archunit_store` and `src/test/resources/modulith_store`.
+- Remove baseline `@NullUnmarked` marks (including fully qualified ones) and the harness's records in `src/test/resources/archunit_store`, `src/test/resources/harness_store` and `src/test/resources/modulith_store`.
 - Under `src/test/resources`, undo the freeze settings in `archunit.properties`, autodetection and parallel settings in `junit-platform.properties` and the `LogLeakCheck` entry in `META-INF/services/org.junit.jupiter.api.extension.Extension`. Check any seeded `IntegrationTest`, `PersistenceTest`, `TestcontainersConfiguration`, application test and their build dependencies before dropping them.
 - Clean up `AGENTS.md` as above, any root pointer, the `@AGENTS.md` import in `CLAUDE.md` and the generated `REVIEW.md`. Remove the `guard.sh` and `verify-on-stop.sh` registrations in `.codex/hooks.json` and `.claude/settings.json`, the added permissions and the entries under `enabledPlugins` and `extraKnownMarketplaces` for this plugin. Remove `*.sh text eol=lf` from `.gitattributes` if the harness added it.
 - For observability, undo the defaults import and review the actuator exposure changes in `application.properties` or YAML and the appender in `logback-spring.xml`.
@@ -108,8 +108,8 @@ With `--guardrails`, removal changes protected files. Have a maintainer add the 
 These searches should print nothing for the removed harness. Keep matches that predate it, and the `springboot-skills-marketplace` entry when the team uses its other skills.
 
 ```bash
-git ls-files '*harness.lock' '*archunit_store/*' '*modulith_store*' '*harness*.yml'
-git grep -nE 'harness:|harness[.]gradle|HarnessSupport|NullUnmarked|archunit_store|modulith_store|LogLeakCheck|verify-on-stop|springboot-skills-marketplace'
+git ls-files '*harness.lock' '*archunit_store/*' '*harness_store/*' '*modulith_store*' '*harness*.yml'
+git grep -nE 'harness:|harness[.]gradle|HarnessSupport|RuleChoices|NullUnmarked|archunit_store|harness_store|modulith_store|LogLeakCheck|verify-on-stop|springboot-skills-marketplace'
 ```
 
 Run the project's own build, usually `./mvnw verify` or `./gradlew build`. If a team test still imports a library the harness supplied, declare that dependency in the project's own build and run it again.

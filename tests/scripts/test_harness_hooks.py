@@ -124,6 +124,13 @@ class GuardHookTests(unittest.TestCase):
             self.assertEqual(result.refused, True, tool)
             self.assertIn("module-boundary violations", result.reason)
 
+    def test_blocks_edits_to_the_record_of_build_problems(self):
+        record = Path("src/test/resources/harness_store/BuildSetupTests.testJvmsAreReused.txt").resolve()
+        for tool in ("Edit", "Write"):
+            result = self.guard({"tool_name": tool, "tool_input": {"file_path": str(record)}})
+            self.assertEqual(result.refused, True, tool)
+            self.assertIn("build and configuration problems", result.reason)
+
     def test_blocks_every_edit_to_a_modules_package_info_but_not_creating_one(self):
         root = Path(tempfile.mkdtemp())
         info = root / "src/main/java/com/acme/orders/package-info.java"
@@ -176,7 +183,7 @@ class GuardHookTests(unittest.TestCase):
         self.assertEqual(result.refused, False)
         rules.parent.mkdir(parents=True)
         rules.write_text("class CodeRulesTests {}\n")
-        for name in ("CodeRulesTests", "DesignRulesTests", "BuildSetupTests", "UnusedCodeTests", "ArchUnitTests",
+        for name in ("CodeRulesTests", "DesignRulesTests", "BuildSetupTests", "RuleChoices", "UnusedCodeTests", "ArchUnitTests",
                      "LogLeakCheck", "AuditBeforeReadArchRuleTests", "OrderPropertyTests"):
             path = rules.with_name(f"{name}.java")
             path.write_text("")
@@ -212,7 +219,8 @@ class GuardHookTests(unittest.TestCase):
                         "echo x >> src/test/resources/archunit_store/abc",
                         "python3 -c \"open('src/test/resources/archunit.properties', 'w')\"",
                         "rm -rf src/test/resources/archunit_store",
-                        "echo 'cycle|a,b' >> src/test/resources/modulith_store"):
+                        "echo 'cycle|a,b' >> src/test/resources/modulith_store",
+                        "echo 'pom.xml|h2|test-database' > src/test/resources/harness_store/A.b.txt"):
             result = self.bash(command)
             self.assertEqual(result.refused, True, command)
             self.assertIn("Blocked by the team harness", result.reason)
@@ -227,6 +235,7 @@ class GuardHookTests(unittest.TestCase):
         for command in ("./mvnw test -Darchunit.freeze.store.default.allowStoreCreation=true",
                         "./mvnw verify -Darchunit.freeze.refreeze=true",
                         "./mvnw test -Dtest=ModuleBoundariesTests -Dmodulith.store.record=true",
+                        "./mvnw test -Dtest=BuildSetupTests -Dharness.store.record=true",
                         "./gradlew harnessCheck -Pharness.record=true"):
             self.assertEqual(self.bash(command).refused, True, command)
 
@@ -317,6 +326,7 @@ class IntegrityCheckTests(unittest.TestCase):
                     "src/test/resources/archunit_store/abc": "A uses B\nC uses D\n",
                     "src/test/resources/archunit.properties": "freeze.store.default.allowStoreCreation=false\n",
                     "src/test/resources/modulith_store": "cycle|catalog,orders\ndependency|inventory|catalog\n",
+                    "src/test/resources/harness_store/B.a.txt": "pom.xml|h2|test-database\n",
                     "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests {}\n",
                     "src/test/java/com/acme/AuditBeforeReadArchRuleTests.java": "class AuditBeforeReadArchRuleTests {}\n",
                     "src/test/java/com/acme/OrderPropertyTests.java": "class OrderPropertyTests {}\n",
@@ -416,11 +426,17 @@ class IntegrityCheckTests(unittest.TestCase):
         self.assertEqual(self.check({"src/test/resources/modulith_store": None}).returncode, 0)
         self.assertEqual(self.check({"backend/src/test/resources/modulith_store": ""}).returncode, 0, "nothing found")
 
+    def test_removing_a_fixed_build_problem_or_recording_that_a_rule_found_none_passes(self):
+        self.assertEqual(self.check({"src/test/resources/harness_store/B.a.txt": ""}).returncode, 0)
+        self.assertEqual(self.check({"src/test/resources/harness_store/B.new.txt": ""}).returncode, 0)
+
     def test_each_protected_change_fails(self):
         cases = {"src/test/resources/archunit_store/abc": "A uses B\nC uses D\nE uses F\n",
                  "src/test/resources/archunit_store/new": "X uses Y\n",
                  "src/test/resources/modulith_store": "cycle|catalog,orders\ncycle|billing,orders\ndependency|inventory|catalog\n",
                  "backend/src/test/resources/modulith_store": "cycle|a,b\n",
+                 "src/test/resources/harness_store/B.a.txt": "pom.xml|h2|test-database\npom.xml|hsqldb|test-database\n",
+                 "src/test/resources/harness_store/B.new.txt": "pom.xml|x|classic\n",
                  "src/test/resources/archunit.properties": "freeze.store.default.allowStoreCreation=true\n",
                  "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests { /* weaker */ }\n",
                  "src/test/java/com/acme/AuditBeforeReadArchRuleTests.java": "class AuditBeforeReadArchRuleTests { /* weaker */ }\n",

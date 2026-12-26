@@ -1297,8 +1297,8 @@ class ApplyHarnessTests(unittest.TestCase):
     BUILD_SETUP_RULES = {"bootDependenciesAreNotTestOnly", "bootAutoConfigurationIsModular", "flywayMigrationsRun",
                          "schemaComesFromMigrations", "scheduledJobsDontShareOneThread",
                          "completedEventPublicationsAreRemoved"}
-    BUILD_SETUP_TEST_RULES = {"testJvmsAreReused", "testsRunOnTheProductionDatabase", "parallelSettingsLiveInOneFile",
-                              "testsRunInTheBuild"}
+    BUILD_SETUP_TEST_RULES = {"testJvmsAreReused", "testsRunOnTheProductionDatabase", "testsRunTheMigrations",
+                              "parallelSettingsLiveInOneFile", "testsRunInTheBuild"}
 
     @staticmethod
     def harness_module():

@@ -81,7 +81,7 @@ TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed
               "webSlicesUseTheAppsSecurity", "springBootTestsShareOneConfiguration", "integrationTestsCleanUpInsteadOfRollingBack",
               "springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock",
               "testJvmsAreReused", "parallelSettingsLiveInOneFile",
-              "testsRunOnTheProductionDatabase", "testsRunInTheBuild"}
+              "testsRunOnTheProductionDatabase", "testsRunTheMigrations", "testsRunInTheBuild"}
 AREA_OF_RULE = {"settingsAreRead": "correctness", "columnsAreFilled": "correctness", "flagsAreChecked": "correctness",
                 "statusesAreReached": "correctness",
                 "timeComesFromAClock": "determinism", "threadsComeFromTheExecutor": "determinism",
@@ -1928,7 +1928,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.keep(".mvn/jvm.config", "has the Error Prone flags")
 
     test_dir = Path("src/test/java", *base_package.split("."))
-    tests = ["HarnessSupport.java", "ConfigurationKeysTests.java", "CodeRulesTests.java", "DesignRulesTests.java",
+    tests = ["HarnessSupport.java", "RuleChoices.java", "ConfigurationKeysTests.java", "CodeRulesTests.java", "DesignRulesTests.java",
              "BuildSetupTests.java", "UnusedCodeTests.java"]
     if modules:
         tests.append("ModuleBoundariesTests.java")

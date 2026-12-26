@@ -139,7 +139,7 @@ flowchart LR
 The rules come last: a rule added on top of an unfixed bug only records the bug. The assessment never changes the project. See [Removing the harness](plugins/springboot-architecture/skills/spring-boot-team-harness/references/apply-options.md#removing-the-harness).
 
 - **Prove it before you adopt.** Doubt a finding? `serve.py` opens the report with an Agent panel: click **Prove it** on a card and the agent runs the relevant test in a throwaway worktree and replies with what it printed, for example `retryPending tasks registered = 0` when `@EnableScheduling` is missing.
-- **Green build on day one.** Fix findings from `BuildSetupTests`, `ConfigurationKeysTests` and `LogLeakCheck` first. `baseline.py` cannot record them. The assessment lists findings from the first two. The baseline covers existing NullAway, ArchUnit and Spring Modulith violations. Fixed violations drop out.
+- **Green build on day one.** `baseline.py` records existing NullAway, ArchUnit, Spring Modulith, build and configuration violations, and fixed ones drop out. It can't record a logged credential or email address (`LogLeakCheck`), or tests that run in parallel without the locks they need, so fix those first.
 
 The page it draws has these tabs:
 
