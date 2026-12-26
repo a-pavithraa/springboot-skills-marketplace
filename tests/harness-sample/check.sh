@@ -2980,11 +2980,12 @@ if GITHUB_STEP_SUMMARY=$WORK/summary.md "$MVN" -B test $three -Dsurefire.failIfN
       "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted: goes with the rename" ]; then
     pass "warnings: a file per rule, with the details of what is undecided"
   else fail "warnings: the files are wrong"; head -20 $warned/*; fi
-  if [ "$(grep -c '^::warning title=Team harness::' out.log)" -eq 2 ] \
+  # The Maven daemon puts a prefix before a test's output, which Maven itself doesn't.
+  if [ "$(grep -c '::warning title=Team harness::' out.log)" -eq 2 ] \
     && grep -qF -- '- Team harness: ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted' summary.md \
     && grep -qF '  Method <com.acme.shop.orders.Orders.total(' summary.md; then
     pass "warnings: on GitHub, an annotation per undecided rule and all of them in the run's summary"
-  else fail "warnings: GitHub would show something else"; grep '^::' out.log; cat summary.md; fi
+  else fail "warnings: GitHub would show something else"; grep '::' out.log || true; cat summary.md; fi
   rm -f summary.md
   for line in 'CodeRulesTests.codeLogsInsteadOfPrinting: 2 to decide on' '  Method <com.acme.shop.orders.Orders.total(' \
     'ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted: goes with the rename' \
