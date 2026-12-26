@@ -42,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
@@ -804,20 +805,105 @@ def build_jdk(release: str) -> str:
 CI_TRIGGER = re.compile(r"^\s*(?:on\s*:.*\b(?:pull_request|merge_group)\b(?!_)|(?:pull_request|merge_group)\s*:)", re.M)
 # shortcut: a # inside a quoted string also starts a comment here; parse the YAML if that ever misleads.
 YAML_COMMENT = re.compile(r"(?:^|\s)#.*$", re.M)
-GATE_COMMAND = {False: re.compile(r"\bmvnw?\b.*\b(?:verify|install|deploy)\b"),
+GATE_COMMAND = {False: re.compile(r"\bmvnw?\b.*\s(?:verify|install|deploy)(?![\w:.=-])"),
                 True: re.compile(r"\bgradlew?\b.*\b(?:build|check)\b")}
 SKIPS_GATES = re.compile(r"-DskipTests\b|-Dmaven\.test\.skip|-Dspotless\.check\.skip|-x\s*:?(?:test|check)\b|"
                          r"--exclude-task\s*:?(?:test|check)\b")
 
 
-def runs_gates(workflow: str, gradle: bool, folder: str) -> bool:
+# The whole command, since a flag this doesn't know, a cd before it or a || after it can leave tests out.
+QUIET_FLAGS = (r"(?:\s+(?:clean|-B|--batch-mode|-ntp|--no-transfer-progress|-q|--quiet|-U|--update-snapshots|-e|--errors|"
+               r"-V|--show-version))*")
+TEST_COMMAND = re.compile(rf"[\s-]*(?:run\s*:\s*)?(?:\./)?mvnw?{QUIET_FLAGS}\s+test{QUIET_FLAGS}\s*")
+# On a step, its job or the workflow: a pull request may not run the command (a job that needs a skipped one is skipped
+# too), may pass when it fails, or runs it somewhere else.
+MAY_NOT_COUNT = re.compile(r"[\s-]*(?:if|needs|continue-on-error|working-directory|defaults)\s*:")
+# Flags the command doesn't show.
+FLAGS_ELSEWHERE = re.compile(r"\bMAVEN_(?:ARGS|CONFIG)\b|"
+                             r"\b(?:MAVEN_OPTS|JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS)\b.*-D")
+# A command's flags on the lines under it, after a backslash or in a folded block.
+MORE_FLAGS = re.compile(r"[ \t]*\\?\n[ \t]+(?=--?[A-Za-z])")
+
+
+def always_runs(lines: list[str], at: int) -> bool:
+    """Whether the command on this line is all a step runs, and nothing on the step, its job or the workflow may skip it,
+    forgive it or move it. Reads the YAML by its indentation: a list item's keys start after its dash."""
+    def column(line: str) -> int:
+        return len(line) - len(line.lstrip(" -"))
+
+    def parent(of: int) -> int | None:
+        return next((i for i in range(of - 1, -1, -1) if column(lines[i]) < column(lines[of])), None)
+
+    def starts_item(i: int, level: int) -> bool:
+        return column(lines[i]) == level and lines[i].lstrip().startswith("- ")
+
+    if not re.match(r"[\s-]*run\s*:", lines[at]):
+        command, at = at, parent(at)
+        if at is None or not re.match(r"[\s-]*run\s*:", lines[at]):
+            return False
+        # Another command in the block can change the folder, set the flags or hide a failure.
+        if command != at + 1 or command + 1 < len(lines) and column(lines[command + 1]) > column(lines[at]):
+            return False
+    while at is not None:
+        level, first, last = column(lines[at]), at, at + 1
+        while not starts_item(first, level) and first > 0 and column(lines[first - 1]) >= level:
+            first -= 1
+        while last < len(lines) and column(lines[last]) >= level and not starts_item(last, level):
+            last += 1
+        if any(column(line) == level and MAY_NOT_COUNT.match(line) for line in lines[first:last]):
+            return False
+        at = parent(first)
+    return True
+
+
+def runs_gates(workflow: str, gradle: bool, folder: str, tests_are_enough: bool = False) -> bool:
     """Whether a workflow runs the gates on every pull request: a pull_request or merge_group trigger, the build
     through verify (Maven) or build or check (Gradle) without a flag that skips tests or checks, and the project's
-    folder named, all outside comments."""
-    workflow = YAML_COMMENT.sub("", workflow)
+    folder named, all outside comments. With tests_are_enough, a step that always runs mvn test on the whole suite
+    counts too, for a project at the repository's root."""
+    workflow = MORE_FLAGS.sub(" ", YAML_COMMENT.sub("", workflow))
+    lines = [line for line in workflow.splitlines() if line.strip()]
+    tests_are_enough = tests_are_enough and not folder and not FLAGS_ELSEWHERE.search(workflow)
     return (bool(CI_TRIGGER.search(workflow)) and (not folder or folder in workflow)
             and any(GATE_COMMAND[gradle].search(line) and not SKIPS_GATES.search(line)
-                    for line in workflow.splitlines()))
+                    or tests_are_enough and TEST_COMMAND.fullmatch(line) and always_runs(lines, at)
+                    for at, line in enumerate(lines)))
+
+
+# Maven's phases up to test. A check bound to a later one runs in verify and not in test.
+PHASES_THROUGH_TEST = {"none", "validate", "initialize", "generate-sources", "process-sources", "generate-resources",
+                       "process-resources", "compile", "process-classes", "generate-test-sources",
+                       "process-test-sources", "generate-test-resources", "process-test-resources", "test-compile",
+                       "process-test-classes", "test"}
+# Goals that say in the plugin, not in the pom, that they run by then, and repackage, which checks nothing.
+GOALS_THROUGH_TEST = {"build-info", "compile", "enforce", "prepare-agent", "repackage", "resources", "revision",
+                      "testCompile", "testResources"}
+# Spring Boot's parent gives these executions after test as soon as a pom names the plugin.
+LATER_IN_BOOTS_PARENT = {"maven-failsafe-plugin", "maven-shade-plugin"}
+
+
+def ends_at_test(pom: str) -> bool:
+    """Whether verify checks nothing that test doesn't, as far as this pom shows. What it can't show counts as a
+    check: another parent, modules, a phase in a property, a goal it doesn't know. Profiles count as if active."""
+    try:
+        project = ElementTree.fromstring(pom.strip().encode("utf-8"))
+    except ElementTree.ParseError:
+        return False
+    for element in project.iter():
+        element.tag = str(element.tag).rpartition("}")[2]
+    if (project.findtext("parent/artifactId", "spring-boot-starter-parent").strip() != "spring-boot-starter-parent"
+            or project.find(".//modules") is not None):
+        return False
+    for plugin in (plugin for build in project.iter("build") for plugin in build.iter("plugin")):
+        if (plugin.findtext("artifactId", "").strip() in LATER_IN_BOOTS_PARENT
+                or plugin.findtext("extensions", "false").strip() != "false"):
+            return False
+        for execution in plugin.iter("execution"):
+            phase = execution.findtext("phase", "").strip()
+            goals = {(goal.text or "").strip() for goal in execution.iter("goal")}
+            if not (phase in PHASES_THROUGH_TEST if phase else goals <= GOALS_THROUGH_TEST):
+                return False
+    return True
 
 
 def old_jdks(workflow: str) -> list[str]:
@@ -1894,8 +1980,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     workflows = root / ".github" / "workflows"
     ours = next((name for name in (WORKFLOW, ".github/workflows/harness-verify.yml") if name in changes.lock), None)
     found = sorted(workflows.glob("*.y*ml")) if workflows.is_dir() else []
-    runs_build = next((path for path in found
-                       if runs_gates(path.read_text(encoding="utf-8", errors="replace"), gradle, folder)), None)
+    tests_are_enough = not gradle and ends_at_test(patched)
+    runs_build = next((path for path in found if runs_gates(path.read_text(encoding="utf-8", errors="replace"), gradle,
+                                                            folder, tests_are_enough)), None)
     partial = [path.name for path in found if path != runs_build and re.search(
         r"\bgradlew?\b" if gradle else r"\bmvnw?\b", path.read_text(encoding="utf-8", errors="replace"))]
     for integrity in INTEGRITY if guardrails else ():

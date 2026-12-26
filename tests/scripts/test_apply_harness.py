@@ -103,6 +103,15 @@ MAPSTRUCT_COMPILER = """      <plugin>
 """
 
 
+def plugin(name: str, executions: str = "") -> str:
+    return (f"<plugin><groupId>org.example</groupId><artifactId>{name}</artifactId>"
+            + (f"<executions>{executions}</executions>" if executions else "") + "</plugin>")
+
+
+def with_plugins(text: str, plugins: str) -> str:
+    return add_after(text, "<plugins>", plugins)
+
+
 def add_after(text: str, anchor: str, addition: str) -> str:
     """Insert addition after the first anchor; fail loudly if the anchor is missing."""
     assert anchor in text, anchor
@@ -2207,6 +2216,112 @@ class ApplyHarnessTests(unittest.TestCase):
                                        "          ./mvnw -B verify\n"})
         self.run_script(root)
         self.assertFalse((root / ".github/workflows/verify.yml").exists())
+
+    # What a team's pom has bound after the test phase, or may have where this can't see it.
+    LATER_CHECKS = {
+        "a phase after test": plugin("exec-maven-plugin", "<execution><phase>verify</phase><goals><goal>exec</goal></goals></execution>"),
+        "package": plugin("maven-antrun-plugin", "<execution><phase>package</phase><goals><goal>run</goal></goals></execution>"),
+        "integration tests": plugin("maven-failsafe-plugin", "<execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution>"),
+        "executions the Boot parent gives": plugin("maven-failsafe-plugin"),
+        "a goal whose own phase is later": plugin("spotbugs-maven-plugin", "<execution><goals><goal>check</goal></goals></execution>"),
+        "a phase in a property": plugin("exec-maven-plugin", "<execution><phase>${lint.phase}</phase><goals><goal>exec</goal></goals></execution>"),
+        "a lifecycle of its own": plugin("some-maven-plugin").replace("</artifactId>", "</artifactId><extensions>true</extensions>"),
+    }
+
+    def job_added(self, pom_text: str, run: str, formatter: str = "--no-formatter") -> bool:
+        return self.job_added_beside(pom_text, "on: [push, pull_request]\njobs:\n  build:\n    steps:\n"
+                                     f"      - name: Test\n        run: |\n          {run}\n", formatter)
+
+    def job_added_beside(self, pom_text: str, ci: str, formatter: str = "--no-formatter") -> bool:
+        root = self.project(pom_text, {".github/workflows/ci.yml": ci})
+        printed = self.run_script(root, formatter).stdout
+        added = (root / ".github/workflows/verify.yml").exists()
+        self.assertEqual(not added, "kept     .github/workflows/ci.yml" in printed, printed)
+        return added
+
+    def test_a_workflow_that_runs_the_tests_counts_when_the_build_checks_nothing_after_them(self):
+        early = plugin("git-commit-id-plugin", "<execution><goals><goal>revision</goal></goals></execution>")
+        never = plugin("exec-maven-plugin", "<execution><phase>none</phase><goals><goal>java</goal></goals></execution>")
+        quiet = with_plugins(STANDARD, early + never)
+        for run in ("./mvnw clean test", "./mvnw clean test \\\n            --batch-mode", "mvn -B test"):
+            self.assertFalse(self.job_added(quiet, run), run)
+
+    def test_the_job_stays_when_the_workflow_runs_less_than_every_test(self):
+        for run in ("./mvnw test -Dtest=OrderTests", "./mvnw test \\\n            -Pe2e", "./mvnw test -DskipTests",
+                    "./mvnw test -pl orders", "./mvnw test -Dgroups=fast", "./mvnw test || true", "./mvnw test-compile",
+                    "./mvnw compile -Dphase=test", './mvnw test "-Dtest=OrderTests"', "./mvnw test --define test=OrderTests",
+                    "./mvnw test -D test=OrderTests", "cd payments && ./mvnw test", "echo ./mvnw test", "./mvnw test -fn",
+                    "./mvnw --batch-mode \\\n            -Pe2e test-compile exec:java@install-browsers",
+                    "./mvnw install:install-file -Dfile=lib.jar"):
+            self.assertTrue(self.job_added(STANDARD, run), run)
+
+    def test_the_job_stays_when_a_pull_request_may_not_run_the_step_or_may_pass_without_it(self):
+        ci = """\
+            name: CI
+            on:
+              push:
+              pull_request:
+            jobs:
+              lint:
+                if: github.event_name == 'push'
+                steps:
+                  - run: npm test
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v5
+                    if: always()
+                  - name: Test
+                    run: ./mvnw -B test
+                  - if: github.event_name == 'push'
+                    run: ./publish.sh
+            """
+        ci = textwrap.dedent(ci)
+        self.assertFalse(self.job_added_beside(STANDARD, ci))
+        step, job = "        run: ./mvnw -B test\n", "    runs-on: ubuntu-latest\n"
+        for name, text in {
+                "a job for pushes": ci.replace(job, job + "    if: github.event_name == 'push'\n"),
+                "a step for pushes": ci.replace(step, step + "        if: github.event_name == 'push'\n"),
+                "a step that may fail": ci.replace(step, "        continue-on-error: true\n" + step),
+                "a job that may fail": ci.replace(job, "    continue-on-error: ${{ matrix.new }}\n" + job),
+                "another folder": ci.replace(step, step + "        working-directory: payments\n"),
+                "another folder in the same block": ci.replace(
+                    step, "        run: |\n          cd payments\n          ./mvnw -B test\n"),
+                "tests left out in the same block": ci.replace(
+                    step, "        run: |\n          ./mvnw -B test\n          exit 0\n"),
+                "flags in an environment variable": ci.replace(
+                    job, "    env:\n      MAVEN_ARGS: -DskipTests\n" + job),
+                "flags for every JVM": ci.replace(
+                    job, "    env: {JAVA_TOOL_OPTIONS: -DskipTests}\n" + job),
+                "a job another one can hold back": ci.replace(job, "    needs: lint\n" + job),
+                "only a step's name": ci.replace("name: Test", "name: ./mvnw test").replace(step, "        run: echo\n"),
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(ci, text)
+                self.assertTrue(self.job_added_beside(STANDARD, text))
+
+    def test_the_job_stays_when_the_build_checks_something_after_the_tests_or_might(self):
+        for name, later in self.LATER_CHECKS.items():
+            with self.subTest(name):
+                self.assertTrue(self.job_added(with_plugins(STANDARD, later), "./mvnw test"))
+                self.assertFalse(self.job_added(with_plugins(STANDARD, later), "./mvnw verify"))
+        check = self.LATER_CHECKS["a phase after test"]
+        profile = f"<profiles><profile><id>ci</id><build><plugins>{check}</plugins></build></profile></profiles>"
+        managed = f"<build><pluginManagement><plugins>{check}</plugins></pluginManagement>"
+        for name, text in {
+                "a profile": STANDARD.replace("</project>", profile + "</project>"),
+                "plugin management": STANDARD.replace("<build>", managed),
+                "a namespace in single quotes": with_plugins(STANDARD, check).replace(
+                    'xmlns="http://maven.apache.org/POM/4.0.0"', "xmlns='http://maven.apache.org/POM/4.0.0'"),
+                "another parent": STANDARD.replace("spring-boot-starter-parent", "acme-parent"),
+                "modules": STANDARD.replace("</project>", "<modules><module>orders</module></modules></project>"),
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(STANDARD, text)
+                self.assertTrue(self.job_added(text, "./mvnw test"))
+
+    def test_the_formatter_the_harness_adds_is_a_check_after_the_tests(self):
+        self.assertTrue(self.job_added(STANDARD, "./mvnw test", "--formatter"))
 
     def test_a_root_workflow_building_a_sibling_service_does_not_count(self):
         ci = "on: [pull_request]\njobs:\n  build:\n    steps:\n      - run: cd payments && ./mvnw -B verify\n"
