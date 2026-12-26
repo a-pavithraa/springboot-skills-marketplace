@@ -26,9 +26,10 @@ Do this while the assessment builds, before its findings draw your attention. St
 
 - What result should the user get? Work one example out by hand, then change one input to its edge: empty, absent, zero, the last allowed value. Does the code still agree with you?
 - What happens when a step fails, or runs twice? Work can be dropped without a trace: a message acknowledged before a bounded pool accepts it, a row marked done before the step it depends on.
+- Which two places should agree but don't: form and service, preview and save, docs and code?
 - What wrong result would today's tests accept?
 
-Report what you find in `found`. When only the team can say what the right result is, make it `unknown` and put the question to them in its `why`.
+When you find a mistake, search for the same one elsewhere. Report what you find in `found`. When only the team can say what the right result is, make it `unknown` and put the question to them in its `why`.
 
 ## Check the findings and write the conclusions
 
