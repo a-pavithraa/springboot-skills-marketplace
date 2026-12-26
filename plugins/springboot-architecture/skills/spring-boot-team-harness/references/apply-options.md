@@ -34,7 +34,7 @@ A first install leaves NullAway out unless `--nullaway` or `null-safety` in `--a
 
 ## Choosing a rule's level
 
-`src/test/resources/harness-rules.properties` holds the team's exceptions, one a line, in the module that has the harness. The first `baseline.py` run creates it when it finds a trade-off to ask about: H2 in the tests, tests without the migrations, a schema of their own for the tests, or email addresses in the logs, each at `warn` without a reason. A line the team wrote stays as it is, and a later run changes none. A rule the file doesn't name is `new-only`.
+`src/test/resources/harness-rules.properties` holds the team's exceptions, one a line, in the module that has the harness. The first `baseline.py` run creates it when it finds a trade-off to ask about: H2 in the tests, tests without the migrations, a schema of their own for the tests, or email addresses in the logs, each at `warn` without a reason. It writes the line on email addresses wherever `LogLeakCheck` is installed, since only the whole test suite shows whether one is logged. A line the team wrote stays as it is, and a later run changes none. A rule the file doesn't name is `new-only`.
 
 ```properties
 # <rule>=<level> <reason>

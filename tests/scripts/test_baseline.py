@@ -419,6 +419,16 @@ class AdoptionTests(unittest.TestCase):
         choices.write_text(choices.read_text(encoding="utf-8").replace("=warn", "=warn we accept it"), encoding="utf-8")
         self.assertNotIn("To decide with the team", self.baseline()[1])
 
+    def test_a_choices_file_saved_in_another_encoding_gets_its_lines_added(self):
+        self.found = {self.H2: ["pom.xml|h2|test-database"]}
+        choices = self.project / baseline.RULE_CHOICES
+        choices.parent.mkdir(parents=True)
+        line = "CodeRulesTests.a=warn caf\u00e9 rules".encode("cp1252")
+        choices.write_bytes(line + b"\r\n")
+        done, printed = self.baseline()
+        self.assertTrue(done, printed)
+        self.assertEqual(line + f"\r\n{self.H2}=warn\r\n".encode(), choices.read_bytes())
+
     def test_an_installation_from_before_the_questions_keeps_its_levels(self):
         self.found = {self.H2: ["pom.xml|h2|test-database"]}
         self.record(self.H2).parent.mkdir(parents=True)

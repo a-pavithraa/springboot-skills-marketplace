@@ -604,12 +604,13 @@ def ask_the_team(project: Path, adopted: bool) -> None:
     if log_checks and not adopted and EMAIL_IN_LOGS not in levels:
         found.append(EMAIL_IN_LOGS)
     if found:
-        text = file.read_bytes().decode("utf-8") if file.is_file() else CHOICES_HEADER
-        line_end = "\r\n" if "\r\n" in text else "\n"
-        text += "" if not text or text.endswith("\n") else line_end
+        # As bytes: a reason saved in another encoding stays as the team wrote it.
+        text = file.read_bytes() if file.is_file() else CHOICES_HEADER.encode()
+        line_end = b"\r\n" if b"\r\n" in text else b"\n"
+        text += b"" if not text or text.endswith(b"\n") else line_end
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes((text + "".join(f"{rule}=warn{line_end}" for rule in found)).encode("utf-8"))
-    lines = file.read_text(encoding="utf-8-sig").splitlines() if file.is_file() else []
+        file.write_bytes(text + b"".join(f"{rule}=warn".encode() + line_end for rule in found))
+    lines = file.read_text(encoding="utf-8-sig", errors="replace").splitlines() if file.is_file() else []
     undecided = [line.strip().removesuffix("=warn") for line in lines
                  if CHOICE.fullmatch(line) and line.strip().endswith("=warn")]
     if undecided:
