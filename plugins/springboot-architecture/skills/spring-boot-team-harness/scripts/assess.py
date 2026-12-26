@@ -191,6 +191,13 @@ FIXED_RULES = {
                                     "so make the listeners idempotent. If the retry or the staleness setting lives in "
                                     "a deployment file of this repository, cite that file as the guard; if it lives "
                                     "outside the repository, the verdict is unknown, saying where."),
+    "transaction-calls-async-method": ("A transaction starts background work before it commits",
+                                       "The @Async method runs on another thread, outside the transaction. It can "
+                                       "miss rows that aren't committed yet, and it runs even when the transaction "
+                                       "rolls back, so a mail goes out for a change that never happened. Publish an "
+                                       "event and do the work in an @Async @TransactionalEventListener, or, where "
+                                       "the method only stores work for later, call it without @Async so it commits "
+                                       "with the change."),
     "tests.cover": ("Background work to cover", "Methods of one module that run on another thread or a schedule and "
                     "that no test refers to. Find the test that proves each outcome, or write one that waits for it."),
     "tests.strengthen": ("Tests to strengthen", "Test methods of one module that assert little or nothing. Rewrite each "
@@ -446,6 +453,10 @@ def constant(source: str, name: str) -> str:
     return value.group(1).strip('"') if value else name
 
 
+# Read from the code, and wrong at runtime, so the agent must check them like the correctness rules.
+RUNTIME_SIGNALS = ("failed-events-never-retried", "transaction-calls-async-method")
+
+
 def rule_catalog() -> dict[str, dict]:
     """Every rule's title, area and reason: the harness's own rules from their .because text, and the fixed ones."""
     catalog = {}
@@ -464,7 +475,8 @@ def rule_catalog() -> dict[str, dict]:
                 "why": why[:1].upper() + why[1:] + ("" if why.endswith(".") or not why else ".")}
     for key, (title, why) in FIXED_RULES.items():
         area = ("null-safety" if key == "NullAway" else "modules" if key.startswith("ModuleBoundaries")
-                else "correctness" if key in ("ErrorProne", "failed-events-never-retried") else "tests" if key.startswith("test") else "comments")
+                else "correctness" if key == "ErrorProne" or key in RUNTIME_SIGNALS
+                else "tests" if key.startswith("test") else "comments")
         catalog[key] = {"title": title, "area": area, "why": why}
     return catalog
 
@@ -1509,6 +1521,61 @@ def async_signals(project: Path, base: str) -> list[dict]:
     return findings
 
 
+TRANSACTIONAL = re.compile(r"@Transactional\b(\s*\([^)]*\))?")
+NO_TRANSACTION = re.compile(r"readOnly\s*=\s*true|\b(?:NOT_SUPPORTED|NEVER|SUPPORTS)\b")
+TYPE = re.compile(r"((?:@[\w.]+(?:\([^)]*\))?\s*)*)(?:(?:public|final|abstract|sealed)\s+)*\bclass\s+(\w+)([^{]*)\{")
+
+
+def in_transaction(annotations: str) -> bool:
+    found = TRANSACTIONAL.search(annotations)
+    return bool(found) and not NO_TRANSACTION.search(found.group(1) or "")
+
+
+def transaction_signals(project: Path, base: str) -> list[dict]:
+    """A transaction that calls an @Async method, which can run before the commit and also after a rollback."""
+    sources = {source: JAVA_COMMENT.sub(lambda part: "\n" * part.group(0).count("\n"),
+                                        source.read_text(encoding="utf-8", errors="replace"))
+               for source in sorted((project / "src" / "main" / "java").rglob("*.java"))}
+    background = defaultdict(set)
+    for code in sources.values():
+        declared = TYPE.search(code) if "@Async" in code else None
+        if declared:
+            methods = {method.group(1) for method in METHOD.finditer(code) if re.search(r"@Async\b", method.group(0))}
+            for name in [declared.group(2), *re.findall(r"\w+", declared.group(3).partition("implements")[2])]:
+                background[name] |= methods
+    findings = []
+    for source, code in sources.items():
+        module = module_of_path(source, project, base)
+        if module is None:
+            continue
+        declared = TYPE.search(code) if "@Transactional" in code else None
+        if not declared:
+            continue
+        types = {name: kind for kind, name in re.findall(r"\b([A-Z]\w*)\s+(\w+)\s*[;,)]", code)}
+        called = {}
+        for method in METHOD.finditer(code):
+            own = TRANSACTIONAL.search(method.group(0))
+            if not in_transaction(method.group(0) if own else declared.group(1)):
+                continue
+            depth, end = 1, method.end()
+            while depth and end < len(code):
+                depth += {"{": 1, "}": -1}.get(code[end], 0)
+                end += 1
+            if "afterCommit" in code[method.end():end]:
+                continue
+            for call in re.finditer(r"\b(\w+)\.(\w+)\(", code[method.end():end]):
+                kind = types.get(call.group(1))
+                if call.group(2) in background.get(kind, ()):
+                    called.setdefault(kind, method.end() + call.start())
+        for kind, at in called.items():
+            line = code.count("\n", 0, at) + 1
+            lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+            findings.append({**signal("transaction-calls-async-method", module, source.relative_to(project).as_posix(),
+                                      line, f"{declared.group(2)} calls @Async methods of {kind} inside its transaction"),
+                             "area": "correctness", "excerpt": "\n".join(lines[max(0, line - 3):line + 2])})
+    return findings
+
+
 EVENT_REGISTRY = re.compile(r"spring-modulith-(?:starter|events)-(?:jdbc|jpa|mongodb|neo4j)\b")
 REGISTERED_LISTENER = re.compile(r"@(?:[\w.]+\.)?(?:ApplicationModuleListener|TransactionalEventListener)\b")
 RESUBMITTER = re.compile(r"\b(FailedEventPublications|IncompleteEventPublications)\b")
@@ -1626,7 +1693,7 @@ def test_counts(project: Path, base: str) -> dict[str, int]:
 def action_of(finding: dict) -> str:
     return ("fix" if finding["kind"] == "gate" or finding["rule"] in ("test-depends-on-order",
                                                                     "whole-application-repository-test",
-                                                                    "failed-events-never-retried")
+                                                                    *RUNTIME_SIGNALS)
             else "encode" if finding["rule"] == "constraint-comment"
             else "cover" if finding["rule"] == "async-code-without-test-reference"
             else "strengthen" if finding["area"] == "tests" else "prune")
@@ -4230,7 +4297,7 @@ def main():
         candidates = [] if args.judge else None
         comments, density = comment_signals(source, base, candidates)
         signals = (comments + test_signals(source, base) + async_signals(source, base)
-                   + event_retry_signals(source))
+                   + transaction_signals(source, base) + event_retry_signals(source))
         facts = {"boot_version": boot_version(source), "test_contexts": test_contexts(source),
                  "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
                      "*.java")), "tests": test_counts(source, base),

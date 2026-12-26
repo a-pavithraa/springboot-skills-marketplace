@@ -347,6 +347,65 @@ class SignalTests(unittest.TestCase):
         self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("tests", "cover"))
         self.assertEqual([item["action"] for item in assess.work_items(found)], ["cover"])
 
+    def runtime_findings(self, name: str, body: str) -> list[str]:
+        write(self.root, {f"src/main/java/com/acme/shop/orders/{name}.java": body})
+        return [finding["detail"].removeprefix("src/main/java/com/acme/shop/orders/")
+                for finding in assess.transaction_signals(self.root, BASE)]
+
+    MAILER = {"src/main/java/com/acme/shop/orders/OrderMail.java": """\
+            interface OrderMail {
+                void confirm(Order order);
+                void preview(Order order);
+            }
+            """, "src/main/java/com/acme/shop/orders/OrderMailImpl.java": """\
+            class OrderMailImpl implements OrderMail {
+                @Async
+                @Override
+                public void confirm(Order order) {}
+
+                @Override
+                public void preview(Order order) {}
+            }
+            """}
+
+    def orders(self, annotation: str, call: str, on_class: str = "") -> list[str]:
+        return self.runtime_findings("Orders", f"""\
+            {on_class}
+            class Orders {{
+                private final OrderMail mail;
+
+                {annotation}
+                public void place(Order order) {{
+                    if (order.isNew()) {{ repository.save(order); }}
+                    {call}
+                }}
+
+                public void other(Order order) {{}}
+            }}
+            """)
+
+    def test_a_transaction_that_calls_an_async_method_is_a_signal(self):
+        write(self.root, self.MAILER)
+        expected = ["Orders.java:8: Orders calls @Async methods of OrderMail inside its transaction"]
+        twice = "mail.confirm(order); mail.confirm(order);"
+        self.assertEqual(expected, self.orders("@Transactional", twice))
+        self.assertEqual(expected, self.orders('@Transactional(timeout = 5)', twice))
+        self.assertEqual(expected, self.orders("", twice, on_class="@Service @Transactional"))
+        found = assess.transaction_signals(self.root, BASE)
+        self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("correctness", "fix"))
+        self.assertEqual([entry["id"] for entry in assess.causes(found)], assess.must_check({"findings": found}))
+
+    def test_an_async_call_with_nothing_to_roll_back_or_after_the_commit_is_no_signal(self):
+        write(self.root, self.MAILER)
+        for annotation, call in (("", "mail.confirm(order);"), ("@Transactional", "mail.preview(order);"),
+                                 ("@Transactional(readOnly = true)", "mail.confirm(order);"),
+                                 ("@Transactional(propagation = Propagation.NOT_SUPPORTED)", "mail.confirm(order);"),
+                                 ("@Transactional", "// mail.confirm(order);"),
+                                 ("@Transactional", "register(new TransactionSynchronization() { public void afterCommit() "
+                                                    "{ mail.confirm(order); } });")):
+            with self.subTest(annotation=annotation, call=call):
+                self.assertEqual([], self.orders(annotation, call))
+
     REGISTRY = {"pom.xml": """\
         <project>
           <dependencies>
