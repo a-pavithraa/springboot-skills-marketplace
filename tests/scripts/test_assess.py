@@ -342,6 +342,23 @@ class SignalTests(unittest.TestCase):
             """})
         self.assertEqual(self.background_findings(), [])
 
+    def test_a_method_with_two_background_annotations_is_one_signal(self):
+        write(self.root, {"src/main/java/com/acme/shop/orders/Republisher.java": """\
+            class Republisher {
+                @Async
+                @EventListener(ApplicationStartedEvent.class)
+                void republish() {}
+
+                @Scheduled(cron = "0 0 * * * *")
+                void hourly() {}
+            }
+            """})
+        self.assertEqual(["Republisher.republish() runs @Async and @EventListener",
+                          "Republisher.hourly() runs @Scheduled"], self.background_findings())
+        path = "src/main/java/com/acme/shop/orders/Republisher.java"
+        self.assertEqual(assess.finding_id("async-code-without-test-reference", path, "Republisher.republish() runs @Async"),
+                         assess.async_signals(self.root, BASE)[0]["id"], "conclusions that name it still find it")
+
     def test_cover_is_the_action_for_background_work_without_a_test_reference(self):
         write(self.root, self.LISTENER)
         found = assess.async_signals(self.root, BASE)
@@ -770,6 +787,124 @@ class SignalTests(unittest.TestCase):
                  if finding["rule"] == "test-counts-the-whole-table"]
         self.assertEqual([detail.rsplit(": ", 1)[1] for detail in found],
                          ["OrderApiTests.countsEveryOrder()", "OrderApiTests.countsWithSql()"])
+
+    def unasserted(self) -> list[str]:
+        return [finding["detail"].split(": ")[1] for finding in assess.test_signals(self.root, BASE)
+                if finding["rule"] == "test-without-assertion"]
+
+    def test_an_assertion_belongs_to_the_test_that_makes_it(self):
+        write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": """\
+            class OrderTests {
+                static Stream<String> dates() { return Stream.of("today"); }
+
+                @ParameterizedTest
+                @MethodSource("dates")
+                void dates(String value) { assertThat(value).isNotEmpty(); }
+
+                static Stream<String> names() { assertThat(source).isNotNull(); return source.stream(); }
+
+                @ParameterizedTest
+                @MethodSource("names")
+                void names(String value) { service.save(value); }
+
+                @Test
+                void braceInAString() {
+                    request.header("frame", "x}");
+                    request.header("quote", "\\"}");
+                    request.header("close", '}');
+                    response.andExpect(status().isOk());
+                }
+
+                @Test
+                void braceInATextBlock() {
+                    send(\"\"\"
+                        } } \\\"\"\" }
+                        \"\"\");
+                    assertThat(reply).isNotNull();
+                }
+
+                @Test
+                void quoted() { logger.info("assertThat(x)"); }
+
+                @Test
+                void noCheck() { service.save(); }
+            }
+            """})
+        self.assertEqual(["OrderTests.names()", "OrderTests.quoted()", "OrderTests.noCheck()"], self.unasserted())
+
+    PAGES = {"src/test/java/com/acme/shop/ui/OrderPage.java": """\
+            class OrderPage extends Page {
+                void showsTotal(String total) { assertThat(text("total")).isEqualTo(total); }
+                void open() { browser.open("/orders"); }
+                void showsPaid() { showsTotal("0"); }
+            }
+            """, "src/test/java/com/acme/shop/ui/Page.java": """\
+            abstract class Page {
+                void hasTitle(String title) { assertEquals(title, browser.title()); }
+                void login() { browser.open("/login"); }
+            }
+            """, "src/test/java/com/acme/shop/ui/UiTest.java": """\
+            abstract class UiTest {
+                void loggedIn() { assertThat(session).isNotNull(); }
+                void clean() { database.clean(); }
+            }
+            """}
+
+    def ui_test(self, body: str) -> list[str]:
+        write(self.root, {**self.PAGES, "src/test/java/com/acme/shop/ui/OrderUiTests.java": f"""\
+            class OrderUiTests extends UiTest {{
+                private final OrderPage page = new OrderPage();
+
+                @Test
+                void test() {{ {body} }}
+            }}
+            """})
+        return self.unasserted()
+
+    def test_a_check_in_a_page_object_or_a_base_class_is_an_assertion(self):
+        for body in ('page.showsTotal("10");', "page.showsPaid();", 'page.hasTitle("Orders");', "loggedIn();",
+                     'OrderPage other = open(); other.showsTotal("10");', 'new OrderPage().showsTotal("10");'):
+            with self.subTest(body=body):
+                self.assertEqual([], self.ui_test(body))
+
+    def test_a_helper_elsewhere_that_checks_nothing_is_no_assertion(self):
+        for body in ("page.open();", "page.login();", "clean();", "menu.showsTotal(total);", "showsTotal(total);",
+                     'log("page.showsTotal(1)");'):
+            with self.subTest(body=body):
+                self.assertEqual(["OrderUiTests.test()"], self.ui_test(body))
+
+    def test_the_nearest_helper_decides_and_every_overload_must_check(self):
+        helpers = "void checked(int a) { assertTrue(ok); }\nvoid checked() { checked(1); }"
+        for more, body, flagged in (
+                ("void loggedIn() { log(); }", "loggedIn();", True), ("", "super.loggedIn();", False),
+                ("void both() { assertTrue(ok); }\nvoid both(int a) { run(a); }", "both(1);", True),
+                (helpers, "checked();", False), (helpers, "checked(1);", False),
+                ("void showsTotal(String t) { assertTrue(ok); }", "page.open(); menu.showsTotal(t);", False),
+                ("void open() { assertTrue(ok); }", "page.open();", True),
+                ("Totals totals(int a) { return t; }\nvoid add(int a) { assertTrue(ok); }", "totals(1).add(2);", False)):
+            with self.subTest(more=more, body=body):
+                write(self.root, {**self.PAGES, "src/test/java/com/acme/shop/ui/OrderUiTests.java": f"""\
+                    class OrderUiTests extends UiTest {{
+                        private final OrderPage page = new OrderPage();
+                        {more}
+
+                        @Test
+                        void test() {{ {body} }}
+                    }}
+                    """})
+                self.assertEqual(["OrderUiTests.test()"] if flagged else [], self.unasserted())
+
+    def test_a_long_text_block_does_not_stall_the_scan(self):
+        lines = " ".join(["row"] * 3) + "\n"
+        write(self.root, {"src/test/java/com/acme/shop/orders/LongTests.java":
+                          'class LongTests {\n    @Test\n    void loads() { load("""\n' + lines * 20000 + '""");\n    }\n}\n'})
+        started = time.perf_counter()
+        self.assertEqual(["LongTests.loads()"], self.unasserted())
+        self.assertLess(time.perf_counter() - started, 3)
+
+    def test_a_helper_class_whose_name_two_files_share_is_not_followed(self):
+        write(self.root, {"src/test/java/com/acme/shop/admin/OrderPage.java": "class OrderPage { void showsTotal(String t) {} }\n"})
+        self.assertEqual(["OrderUiTests.test()"], self.ui_test('page.showsTotal("10");'))
 
     def test_tests_that_assert_little_are_signals(self):
         write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": """            package com.acme.shop.orders;
@@ -1684,6 +1819,18 @@ class ApplyPanelTests(unittest.TestCase):
         checked = [{"id": guard, "verdict": "guarded", "why": "A Clock bean.", "where": "src/A.java",
                     "proved": "mvn test: 1 failure with it removed"},
                    {"id": wrong, "verdict": "false-positive", "why": "Flyway is set up.", "where": "pom.xml"}]
+        # An empty list is an answer, and isn't filled up; a missing one is.
+        bug = {"id": wrong, "verdict": "bug", "why": "It fails.", "where": "pom.xml"}
+        page = assess.render(report, {"checked": [checked[0], bug], "first": []})
+        self.assertNotIn('class="lead-card', page)
+        self.assertIn("No fixes recommended: 1 confirmed below, 1 ruled out.", page)
+        linked = {"id": "D-1", "title": "It fails", "verdict": "bug", "why": "w", "where": "pom.xml", "cause": wrong}
+        page = assess.render(report, {"checked": [checked[0], bug], "first": [], "found": [linked]})
+        self.assertIn("No fixes recommended: 1 confirmed below, 1 ruled out.", page)
+        clean = {**report, "findings": [], "work_items": []}
+        alone = {key: value for key, value in linked.items() if key != "cause"}
+        self.assertIn("No fixes recommended: 1 confirmed below.", assess.render(clean, {"first": [], "found": [alone]}))
+        self.assertIn('class="lead-card', assess.render(report, {"checked": [checked[0], bug]}))
         # The same verdict reaches every place a cause is offered: Fix first, What the agent checked, the cards.
         for first in ([], [{"item": guard, "why": "x"}, {"item": wrong, "why": "y"}]):
             page = assess.render(report, {"checked": checked, "first": first})
@@ -2015,7 +2162,9 @@ class FoundProblemTests(unittest.TestCase):
     def test_a_found_bug_that_isnt_ranked_is_listed_and_leads_when_nothing_is(self):
         page = self.page(self.conclusions([self.problem("D-1")], [self.cause]))
         self.assertIn('<details class="checked-item" id="D-1"', page)
-        self.assertIn('id="D-1"', self.page(self.conclusions([self.problem("D-1")])).split('id="checked"')[0])
+        unranked = self.conclusions([self.problem("D-1")])
+        del unranked["first"]
+        self.assertIn('id="D-1"', self.page(unranked).split('id="checked"')[0])
 
     def test_conclusions_about_one_ranked_problem_move_into_its_card(self):
         both = [{"title": title, "seen": "s", "why": "w", "evidence": evidence} for title, evidence in (
