@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -401,6 +402,7 @@ class SignalTests(unittest.TestCase):
                                  ("@Transactional(readOnly = true)", "mail.confirm(order);"),
                                  ("@Transactional(propagation = Propagation.NOT_SUPPORTED)", "mail.confirm(order);"),
                                  ("@Transactional", "// mail.confirm(order);"),
+                                 ("@Transactional", "audit.confirm(order);"),
                                  ("@Transactional", "register(new TransactionSynchronization() { public void afterCommit() "
                                                     "{ mail.confirm(order); } });")):
             with self.subTest(annotation=annotation, call=call):
@@ -428,8 +430,36 @@ class SignalTests(unittest.TestCase):
         self.listener("@Async @EventListener")
         self.assertEqual(expected, self.orders("", publish, on_class="@Transactional"))
         self.assertEqual(expected, self.orders("@Transactional", "var event = OrderPlaced.of(order); events.publishEvent(event);"))
+        self.assertEqual(expected, self.orders("@Transactional", "OrderPlaced placed = placed(order); events.publishEvent(placed);"))
         found = assess.transaction_signals(self.root, BASE)
         self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("correctness", "fix"))
+        self.assertEqual(expected, self.runtime_findings("Orders", """\
+            class Orders {
+                @Transactional
+                void forward(OrderPlaced placed) { events.publishEvent(placed); }
+            }
+            """))
+
+    def test_async_on_the_class_counts_for_each_of_its_methods(self):
+        write(self.root, {"src/main/java/com/acme/shop/orders/OrderMail.java": """\
+            @Service
+            @Async
+            class OrderMail {
+                public void confirm(Order order) {}
+
+                @EventListener
+                public void on(OrderPlaced event) {}
+            }
+            """})
+        self.assertEqual(["Orders.java:8: Orders calls @Async methods of OrderMail inside its transaction"],
+                         self.orders("@Transactional", "mail.confirm(order);"))
+        self.assertEqual(["OrderMail.java:6: OrderMail handles OrderPlaced in an @Async @EventListener, before Orders commits"],
+                         self.orders("@Transactional", "events.publishEvent(new OrderPlaced(order.id()));"))
+
+    def test_a_long_blank_line_does_not_stall_the_scan(self):
+        started = time.perf_counter()
+        self.assertEqual([], self.orders("@Transactional", " " * 1000 + "// far right"))
+        self.assertLess(time.perf_counter() - started, 1)
 
     def test_a_listener_class_is_one_signal_however_many_events_it_handles(self):
         write(self.root, {"src/main/java/com/acme/shop/orders/Mails.java": """\
@@ -466,6 +496,8 @@ class SignalTests(unittest.TestCase):
         for annotation, body in (("", publish), ("@Transactional(readOnly = true)", publish),
                                  ("@Transactional", "events.publishEvent(new OrderPaid(order.id()));"),
                                  ("@Transactional", "return new OrderPlaced(order.id());"),
+                                 ("@Transactional", "OrderPlaced placed = last(order); "
+                                                    "events.publishEvent(new OrderPaid(placed.id()));"),
                                  ("@Transactional", "// " + publish)):
             with self.subTest(annotation=annotation, body=body):
                 self.assertEqual([], self.orders(annotation, body))

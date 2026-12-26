@@ -193,11 +193,13 @@ FIXED_RULES = {
                                     "outside the repository, the verdict is unknown, saying where."),
     "background-work-before-commit": ("A transaction starts background work before it commits",
                                       "An @Async method runs on another thread, outside the transaction. It can miss "
-                                      "rows that aren't committed yet, and it runs even when the transaction rolls "
-                                      "back, so a mail goes out for a change that never happened. Publish an event "
-                                      "and do the work in an @Async @TransactionalEventListener, which waits for the "
-                                      "commit; an @EventListener doesn't. Where the method only stores work for "
-                                      "later, call it without @Async so it commits with the change."),
+                                      "rows that aren't committed yet, and it can run even when the transaction "
+                                      "rolls back, so a mail goes out for a change that never happened. Publish an "
+                                      "event and do the work in an @Async @TransactionalEventListener, which waits "
+                                      "for the commit; an @EventListener doesn't. It does nothing when the event is "
+                                      "published outside a transaction, so check every publisher first. Where the "
+                                      "method only stores work for later, call it without @Async so it commits with "
+                                      "the change."),
     "tests.cover": ("Background work to cover", "Methods of one module that run on another thread or a schedule and "
                     "that no test refers to. Find the test that proves each outcome, or write one that waits for it."),
     "tests.strengthen": ("Tests to strengthen", "Test methods of one module that assert little or nothing. Rewrite each "
@@ -1331,8 +1333,9 @@ ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|shou
                      r"\.check\s*\(")
 EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
+# The return type starts and ends with a character that is no space, or a long blank line takes seconds.
 METHOD = re.compile(r"^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|default)\s+)*"
-                    r"(?:<[^>]+>\s+)?[\w.<>\[\], ?]+\s+(\w+)\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
+                    r"(?:<[^>]+>\s+)?[\w.](?:[\w.<>\[\], ?]*[\w>\]])?\s+(\w+)\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
 SWALLOWED = re.compile(r"catch\s*\([^)]*\)\s*\{\s*(?://[^\n]*\s*)*\}")
 ANY_EXCEPTION = re.compile(r"assertThrows\(\s*(Exception|Throwable|RuntimeException)\.class|"
                            r"isInstanceOf\(\s*(Exception|Throwable|RuntimeException)\.class")
@@ -1534,6 +1537,15 @@ def in_transaction(annotations: str) -> bool:
     return bool(found) and not NO_TRANSACTION.search(found.group(1) or "")
 
 
+def published_events(method: str) -> list[str]:
+    """X for publishEvent(new X(...)) and publishEvent(X.of(...)), and the type of a variable it passes."""
+    passed = re.findall(r"\bpublishEvent\(\s*(?:new\s+)?([\w.]+)", method)
+    for variable in [name for name in passed if re.fullmatch(r"[a-z]\w*", name)]:
+        passed += re.findall(rf"\b([A-Z][\w.]*)(?:<[^;(){{}}]*>)?\s+{variable}\b", method)
+        passed += re.findall(rf"\b{variable}\s*=\s*(?:new\s+)?([\w.]+)", method)
+    return re.findall(r"\b[A-Z]\w*", " ".join(passed))
+
+
 def transaction_signals(project: Path, base: str) -> list[dict]:
     """A transaction that calls an @Async method, or publishes an event to an @Async @EventListener. Both can run
     before the commit, and also run after a rollback."""
@@ -1556,7 +1568,8 @@ def transaction_signals(project: Path, base: str) -> list[dict]:
     for source, code in sources.items():
         declared = TYPE.search(code) if "@Async" in code else None
         if declared:
-            asynchronous = [method for method in METHOD.finditer(code) if re.search(r"@Async\b", method.group(0))]
+            asynchronous = [method for method in METHOD.finditer(code)
+                            if re.search(r"@Async\b", declared.group(1) + method.group(0))]
             methods = {method.group(1) for method in asynchronous}
             for method in asynchronous:
                 listener = EVENT_LISTENER.search(method.group(0))
@@ -1588,9 +1601,8 @@ def transaction_signals(project: Path, base: str) -> list[dict]:
                 kind = types.get(call.group(1))
                 if call.group(2) in background.get(kind, ()):
                     called.setdefault(kind, method.end() + call.start())
-            if "publishEvent(" in body:
-                for name in re.findall(r"\b[A-Z]\w*", body):
-                    publishers.setdefault(name, declared.group(2))
+            for event in published_events(code[method.start():end]):
+                publishers.setdefault(event, declared.group(2))
         for kind, at in called.items():
             add(source, at, f"{declared.group(2)} calls @Async methods of {kind} inside its transaction")
     reported = set()
