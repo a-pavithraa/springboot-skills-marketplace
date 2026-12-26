@@ -159,6 +159,9 @@ tasks.withType(Test).configureEach {
         systemProperty "archunit.freeze.store.default.allowStoreCreation", "true"
         systemProperty "modulith.store.record", "true"
         systemProperty "harness.store.record", "true"
+        // One rule at a time, since the records share an index. As JVM arguments, which the parallel report above leaves out.
+        jvmArgs "-Djunit.jupiter.execution.parallel.mode.default=same_thread",
+                "-Djunit.jupiter.execution.parallel.mode.classes.default=same_thread"
     }
     // The failure messages say how to fix each rule, so they must reach the console, also under -q.
     testLogging {

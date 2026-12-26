@@ -2,7 +2,7 @@
 """Make an existing project's build pass under the harness without hiding new problems.
 
 Usage:
-    python3 baseline.py <project-dir> [--dry-run]
+    python3 baseline.py <project-dir> [--dry-run | --adopt]
 
 Run it after apply_harness.py and the one-time formatting commit. It runs ./mvnw, or ./gradlew on a Gradle build. It holds new code to the gates and records what
 already fails:
@@ -23,6 +23,11 @@ already fails:
   callee. New violations fail; a fixed one drops out the next time the test runs. Without the record, every
   violation fails. A rerun adds nothing to the record: a violation that is new since then fails it.
 
+A run that stops leaves the records as they were. The first one that finishes also puts the trade-offs it finds, such as
+H2 in the tests, to the team: a line at warn, without a reason, in src/test/resources/harness-rules.properties. A later
+run records only what an update added, changes no level, and marks nothing for NullAway unless its version or the
+packages it checks changed. --adopt starts over and accepts what every rule finds today.
+
 A build can pass without running a test. So the rules that ran are read from the reports this run wrote, and one that
 is missing stops the script. They are listed in target/harness-rules-ran.txt (build/ on Gradle).
 """
@@ -31,6 +36,7 @@ import argparse
 import contextlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
@@ -65,11 +71,27 @@ RECORD_FLAG = "modulith.store.record=true"
 # The recording steps build code the formatter hasn't run on yet (the harness's own tests, the @NullUnmarked marks);
 # a format check bound to compile or test would fail them before anything is recorded. main() formats at the end.
 SKIP_FORMAT_CHECK = ("-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true")
+# The rules write their records one after the other: ArchUnit's share an index. Not parallel.enabled=false, which would
+# tell the two test-lock rules that the project's tests take turns.
+ONE_AT_A_TIME = ("-Djunit.jupiter.execution.parallel.mode.default=same_thread",
+                 "-Djunit.jupiter.execution.parallel.mode.classes.default=same_thread")
+ARCHUNIT_STORE = "src/test/resources/archunit_store"
 MODULITH_STORE = "src/test/resources/modulith_store"
 HARNESS_STORE = "src/test/resources/harness_store"
+# In HARNESS_STORE, without .txt: it holds what NullAway checked, not problems.
+NULL_CHECKS = "NullAway"
+NULL_CHECK = re.compile(r"nullaway\.version>([^<]+)|nullaway:nullaway:([\w.${}-]+)|harness\.base-package>([^<]+)"
+                        r"|NullAway:((?:AnnotatedPackages|OnlyNullMarked)\W+[\w.${}-]+)")
 # The levels the team chose, one "<rule>=<level> <reason>" a line. BuildSetupTests fails on a line it can't read.
 RULE_CHOICES = "src/test/resources/harness-rules.properties"
 CHOICE = re.compile(r"([A-Za-z0-9]+\.[A-Za-z0-9-]+)=(error|new-only|warn)(?: .*)?")
+CHOICES_HEADER = """# The team's exceptions to the harness's rules: <rule>=<level> <reason>, with the level error, new-only or warn.
+# A line at warn without a reason is a question the team still has to answer.
+"""
+# What a team may mean to keep, and says so with a reason.
+TRADE_OFFS = ("BuildSetupTests.testsRunOnTheProductionDatabase", "BuildSetupTests.testsRunTheMigrations",
+              "BuildSetupTests.schemaComesFromMigrations")
+EMAIL_IN_LOGS = "LogLeakCheck.email-address"
 BOUNDARY_RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries"
 # The rules the last run checked, one a line, in the build folder.
 RULES_RAN = "harness-rules-ran.txt"
@@ -458,7 +480,7 @@ def steps(project: Path) -> dict[str, tuple[str, ...]]:
     return {"compile": ("compile", *SKIP_FORMAT_CHECK),
             "rules": ("test", "-Dtest=" + ",".join(recording_tests(project)),
                       "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dharness.store.record=true",
-                      "-Dsurefire.failIfNoSpecifiedTests=false",
+                      *ONE_AT_A_TIME, "-Dsurefire.failIfNoSpecifiedTests=false",
                       *SKIP_FORMAT_CHECK),
             "modules": ("test", "-Dtest=ModuleBoundariesTests", "-Dsurefire.failIfNoSpecifiedTests=false",
                         *SKIP_FORMAT_CHECK, *record_modules)}
@@ -482,7 +504,8 @@ def record_module_violations(project: Path) -> set[str]:
     if code != 0:
         sys.exit(failure(project, "ModuleBoundariesTests failed while recording today's module-boundary violations."
                          + (f" A rerun adds none to {MODULITH_STORE}: fix the new ones. If the team accepts all of "
-                            "today's, or a harness update added the check, delete that file and run this again."
+                            "today's, or a harness update added the check, delete that file and run this again, or "
+                            "accept what every rule finds with --adopt."
                             if rerun else ""), output))
     ran = checked(project, [BOUNDARY_TEST.removesuffix(".java")], before, output)
     count = len(store.read_text(encoding="utf-8").splitlines()) if store.exists() else 0
@@ -500,8 +523,10 @@ def record_rule_violations(project: Path) -> set[str]:
     code, output = build(project, *steps(project)["rules"])
     unrecorded = never_recorded_failures(output, choices(project)) if code != 0 else []
     if code != 0 and not unrecorded:
-        sys.exit(failure(project, "the rule tests failed while recording today's violations. A rule recorded before "
-                         "takes no new ones: fix those.", output))
+        new = sorted({f"{match[1] or match[3]}.{match[2] or match[4]}" for match in FAILED_RULE.finditer(output)})
+        sys.exit(failure(project, "the rule tests failed while recording today's violations"
+                         + (f": {', '.join(new)}" if new else "") + ". A rule recorded before takes no new ones: fix "
+                         "those. If the team accepts everything there is today, run this with --adopt.", output))
     ran = checked(project, recording_tests(project), before, output)
     if unrecorded:
         print(f"Not recorded (fix these): {', '.join(unrecorded)}")
@@ -518,17 +543,82 @@ def record_rule_violations(project: Path) -> set[str]:
     return ran
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("project")
-    parser.add_argument("--dry-run", action="store_true", help="Report the classes NullAway rejects without changing them")
-    args = parser.parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")
-    project = Path(args.project).resolve()
-    ran_file = build_folder(project) / RULES_RAN
-    if not args.dry_run:
-        ran_file.unlink(missing_ok=True)
+def records(project: Path) -> dict[Path, bytes]:
+    """Every file baseline.py records in, with its content. A project that has none was never adopted."""
+    stores = [project / store for store in (ARCHUNIT_STORE, HARNESS_STORE, MODULITH_STORE)]
+    return {path: path.read_bytes() for store in stores for path in (store, *store.rglob("*")) if path.is_file()}
 
+
+def remove_records(project: Path) -> None:
+    for store in (ARCHUNIT_STORE, HARNESS_STORE):
+        shutil.rmtree(project / store, ignore_errors=True)
+    (project / MODULITH_STORE).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def all_or_nothing(project: Path, keep_partial: bool):
+    """The records as they were when the block stops: half of them would make the next run an update of an adoption
+    that never finished."""
+    before = records(project)
+    try:
+        yield
+    except BaseException:
+        if not keep_partial:
+            remove_records(project)
+            for path, content in before.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+        raise
+
+
+def null_checks(project: Path) -> str:
+    """What decides which null errors the build finds: NullAway's version and the packages it checks. "" without it."""
+    build_file = project / ("gradle/harness.gradle" if gradle_build_file(project) else "pom.xml")
+    text = build_file.read_text(encoding="utf-8", errors="replace") if build_file.is_file() else ""
+    return " ".join(sorted({"".join(found) for found in NULL_CHECK.findall(text)})) if "NullAway:" in text else ""
+
+
+def recorded_null_checks(project: Path) -> str:
+    record = project / HARNESS_STORE / NULL_CHECKS
+    return record.read_text(encoding="utf-8").strip() if record.is_file() else ""
+
+
+def ask_the_team(project: Path, adopted: bool) -> None:
+    """Puts the trade-offs to the team. A first adoption sets each it finds to warn, without a reason, which keeps it an
+    open question; a later run changes no level."""
+    levels, found = choices(project), []
+    for rule in TRADE_OFFS:
+        record = project / HARNESS_STORE / f"{rule}.txt"
+        problems = record.read_text(encoding="utf-8").splitlines() if record.is_file() else []
+        # Only the tests' schema is a trade-off: Hibernate changing the production schema is a mistake.
+        if problems and rule not in levels and (not rule.endswith(".schemaComesFromMigrations")
+                                                or all(problem.startswith("src/test/") for problem in problems)):
+            found.append(rule)
+    if adopted:
+        if found:
+            print(f"Recorded, and the team can accept them with a reason in {RULE_CHOICES}, at warn: {', '.join(found)}")
+        return
+    log_checks = any("RuleChoices" in path.read_text(encoding="utf-8", errors="replace")
+                     for path in (project / "src" / "test").rglob("LogLeakCheck.java"))
+    if log_checks and EMAIL_IN_LOGS not in levels:
+        found.append(EMAIL_IN_LOGS)
+    if found:
+        file = project / RULE_CHOICES
+        text = file.read_bytes().decode("utf-8") if file.is_file() else CHOICES_HEADER
+        line_end = "\r\n" if "\r\n" in text else "\n"
+        text += "" if not text or text.endswith("\n") else line_end
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes((text + "".join(f"{rule}=warn{line_end}" for rule in found)).encode("utf-8"))
+        print(f"To decide with the team: accept each in {RULE_CHOICES} by adding a reason, or fix it and delete its line.")
+        for rule in found:
+            print(f"  {rule}")
+    if log_checks:
+        print("Log leaks aren't checked yet: they show when the whole test suite runs. A credential in the logs fails it.")
+
+
+def mark_null_errors(project: Path, dry_run: bool) -> None:
+    """Marks what NullAway rejects, once: code that fails under a check that ran before is new, and stops."""
+    checked_before = null_checks(project) and recorded_null_checks(project) == null_checks(project)
     # A mark goes on each method or constructor with an error, so the rest of its class stays checked. An error
     # outside a method, or one a method mark didn't silence, marks the class on the next round.
     marked: dict[Path, list[str]] = {}
@@ -540,34 +630,65 @@ def main():
         errors = {**{path: lines[0] for path, lines in found.items()}, **errors}
         if code == 0 or not found:
             break
+        if checked_before and not dry_run:
+            sys.exit("ERROR: NullAway rejects code that is new since this ran before:\n" + "\n".join(
+                f"  {shown(path, project)}:{masked(line)}" for path in sorted(found) for line in found[path])
+                + "\nAdd @Nullable where null is meant and handle it. @NullUnmarked is for code older than the harness.")
         progress = False
         for path in sorted(found):
             with path.open(encoding="utf-8", newline="") as source:
                 marks = mark_errors(source.read(), [int(error.split(":")[0]) for error in found[path]])
             if marks is None:
                 continue
-            if not args.dry_run:
+            if not dry_run:
                 path.write_text(marks.source, encoding="utf-8", newline="")
             marked[path] = ["class"] if "class" in marks.names else [*marked.get(path, []), *marks.names]
             progress = True
-        if args.dry_run:
+        if dry_run:
             break
         if not progress:
             sys.exit("ERROR: NullAway still fails in classes that are already marked:\n"
                      + "\n".join(f"  {path}" for path in sorted(found)))
 
-    print(marks_summary(marked, project, "would mark" if args.dry_run else "marked"))
+    print(marks_summary(marked, project, "would mark" if dry_run else "marked"))
     # Why each file was marked, for whoever settles it later: the mark itself says nothing.
     if marked:
         print("NullAway: first error per file")
         for path in sorted(marked):
             print(f"  {shown(path, project)}:{masked(errors.get(path, '?: not reported'))}")
-    if args.dry_run:
+    if dry_run:
         return
     if code != 0:
         sys.exit(failure(project, "the project still doesn't compile, for reasons other than NullAway.", output))
 
-    ran = record_rule_violations(project) | record_module_violations(project)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("project")
+    parser.add_argument("--dry-run", action="store_true", help="Report the classes NullAway rejects without changing them")
+    parser.add_argument("--adopt", action="store_true", help="Forget the records and accept everything the rules find "
+                                                             "today, as on the first run. For the team to decide")
+    parser.add_argument("--keep-partial", action="store_true", help="Leave what was recorded when a step fails. For "
+                                                                    "assess.py, which reports it")
+    args = parser.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+    project = Path(args.project).resolve()
+    ran_file = build_folder(project) / RULES_RAN
+    if args.dry_run:
+        mark_null_errors(project, dry_run=True)
+        return
+    ran_file.unlink(missing_ok=True)
+    with all_or_nothing(project, args.keep_partial):
+        if args.adopt:
+            remove_records(project)
+        adopted = bool(records(project))
+        mark_null_errors(project, dry_run=False)
+        ran = record_rule_violations(project) | record_module_violations(project)
+        if null_checks(project):
+            record = project / HARNESS_STORE / NULL_CHECKS
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(null_checks(project) + "\n", encoding="utf-8", newline="")
+        ask_the_team(project, adopted)
     goal = format_goal(project)
     wrapper, verify = wrapper_and_verify(project)
     code, output = build(project, goal) if goal else (0, "")
@@ -577,7 +698,8 @@ def main():
                          "commit.", output))
     ran_file.parent.mkdir(exist_ok=True)
     ran_file.write_text("".join(rule + "\n" for rule in sorted(ran)), encoding="utf-8")
-    print(f"\nNext: {verify}, then commit the marked classes, archunit_store, harness_store and modulith_store.")
+    print(f"\nNext: {verify}, then commit the marked classes, archunit_store, harness_store, modulith_store and "
+          "harness-rules.properties.")
 
 
 if __name__ == "__main__":

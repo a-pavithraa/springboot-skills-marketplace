@@ -1721,9 +1721,12 @@ class PartialInstallCheckTests(unittest.TestCase):
             def run(command, *_):
                 if "baseline.py" in " ".join(command):
                     case = '<testcase classname="com.acme.BuildSetupTests" name="{}"/>'.format
+                    self.assertIn("--keep-partial", command)
                     write(root, {"target/harness-rules-ran.txt": "BuildSetupTests.a\nCodeRulesTests.one\n",
+                                 assess.RULE_CHOICES: "BuildSetupTests.a=warn\n",
                                  report.relative_to(root).as_posix(): f"<testsuite>{case('a')}{case('b')}</testsuite>"})
                 elif "-B" in command and follow_up:
+                    self.assertFalse((root / assess.RULE_CHOICES).exists(), "a rule at warn would hide what it finds")
                     report.write_text("<testsuite>" + "".join(
                         f'<testcase classname="com.acme.BuildSetupTests" name="{name}">{inner}</testcase>'
                         for name, inner in follow_up.items()) + "</testsuite><!-- again -->", encoding="utf-8")

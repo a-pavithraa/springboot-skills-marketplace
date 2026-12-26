@@ -243,8 +243,10 @@ class GuardHookTests(unittest.TestCase):
                         "./mvnw verify -Darchunit.freeze.refreeze=true",
                         "./mvnw test -Dtest=ModuleBoundariesTests -Dmodulith.store.record=true",
                         "./mvnw test -Dtest=BuildSetupTests -Dharness.store.record=true",
-                        "./gradlew harnessCheck -Pharness.record=true"):
+                        "./gradlew harnessCheck -Pharness.record=true",
+                        "python3 ~/skills/scripts/baseline.py . --adopt", "baseline.py --adopt ."):
             self.assertEqual(self.bash(command).refused, True, command)
+        self.assertEqual(self.bash("python3 scripts/baseline.py .").refused, False)
 
     def test_blocks_gate_runs_that_skip_tests_or_checks(self):
         for command in ("./mvnw verify -DskipTests", "./mvnw -B verify -Dmaven.test.skip=true",

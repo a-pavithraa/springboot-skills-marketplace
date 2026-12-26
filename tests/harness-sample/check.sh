@@ -2870,12 +2870,17 @@ if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked @Null
   && grep -q "recorded 1 module-boundary violations" baseline.log; then
   pass "baseline.py: marks the legacy method and records the legacy violations"
 else fail "baseline.py failed"; tail -30 baseline.log; fi
+rules=src/test/resources/harness-rules.properties
+if grep -q "To decide with the team" baseline.log && [ "$(grep -v '^#' $rules)" = \
+  "$(printf '%s=warn\n' BuildSetupTests.testsRunOnTheProductionDatabase LogLeakCheck.email-address)" ]; then
+  pass "baseline.py: asks the team about H2 in the tests and email addresses in the logs"
+else fail "baseline.py: the questions for the team are wrong"; cat $rules baseline.log; fi
 rm -f baseline.log
 problems=src/test/resources/harness_store
 keys=$problems/ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent.txt
 if [ "$(cat $problems/*.txt)" = "pom.xml|h2|test-database
 src/main/resources/application.properties|spring.aplication.name|undefined
-src/main/resources/application.properties|actuator env|public-port" ] && [ "$(ls $problems | wc -l)" -eq 13 ]; then
+src/main/resources/application.properties|actuator env|public-port" ] && [ "$(ls $problems/*.txt | wc -l)" -eq 13 ]; then
   pass "baseline.py: records the build and configuration problems, and the rules that found none"
 else fail "baseline.py: the build and configuration record is wrong"; head -50 $problems/*; fi
 if "$MVN" -B verify > out.log 2>&1; then pass "baseline: verify passes on the legacy code"
@@ -2888,9 +2893,17 @@ if grep -qx CodeRulesTests.timeComesFromAClock target/harness-rules-ran.txt \
 else fail "baseline.py: the list of checked rules is wrong"; cat target/harness-rules-ran.txt; fi
 mkdir -p .mvn && printf '%s\n' -DskipTests >> .mvn/maven.config
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline.py: passed a build that skips its tests, on old records"
-elif grep -q "didn't run, so nothing shows what they would find" baseline.log && [ ! -f target/harness-rules-ran.txt ]; then
+elif grep -q "didn't run, so nothing shows what they would find" baseline.log && [ ! -f target/harness-rules-ran.txt ] \
+  && [ -z "$(git status --porcelain src/test/resources)" ]; then
   pass "baseline.py: a build that skips its tests proves nothing, whatever is already recorded"
 else fail "baseline.py: a build that skips its tests failed for another reason"; tail -30 baseline.log; fi
+rm -f baseline.log
+reset
+null_return catalog Newer
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun marked new code @NullUnmarked"
+elif grep -q "NullAway rejects code that is new" baseline.log && ! grep -rq NullUnmarked src/main/java/com/acme/shop/catalog/Newer.java; then
+  pass "baseline: a rerun marks no new code @NullUnmarked"
+else fail "baseline: a rerun failed for another reason"; tail -30 baseline.log; fi
 rm -f baseline.log
 reset
 base=$(git rev-parse HEAD)
@@ -2931,7 +2944,6 @@ perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discoun
 expect_failure "baseline: a new boundary violation still fails" '1 module-boundary violations are new' \
   test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
 # What the team decides about a rule, in harness-rules.properties.
-rules=src/test/resources/harness-rules.properties
 three=-Dtest=CodeRulesTests,ConfigurationKeysTests,ModuleBoundariesTests,BuildSetupTests
 printf '%s=error\n' CodeRulesTests.codeLogsInsteadOfPrinting ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent \
   ModuleBoundariesTests.modulesRespectTheirBoundaries > $rules
@@ -2988,11 +3000,14 @@ expect_failures test -Dtest=BuildSetupTests,DesignRulesTests -Dsurefire.failIfNo
     'DesignRulesTests.exceptionsAreUnchecked.*harness-rules.properties, line 1' \
   "choices: names a rule that isn't installed, also one without a record" 'harness: LogLeakCheck.jwt is set in harness-rules'
 # The first rerun finds the recorded violation fixed and another in its place; the second starts from an empty record.
+# Neither changes the record it stopped on.
 perl -pi -e 's|Discounts\.percent\(\)|Discounts.cap()|' src/main/java/com/acme/shop/orders/Orders.java
 for record in "a record of older ones" "an empty record"; do
+  [ "$record" = "an empty record" ] && : > src/test/resources/modulith_store
+  before=$(cat src/test/resources/modulith_store)
   if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun accepted a new boundary violation into $record"
   elif grep -q '1 module-boundary violations are new' baseline.log && [ -f src/test/resources/modulith_store ] \
-    && [ ! -s src/test/resources/modulith_store ]; then pass "baseline: a rerun adds no new boundary violation to $record"
+    && [ "$(cat src/test/resources/modulith_store)" = "$before" ]; then pass "baseline: a rerun adds no new boundary violation to $record"
   else fail "baseline: a rerun failed for another reason"; tail -30 baseline.log; fi
 done
 rm -f baseline.log
