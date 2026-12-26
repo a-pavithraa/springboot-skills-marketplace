@@ -2858,6 +2858,16 @@ perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discoun
   src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "baseline: a new boundary violation still fails" '1 module-boundary violations are new' \
   test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
+# The first rerun finds the recorded violation fixed and another in its place; the second starts from an empty record.
+perl -pi -e 's|Discounts\.percent\(\)|Discounts.cap()|' src/main/java/com/acme/shop/orders/Orders.java
+for record in "a record of older ones" "an empty record"; do
+  if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun accepted a new boundary violation into $record"
+  elif grep -q '1 module-boundary violations are new' baseline.log && [ -f src/test/resources/modulith_store ] \
+    && [ ! -s src/test/resources/modulith_store ]; then pass "baseline: a rerun adds no new boundary violation to $record"
+  else fail "baseline: a rerun failed for another reason"; tail -30 baseline.log; fi
+done
+rm -f baseline.log
+reset
 
 record=$(git ls-files src/test/resources/archunit_store | grep -v stored.rules | sed -n 1p)
 echo "Method <com.acme.shop.orders.Orders.total(java.lang.String, int)> calls System.out" >> "$record"

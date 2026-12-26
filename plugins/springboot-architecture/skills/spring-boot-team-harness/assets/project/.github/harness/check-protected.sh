@@ -9,7 +9,7 @@
 #
 # A pull request fails when it:
 #   - adds lines or files to src/test/resources/archunit_store (removing fixed violations is fine)
-#   - adds lines to src/test/resources/modulith_store, or creates it (removing fixed violations is fine)
+#   - adds lines to src/test/resources/modulith_store (removing fixed violations is fine)
 #   - widens a module's boundary rules in package-info.java: adds to allowedDependencies, removes it, or changes
 #     @ApplicationModule otherwise (removing entries from allowedDependencies is fine)
 #   - changes archunit.properties
@@ -121,9 +121,7 @@ while IFS=$'\t' read -r status path; do
         problem "$path" "adds entries to the ArchUnit freeze record, which accepts new violations. Fix them instead."
       fi ;;
     */modulith_store | modulith_store)
-      if [ "$status" = A ]; then
-        problem "$path" "records module-boundary violations as accepted. Fix the violation instead."
-      elif [ "$status" = M ] && [ "$(git diff --numstat "$base"...HEAD -- "$path" | cut -f1)" != 0 ]; then
+      if [ "$status" != D ] && [ "$(git diff --numstat "$base"...HEAD -- "$path" | cut -f1)" != 0 ]; then
         problem "$path" "adds entries to the module-boundary record, which accepts new violations. Fix them instead."
       fi ;;
     */package-info.java)

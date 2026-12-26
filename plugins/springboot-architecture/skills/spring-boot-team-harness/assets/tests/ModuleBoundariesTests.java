@@ -33,7 +33,7 @@ import org.springframework.modulith.core.NamedInterface;
  * interfaces that publish a module's layers instead of a capability.
  *
  * <p>Violations recorded in {@code src/test/resources/modulith_store} are older than the harness and tolerated. Only
- * the harness's baseline.py adds to that record; a fixed violation drops out of it on the next run of this test.
+ * the harness's baseline.py writes that record, once; a fixed violation drops out of it on the next run of this test.
  * Without the record, every violation fails.
  */
 class ModuleBoundariesTests {
@@ -45,7 +45,7 @@ class ModuleBoundariesTests {
     @Test
     void modulesRespectTheirBoundaries() throws IOException {
         var violations = violations(ApplicationModules.of({{APP_CLASS}}.class));
-        if (Boolean.getBoolean("modulith.store.record")) {
+        if (Boolean.getBoolean("modulith.store.record") && Files.notExists(STORE)) {
             write(violations.keySet());
             return;
         }
@@ -244,13 +244,10 @@ class ModuleBoundariesTests {
         }
     }
 
+    // An empty record stays: it tells a rerun of baseline.py that the older violations were already taken.
     private static void write(Set<String> keys) throws IOException {
-        if (keys.isEmpty()) {
-            Files.deleteIfExists(STORE);
-            return;
-        }
         Files.createDirectories(STORE.getParent());
-        Files.writeString(STORE, keys.stream().sorted().collect(Collectors.joining("\n", "", "\n")));
+        Files.writeString(STORE, keys.stream().sorted().map(key -> key + "\n").collect(Collectors.joining()));
     }
 
     // verify() lets other modules use any type a published class names in a public signature, so a public

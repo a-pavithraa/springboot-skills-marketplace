@@ -18,7 +18,7 @@ already fails:
   module-boundary violations to src/test/resources/modulith_store, one per line. Each is keyed by what it is, not
   where: a cycle by its modules, a disallowed dependency by its two modules, an internal-type access by caller and
   callee. New violations fail; a fixed one drops out the next time the test runs. Without the record, every
-  violation fails. A rerun records only the violations still present.
+  violation fails. A rerun adds nothing to the record: a violation that is new since then fails it.
 """
 
 import argparse
@@ -347,17 +347,19 @@ def unrecorded_violations(output: str) -> list[tuple[str, str]]:
 def steps(project: Path) -> dict[str, tuple[str, ...]]:
     """The build arguments for each step. gradle/harness.gradle turns -Pharness.record=true into both record flags,
     since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date."""
+    record_modules = () if (project / MODULITH_STORE).exists() else (
+        "-Pharness.record=true" if gradle_build_file(project) else f"-D{RECORD_FLAG}",)
     if gradle_build_file(project):
         return {"compile": ("compileJava",),
                 "rules": ("test", "--rerun", "--tests", "*.CodeRulesTests", "--tests", "*.DesignRulesTests", "--tests", "*.UnusedCodeTests",
                           "-Pharness.record=true"),
-                "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", "-Pharness.record=true")}
+                "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", *record_modules)}
     return {"compile": ("compile", *SKIP_FORMAT_CHECK),
             "rules": ("test", "-Dtest=CodeRulesTests,DesignRulesTests,UnusedCodeTests",
                       "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dsurefire.failIfNoSpecifiedTests=false",
                       *SKIP_FORMAT_CHECK),
-            "modules": ("test", "-Dtest=ModuleBoundariesTests", f"-D{RECORD_FLAG}",
-                        "-Dsurefire.failIfNoSpecifiedTests=false", *SKIP_FORMAT_CHECK)}
+            "modules": ("test", "-Dtest=ModuleBoundariesTests", "-Dsurefire.failIfNoSpecifiedTests=false",
+                        *SKIP_FORMAT_CHECK, *record_modules)}
 
 
 def wrapper_and_verify(project: Path) -> tuple[str, str]:
@@ -367,11 +369,14 @@ def wrapper_and_verify(project: Path) -> tuple[str, str]:
 def record_module_violations(project: Path):
     if not any((project / "src" / "test").rglob(BOUNDARY_TEST)):
         return
+    store = project / MODULITH_STORE
+    rerun = store.exists()
     code, output = build(project, *steps(project)["modules"])
     if code != 0:
-        sys.exit(failure(project, "ModuleBoundariesTests failed while recording today's module-boundary violations.",
-                         output))
-    store = project / MODULITH_STORE
+        sys.exit(failure(project, "ModuleBoundariesTests failed while recording today's module-boundary violations."
+                         + (f" A rerun adds none to {MODULITH_STORE}: fix the new ones. If the team accepts all of "
+                            "today's, or a harness update added the check, delete that file and run this again."
+                            if rerun else ""), output))
     count = len(store.read_text(encoding="utf-8").splitlines()) if store.exists() else 0
     print(f"Spring Modulith: recorded {count} module-boundary violations in {MODULITH_STORE}")
 
