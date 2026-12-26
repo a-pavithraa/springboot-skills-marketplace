@@ -214,7 +214,9 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
             root().detachAppender(this);
             stop();
             synchronized (tolerated) {
-                tolerated.forEach(RuleChoices::warn);
+                // Also a kind that found nothing, which clears what an earlier run reported.
+                SENSITIVE.stream().map(Kind::rule).filter(RuleChoices::warns)
+                        .forEach(rule -> RuleChoices.warn(rule, tolerated.getOrDefault(rule, Set.of())));
             }
             synchronized (leaks) {
                 if (!leaks.isEmpty()) {

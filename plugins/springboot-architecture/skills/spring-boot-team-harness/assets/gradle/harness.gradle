@@ -155,6 +155,20 @@ tasks.withType(Test).configureEach {
     systemProperty "harness.buildFile", "{{BUILD_FILE}}"
     systemProperty "harness.declaredDependencies", declaredReport.get().asFile.absolutePath
     systemProperty "harness.testForks", testForksReport.get().asFile.absolutePath
+    // What rules at warn found. Gradle hides the output of a passing test, so print the headings after the run. A folder
+    // per task, as a declared output: a run from the build cache then brings its own warnings.
+    def warnings = layout.buildDirectory.dir("harness-warnings/${name}")
+    outputs.dir(warnings)
+    systemProperty "harness.warnings", warnings.get().asFile.absolutePath
+    doLast {
+        (warnings.get().asFile.listFiles() ?: []).sort().each { file ->
+            def lines = file.readLines("UTF-8")
+            logger.warn("[WARNING] harness: ${lines[0]}")
+            if (lines.size() > 1 && System.getenv("GITHUB_STEP_SUMMARY")) {
+                println "::warning title=Team harness::${lines[0]}"
+            }
+        }
+    }
     if (recordViolations.get()) {
         systemProperty "archunit.freeze.store.default.allowStoreCreation", "true"
         systemProperty "modulith.store.record", "true"
