@@ -414,6 +414,7 @@ class IntegrityCheckTests(unittest.TestCase):
     def test_removing_fixed_violations_from_the_module_boundary_record_passes(self):
         self.assertEqual(self.check({"src/test/resources/modulith_store": "cycle|catalog,orders\n"}).returncode, 0)
         self.assertEqual(self.check({"src/test/resources/modulith_store": None}).returncode, 0)
+        self.assertEqual(self.check({"backend/src/test/resources/modulith_store": ""}).returncode, 0, "nothing found")
 
     def test_each_protected_change_fails(self):
         cases = {"src/test/resources/archunit_store/abc": "A uses B\nC uses D\nE uses F\n",
