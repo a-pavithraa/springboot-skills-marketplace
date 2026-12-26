@@ -347,17 +347,19 @@ def unrecorded_violations(output: str) -> list[tuple[str, str]]:
 def steps(project: Path) -> dict[str, tuple[str, ...]]:
     """The build arguments for each step. gradle/harness.gradle turns -Pharness.record=true into both record flags,
     since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date."""
+    record_modules = () if (project / MODULITH_STORE).exists() else (
+        "-Pharness.record=true" if gradle_build_file(project) else f"-D{RECORD_FLAG}",)
     if gradle_build_file(project):
         return {"compile": ("compileJava",),
                 "rules": ("test", "--rerun", "--tests", "*.CodeRulesTests", "--tests", "*.DesignRulesTests", "--tests", "*.UnusedCodeTests",
                           "-Pharness.record=true"),
-                "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", "-Pharness.record=true")}
+                "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", *record_modules)}
     return {"compile": ("compile", *SKIP_FORMAT_CHECK),
             "rules": ("test", "-Dtest=CodeRulesTests,DesignRulesTests,UnusedCodeTests",
                       "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dsurefire.failIfNoSpecifiedTests=false",
                       *SKIP_FORMAT_CHECK),
-            "modules": ("test", "-Dtest=ModuleBoundariesTests", f"-D{RECORD_FLAG}",
-                        "-Dsurefire.failIfNoSpecifiedTests=false", *SKIP_FORMAT_CHECK)}
+            "modules": ("test", "-Dtest=ModuleBoundariesTests", "-Dsurefire.failIfNoSpecifiedTests=false",
+                        *SKIP_FORMAT_CHECK, *record_modules)}
 
 
 def wrapper_and_verify(project: Path) -> tuple[str, str]:

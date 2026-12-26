@@ -346,9 +346,13 @@ class MainTests(unittest.TestCase):
         (project / baseline.MODULITH_STORE).write_text("cycle|a,b\ndependency|c|a\n")
         with mock.patch.object(baseline.Path, "resolve", lambda self: project):
             calls, printed = self.run_main(0)
-        self.assertIn(("test", "-Dtest=ModuleBoundariesTests", "-Dmodulith.store.record=true",
-                       "-Dsurefire.failIfNoSpecifiedTests=false", *baseline.SKIP_FORMAT_CHECK), calls)
-        self.assertIn("recorded 2 module-boundary violations", printed)
+            self.assertIn("recorded 2 module-boundary violations", printed)
+            # A ModuleBoundariesTests from before a rerun added nothing rewrites the record whenever it is asked to.
+            modules = ("test", "-Dtest=ModuleBoundariesTests", "-Dsurefire.failIfNoSpecifiedTests=false")
+            self.assertIn((*modules, *baseline.SKIP_FORMAT_CHECK), calls)
+            (project / baseline.MODULITH_STORE).unlink()
+            calls, _ = self.run_main(0)
+            self.assertIn((*modules, *baseline.SKIP_FORMAT_CHECK, "-Dmodulith.store.record=true"), calls)
 
     def test_recording_steps_skip_the_format_check_and_the_final_step_formats(self):
         project = Path(tempfile.mkdtemp())
