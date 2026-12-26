@@ -339,7 +339,7 @@ CODE_NAMES = re.compile(r"\{@link(?:plain)?\s+([\w.#]+)|\b(\w+)\.java\b|\b([A-Z]
 STOP_WORDS = set("the a an of to for in on at by with and or is are be this that it its from as we our if then "
                  "here".split())
 SUPPRESSION = re.compile(r"@SuppressWarnings|//\s*noinspection|NOPMD|NOSONAR")
-TEST_METHOD = re.compile(r"^\s*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property)\b", re.M)
+TEST_METHOD = re.compile(r"^[ \t]*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property)\b", re.M)
 # Java syntax, not punctuation: prose with a semicolon or a leading "for" or "@Annotation" is not code.
 CODE_LIKE = re.compile(r"^[\w.<>\[\]]+(\s+\w+)?\s*(=[^=]|\()[^;]*;$|^[\w.]+\.\w+\(.*\);$|^return\b[^;]*;$|"
                        r"^(if|for|while|switch|catch)\s*\(|^import\s+[\w.*]+;$|"
@@ -1332,7 +1332,7 @@ def nullaway_preview(target: Path) -> dict | None:
 ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|should\w*|StepVerifier|await)\s*\(|"
                      r"\.check\s*\(")
 EXCERPT_LINES = 12
-JAVA_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
+JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
 # The return type starts and ends with a character that is no space, or a long blank line takes seconds.
 METHOD = re.compile(r"^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|default)\s+)*"
                     r"(?:<[^>]+>\s+)?[\w.](?:[\w.<>\[\], ?]*[\w>\]])?\s+(\w+)\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
@@ -1356,25 +1356,29 @@ def body_end(plain: str, start: int) -> int:
     return end - 1
 
 
-# page.showsTotal( and new OrderPage().showsTotal(, and a call on nothing, this or super.
-CALL_ON = re.compile(r"\b(\w+)(?:\(\))?\s*\.\s*(\w+)\s*\(")
-OWN_CALL = re.compile(r"(?<![\w.])(?:(?:this|super)\.)?(\w+)\s*\(")
+# A call on something: page.showsTotal(, new OrderPage().showsTotal(, or on what a call with arguments returned.
+CALL_ON = re.compile(r"(?:\b(\w+)(?:\(\))?|\))\s*\.\s*(\w+)\s*\(")
+OWN_CALL = re.compile(r"(?<![\w.])(?<!\)\.)(?:(?:this|super)\s*\.\s*)?(\w+)\s*\(")
 
 
-def assertion_check(tests: dict[Path, str]):
+def assertion_check(tests: dict[Path, str]) -> Callable[[Path, str], bool]:
     """asserts(source, body) for the test sources, without literals: whether a method body of that source asserts,
-    itself or through a helper that does. A helper is a method of its file, of a superclass, or of another test class
-    it calls through a variable, such as a page object. A class name two files share is not followed."""
+    itself or through a helper: a method of its file or a superclass, or of another test class it calls through a
+    variable, such as a page object. The nearest class with a method of that name decides, and each overload there must
+    assert. A class name two files share is not followed; a call on anything unknown counts as one of the file's own."""
     named = defaultdict(list)
     for source in tests:
         named[source.stem].append(source)
     of = {name: sources[0] for name, sources in named.items() if len(sources) == 1}
     parents, held = {}, {}
+    methods = defaultdict(list)
     for source, code in tests.items():
         parent = re.search(rf"\bclass\s+{source.stem}\b[^{{]*?\bextends\s+(\w+)", code)
         parents[source] = of.get(parent.group(1)) if parent else None
         held[source] = {name: kind for kind, name in
                         re.findall(r"\b([A-Z]\w*)(?:<[^;(){}]*>)?\s+(\w+)\s*[;=,)]", code)}
+        for method in METHOD.finditer(code):
+            methods[source, method.group(1)].append(code[method.end():body_end(code, method.end())])
     asserting = set()
 
     def family(source: Path | None) -> list[Path]:
@@ -1384,19 +1388,20 @@ def assertion_check(tests: dict[Path, str]):
             source = parents[source]
         return found
 
-    def asserts(source: Path, body: str) -> bool:
-        def owner(name: str) -> Path | None:
-            return of.get(next((held[kin][name] for kin in family(source) if name in held[kin]), name))
-        return bool(ASSERTS.search(body)
-                    or any((source, name) in asserting for name in re.findall(r"\b(\w+)\s*\(", body))
-                    or any((kin, name) in asserting for name in OWN_CALL.findall(body) for kin in family(source))
-                    or any((kin, name) in asserting for on, name in CALL_ON.findall(body) for kin in family(owner(on))))
+    def asserts(source: Path, body: str, trusted: tuple = ()) -> bool:
+        kin = family(source)
 
-    methods = {(source, method.group(1), code[method.end():body_end(code, method.end())])
-               for source, code in tests.items() for method in METHOD.finditer(code)}
-    while True:  # a helper that calls an asserting helper asserts too
-        more = {(source, name) for source, name, body in methods
-                if (source, name) not in asserting and asserts(source, body)}
+        def checked(start: list[Path], name: str) -> bool:
+            helper = next(((owner, name) for owner in start if (owner, name) in methods), None)
+            return helper in asserting or helper is not None and helper == trusted
+        return bool(ASSERTS.search(body)) or any(checked(kin, name) for name in OWN_CALL.findall(body)) or any(
+            checked(family(of.get(next((held[owner][on] for owner in kin if on in held[owner]), on))) or [source], name)
+            for on, name in CALL_ON.findall(body))
+
+    while True:  # a helper that calls an asserting helper asserts too, and so does one that calls its own overload
+        more = {helper for helper, overloads in methods.items() if helper not in asserting
+                and any(ASSERTS.search(body) or asserts(helper[0], body) for body in overloads)
+                and all(asserts(helper[0], body, helper) for body in overloads)}
         if not more:
             return asserts
         asserting |= more
@@ -1562,8 +1567,10 @@ def async_signals(project: Path, base: str) -> list[dict]:
             if method:
                 runs.setdefault((method.start(1), method.group(1)), []).append("@" + match.group(1))
         for (at, name), annotations in runs.items():
-            findings.append({**signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
-                                      f"{source.stem}.{name}() runs {' and '.join(annotations)}"), "area": "tests"})
+            found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
+                           f"{source.stem}.{name}() runs {annotations[0]}")
+            # The id stays the first annotation's, so conclusions written when each had a row still find it.
+            findings.append({**found, "detail": " and ".join((found["detail"], *annotations[1:])), "area": "tests"})
     return findings
 
 
@@ -3733,13 +3740,16 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     checked_count = sum(1 for entry in grouped if entry["id"] in checks)
     still_open = len(grouped) - checked_count
     ruled = sum(1 for entry in grouped if ruled_out(entry["id"]))
-    confirmed = sum(1 for entry in [*checks.values(), *found.values()] if entry["verdict"] in ("bug", "real"))
+    # A found problem and the cause it names are one.
+    confirmed = len({entry.get("cause", name) for name, entry in [*checks.items(), *found.items()]
+                     if entry["verdict"] in ("bug", "real")})
+    settled = [f"{count} {what}" for count, what in ((confirmed, "confirmed below"), (ruled, "ruled out")) if count]
+    if still_open:
+        settled.append(f'<a href="#causes?review=open">{still_open} not checked yet</a>')
     fixes = ("".join(fix_card(number, *pick) for number, pick in enumerate(chosen, 1))
-             or (f'<p class="lead">{"No findings." if built else unchecked}</p>' if not grouped else
-                 f'<p class="lead">No fixes recommended{f" first: {confirmed} confirmed below," if confirmed else ":"} '
-                 f'{ruled} ruled out'
-                 + (f', <a href="#causes?review=open">{still_open} not checked yet</a>' if still_open else "")
-                 + '. <a href="#causes?review=ruled-out">See the evidence</a>.</p>'))
+             or (f'<p class="lead">{"No findings." if built else unchecked}</p>' if not settled else
+                 f'<p class="lead">No fixes recommended: {", ".join(settled)}.'
+                 + (' <a href="#causes?review=ruled-out">See the evidence</a>.' if ruled else "") + '</p>'))
 
     def checked_item(entry: dict) -> str:
         """A checked cause in the agent's words; the rule that found it is the small print."""

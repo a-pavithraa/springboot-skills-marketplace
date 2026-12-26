@@ -355,6 +355,9 @@ class SignalTests(unittest.TestCase):
             """})
         self.assertEqual(["Republisher.republish() runs @Async and @EventListener",
                           "Republisher.hourly() runs @Scheduled"], self.background_findings())
+        path = "src/main/java/com/acme/shop/orders/Republisher.java"
+        self.assertEqual(assess.finding_id("async-code-without-test-reference", path, "Republisher.republish() runs @Async"),
+                         assess.async_signals(self.root, BASE)[0]["id"], "conclusions that name it still find it")
 
     def test_cover_is_the_action_for_background_work_without_a_test_reference(self):
         write(self.root, self.LISTENER)
@@ -815,7 +818,7 @@ class SignalTests(unittest.TestCase):
                 @Test
                 void braceInATextBlock() {
                     send(\"\"\"
-                        { "open": "}}"
+                        } } \\\"\"\" }
                         \"\"\");
                     assertThat(reply).isNotNull();
                 }
@@ -869,6 +872,35 @@ class SignalTests(unittest.TestCase):
                      'log("page.showsTotal(1)");'):
             with self.subTest(body=body):
                 self.assertEqual(["OrderUiTests.test()"], self.ui_test(body))
+
+    def test_the_nearest_helper_decides_and_every_overload_must_check(self):
+        helpers = "void checked(int a) { assertTrue(ok); }\nvoid checked() { checked(1); }"
+        for more, body, flagged in (
+                ("void loggedIn() { log(); }", "loggedIn();", True), ("", "super.loggedIn();", False),
+                ("void both() { assertTrue(ok); }\nvoid both(int a) { run(a); }", "both(1);", True),
+                (helpers, "checked();", False), (helpers, "checked(1);", False),
+                ("void showsTotal(String t) { assertTrue(ok); }", "page.open(); menu.showsTotal(t);", False),
+                ("void open() { assertTrue(ok); }", "page.open();", True),
+                ("Totals totals(int a) { return t; }\nvoid add(int a) { assertTrue(ok); }", "totals(1).add(2);", False)):
+            with self.subTest(more=more, body=body):
+                write(self.root, {**self.PAGES, "src/test/java/com/acme/shop/ui/OrderUiTests.java": f"""\
+                    class OrderUiTests extends UiTest {{
+                        private final OrderPage page = new OrderPage();
+                        {more}
+
+                        @Test
+                        void test() {{ {body} }}
+                    }}
+                    """})
+                self.assertEqual(["OrderUiTests.test()"] if flagged else [], self.unasserted())
+
+    def test_a_long_text_block_does_not_stall_the_scan(self):
+        lines = " ".join(["row"] * 3) + "\n"
+        write(self.root, {"src/test/java/com/acme/shop/orders/LongTests.java":
+                          'class LongTests {\n    @Test\n    void loads() { load("""\n' + lines * 8000 + '""");\n    }\n}\n'})
+        started = time.perf_counter()
+        self.assertEqual(["LongTests.loads()"], self.unasserted())
+        self.assertLess(time.perf_counter() - started, 3)
 
     def test_a_helper_class_whose_name_two_files_share_is_not_followed(self):
         write(self.root, {"src/test/java/com/acme/shop/admin/OrderPage.java": "class OrderPage { void showsTotal(String t) {} }\n"})
@@ -1791,7 +1823,13 @@ class ApplyPanelTests(unittest.TestCase):
         bug = {"id": wrong, "verdict": "bug", "why": "It fails.", "where": "pom.xml"}
         page = assess.render(report, {"checked": [checked[0], bug], "first": []})
         self.assertNotIn('class="lead-card', page)
-        self.assertIn("No fixes recommended first: 1 confirmed below, 1 ruled out.", page)
+        self.assertIn("No fixes recommended: 1 confirmed below, 1 ruled out.", page)
+        linked = {"id": "D-1", "title": "It fails", "verdict": "bug", "why": "w", "where": "pom.xml", "cause": wrong}
+        page = assess.render(report, {"checked": [checked[0], bug], "first": [], "found": [linked]})
+        self.assertIn("No fixes recommended: 1 confirmed below, 1 ruled out.", page)
+        clean = {**report, "findings": [], "work_items": []}
+        alone = {key: value for key, value in linked.items() if key != "cause"}
+        self.assertIn("No fixes recommended: 1 confirmed below.", assess.render(clean, {"first": [], "found": [alone]}))
         self.assertIn('class="lead-card', assess.render(report, {"checked": [checked[0], bug]}))
         # The same verdict reaches every place a cause is offered: Fix first, What the agent checked, the cards.
         for first in ([], [{"item": guard, "why": "x"}, {"item": wrong, "why": "y"}]):
