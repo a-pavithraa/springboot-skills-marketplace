@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -327,6 +328,9 @@ class AdoptionTests(unittest.TestCase):
                 if recording and not record.exists() and rule != self.LOCK and levels.get(rule, "new-only") == "new-only":
                     record.parent.mkdir(parents=True, exist_ok=True)
                     record.write_text("".join(line + "\n" for line in violations))
+                    if record.parent.name == "archunit_store":
+                        with (record.parent / "stored.rules").open("a", encoding="utf-8", newline="") as index:
+                            index.write(f"classes\\ should\\ behave,\\ because\\ {rule}\\ says\\:\\ so={rule}\n")
                 held = record.read_text().splitlines() if record.exists() and levels.get(rule) != "error" else []
                 new = [line for line in violations if line not in held] if levels.get(rule) != "warn" else []
                 if new:
@@ -341,8 +345,8 @@ class AdoptionTests(unittest.TestCase):
         tests = self.project / "src/test/java/com/acme"
         tests.mkdir(parents=True, exist_ok=True)
         for name in {rule.split(".")[0] for rule in self.rules}:
-            methods = "".join(f"    @Test\n    void {rule.split('.')[1]}() {{}}\n" for rule in self.rules
-                              if rule.startswith(name + "."))
+            methods = "".join(f"    @Test\n    void {rule.split('.')[1]}() {{\n        rule.because(\"{rule} says: so\");\n    }}\n"
+                              for rule in self.rules if rule.startswith(name + "."))
             (tests / f"{name}.java").write_text(f"class {name} {{ RuleChoices choices;\n{methods}}}\n")
         self.calls.clear()
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
@@ -473,6 +477,35 @@ class AdoptionTests(unittest.TestCase):
         self.assertTrue(done, printed)
         self.assertEqual("Old\nNew\n", self.record(self.A).read_text())
         self.assertEqual("cycle|a,c\n", self.record(self.MODULES).read_text())
+
+    def test_the_teams_own_archunit_record_is_neither_an_adoption_nor_forgotten(self):
+        own = {"stored.rules": b"#\nservices\\ should\\ be\\ small,\\ because\\ we\\ say\\ so=0f\n", "0f": b"Class <Big> is big\n"}
+        store = self.project / baseline.ARCHUNIT_STORE
+        store.mkdir(parents=True)
+        for name, content in own.items():
+            (store / name).write_bytes(content)
+        self.found = {self.A: ["Old"], self.H2: ["pom.xml|h2|test-database"]}
+        self.stops_at = "ModuleBoundariesTests"
+        self.assertFalse(self.baseline()[0])
+        self.assertEqual({f"archunit_store/{name}": content for name, content in own.items()}, self.kept())
+        self.stops_at = ""
+        self.assertTrue(self.baseline()[0])
+        self.assertEqual(f"{self.H2}=warn\n", self.chosen())
+        self.found[self.A].append("New")
+        done, printed = self.baseline("--adopt")
+        self.assertTrue(done, printed)
+        self.assertEqual("Old\nNew\n", self.record(self.A).read_text())
+        self.assertEqual(own["0f"], (store / "0f").read_bytes())
+        index = (store / "stored.rules").read_bytes()
+        self.assertTrue(index.startswith(own["stored.rules"]))
+        self.assertEqual(1, index.count(b"=CodeRulesTests.a\n"))
+
+    def test_every_reason_of_a_rule_names_it(self):
+        sources = [SCRIPT.parents[1] / "assets/tests" / name for name in baseline.RULE_TESTS]
+        written = sum(len(re.findall(r'\.because\(\s*"', source.read_text(encoding="utf-8"))) for source in sources)
+        names = baseline.rule_names(sources)
+        self.assertEqual(written, len(names))
+        self.assertEqual(2, sum(rule == "controllersDontStartTransactions" for _, rule, _ in names))
 
     def test_a_rerun_marks_no_new_code_null_unmarked(self):
         pom = "<project><nullaway.version>0.14.3</nullaway.version><arg>-XepOpt:NullAway:AnnotatedPackages=com.acme</arg></project>\n"

@@ -63,7 +63,7 @@ from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_
                            runs_nullaway)
 import jev  # noqa: E402
 from baseline import (ARCHUNIT_STORE, NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder, declared_rules, masked,  # noqa: E402
-                      nullaway_only, rules_run, test_reports)
+                      nullaway_only, rule_names, rules_run, test_reports)
 
 AREAS = (*INSTALLABLE, "comments")
 # The harness's own tests, timed apart: a suite measured before it was installed didn't run them.
@@ -416,18 +416,6 @@ def read_archunit_store(store: Path) -> dict[str, list[str]]:
                 current = []
         rules[description] = violations
     return rules
-
-
-def rule_names(test_sources: list[Path]) -> list[tuple[str, str, str]]:
-    """(test class, rule method, start of its because text) for every rule in the harness's rule tests."""
-    found = []
-    for source in test_sources:
-        text = source.read_text(encoding="utf-8")
-        for method in re.finditer(r"void (\w+)\(\) \{(.*?)\n    \}", text, re.S):
-            because = re.search(r'\.because\(\s*"([^"]{1,60})', method.group(2))
-            if because:
-                found.append((source.stem, method.group(1), because.group(1)))
-    return found
 
 
 def name_rule(description: str, names: list[tuple[str, str, str]]) -> tuple[str, str]:

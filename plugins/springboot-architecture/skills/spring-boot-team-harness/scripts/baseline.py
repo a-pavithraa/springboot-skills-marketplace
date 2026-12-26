@@ -36,7 +36,6 @@ import argparse
 import contextlib
 import os
 import re
-import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
@@ -544,15 +543,54 @@ def record_rule_violations(project: Path) -> set[str]:
 
 
 def records(project: Path) -> dict[Path, bytes]:
-    """Every file baseline.py records in, with its content. A project that has none was never adopted."""
+    """Every file baseline.py records in, with its content. ArchUnit's store can hold the team's own rules too."""
     stores = [project / store for store in (ARCHUNIT_STORE, HARNESS_STORE, MODULITH_STORE)]
     return {path: path.read_bytes() for store in stores for path in (store, *store.rglob("*")) if path.is_file()}
 
 
 def remove_records(project: Path) -> None:
-    for store in (ARCHUNIT_STORE, HARNESS_STORE):
-        shutil.rmtree(project / store, ignore_errors=True)
-    (project / MODULITH_STORE).unlink(missing_ok=True)
+    for path in records(project):
+        path.unlink()
+
+
+def rule_names(test_sources: list[Path]) -> list[tuple[str, str, str]]:
+    """(test class, rule method, start of a because text) for each reason a rule gives in the harness's rule tests."""
+    found = []
+    for source in test_sources:
+        text = source.read_text(encoding="utf-8")
+        for method in re.finditer(r"void (\w+)\(\) \{(.*?)\n    \}", text, re.S):
+            for because in re.findall(r'\.because\(\s*"([^"]{1,60})', method.group(2)):
+                found.append((source.stem, method.group(1), because))
+    return found
+
+
+def archunit_index(project: Path) -> tuple[list[str], list[str]]:
+    """The lines of ArchUnit's index: the harness's rules, known by their reason, and the rest, such as the team's own."""
+    index = project / ARCHUNIT_STORE / "stored.rules"
+    reasons = [because for _, _, because in rule_names(
+        [path for name in RULE_TESTS for path in (project / "src" / "test").rglob(name)])]
+    ours, rest = [], []
+    for line in index.read_text(encoding="utf-8").splitlines() if index.is_file() else []:
+        # A properties file puts a backslash before each space and colon.
+        (ours if any(because in line.replace("\\", "") for because in reasons) else rest).append(line)
+    return ours, rest
+
+
+def adopted_before(project: Path) -> bool:
+    return bool(archunit_index(project)[0]) or any(path.parent != project / ARCHUNIT_STORE for path in records(project))
+
+
+def forget_records(project: Path) -> None:
+    """Removes what baseline.py recorded and leaves the team's own ArchUnit records."""
+    store = project / ARCHUNIT_STORE
+    ours, rest = archunit_index(project)
+    for path in records(project):
+        if path.parent != store:
+            path.unlink()
+    for line in ours:
+        (store / line.rsplit("=", 1)[1].strip()).unlink(missing_ok=True)
+    if ours:
+        (store / "stored.rules").write_text("".join(line + "\n" for line in rest), encoding="utf-8", newline="")
 
 
 @contextlib.contextmanager
@@ -685,8 +723,8 @@ def main():
     ran_file.unlink(missing_ok=True)
     with all_or_nothing(project, args.keep_partial):
         if args.adopt:
-            remove_records(project)
-        adopted = bool(records(project))
+            forget_records(project)
+        adopted = adopted_before(project)
         mark_null_errors(project, dry_run=False)
         ran = record_rule_violations(project) | record_module_violations(project)
         if null_checks(project):
