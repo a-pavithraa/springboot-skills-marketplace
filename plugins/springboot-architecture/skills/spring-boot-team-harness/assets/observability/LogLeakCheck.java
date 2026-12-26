@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
@@ -41,11 +42,14 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
     /** Around a name or a value in JSON, with a backslash when the JSON is itself inside a string. */
     private static final String QUOTE = "\\\\?[\"']?";
 
+    /** Not after the word page, as in nextPageToken or page_token, which says where the next page starts. */
+    private static final String PAGE = "(?<!(?-i:Page|(?<![a-zA-Z])(?:page|PAGE))[_-]?)";
+
     private static final Map<String, Pattern> SENSITIVE = Map.of(
             "an email address", Pattern.compile("[\\w.+-]+@[\\w-]+\\.[\\w.-]+"),
             "a JWT", Pattern.compile("eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"),
             "a bearer token", Pattern.compile("(?i)bearer\\s+[\\w.~+/-]{8,}"),
-            "a credential", Pattern.compile("(?i)(password|passwd|secret|api[_-]?key|token)" + QUOTE + "\\s*[=:]\\s*"
+            "a credential", Pattern.compile("(?i)(password|passwd|secret|api[_-]?key|" + PAGE + "token)" + QUOTE + "\\s*[=:]\\s*"
                     + QUOTE + "(?!null\\b)[^\\s,{}\\[\\]\"']+"));
 
     @Override
@@ -98,6 +102,11 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
 
     private record Leak(String message, Set<String> tests) {}
 
+    /** Every leak, so a tolerated one can't hide another; a line logged in a loop is named once. */
+    private static String messages(List<Leak> leaks) {
+        return leaks.stream().map(Leak::message).distinct().collect(Collectors.joining("\n"));
+    }
+
     /** The run's one appender, kept in the root store so JUnit closes it, and with it the run, after the last test. */
     private static final class Watch extends AppenderBase<ILoggingEvent> implements LoggerContextListener, AutoCloseable {
 
@@ -128,7 +137,7 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
                 leaks.removeIf(leak -> leak.tests().equals(Set.of(test)) && mine.add(leak));
             }
             if (!mine.isEmpty()) {
-                fail(mine.get(0).message());
+                fail(messages(mine));
             }
         }
 
@@ -148,18 +157,21 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
                 return;
             }
             String text = text(event);
-            SENSITIVE.entrySet().stream()
+            String kinds = SENSITIVE.entrySet().stream()
                     .filter(kind -> kind.getValue().matcher(text).find())
-                    .findFirst()
-                    .ifPresent(kind -> {
-                        String own = running.get(Thread.currentThread());
-                        Set<String> tests = own != null ? Set.of(own) : Set.copyOf(running.values());
-                        leaks.add(new Leak(String.format("%s logged %s on thread %s while %s ran. Log an internal id "
-                                + "instead, or give the type a toString that leaves the value out. Logs are exported as "
-                                + "they are: %s", event.getLoggerName(), kind.getKey(), event.getThreadName(),
-                                tests.isEmpty() ? "no test" : String.join(", ", new TreeSet<>(tests)),
-                                withoutValue(event.getMessage())), tests));
-                    });
+                    .map(Map.Entry::getKey)
+                    .sorted()
+                    .collect(Collectors.joining(" and "));
+            if (kinds.isEmpty()) {
+                return;
+            }
+            String own = running.get(Thread.currentThread());
+            Set<String> tests = own != null ? Set.of(own) : Set.copyOf(running.values());
+            leaks.add(new Leak(String.format("%s logged %s on thread %s while %s ran. Log an internal id instead, or "
+                    + "give the type a toString that leaves the value out. Logs are exported as they are: %s",
+                    event.getLoggerName(), kinds, event.getThreadName(),
+                    tests.isEmpty() ? "no test" : String.join(", ", new TreeSet<>(tests)),
+                    withoutValue(event.getMessage())), tests));
         }
 
         @Override
@@ -188,7 +200,7 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
             stop();
             synchronized (leaks) {
                 if (!leaks.isEmpty()) {
-                    fail(String.join("\n", leaks.stream().map(Leak::message).toList()));
+                    fail(messages(leaks));
                 }
             }
         }

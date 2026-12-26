@@ -88,10 +88,10 @@ class UnusedCodeTests {
         Map<String, String> unread = new TreeMap<>();
         for (JavaClass type : MAIN) {
             type.tryGetAnnotationOfType(CONFIGURATION_PROPERTIES)
-                    .ifPresent(annotation -> collectUnread(type, prefix(annotation), unread, new HashSet<>()));
+                    .ifPresent(annotation -> collectUnread(type, prefix(annotation), "", unread, new HashSet<>()));
             for (JavaMethod method : type.getMethods()) {
                 method.tryGetAnnotationOfType(CONFIGURATION_PROPERTIES).ifPresent(annotation ->
-                        collectUnread(method.getRawReturnType(), prefix(annotation), unread, new HashSet<>()));
+                        collectUnread(method.getRawReturnType(), prefix(annotation), "", unread, new HashSet<>()));
             }
         }
         frozenIfRecorded(halfWired("not declare settings nothing reads", unread)
@@ -433,8 +433,13 @@ class UnusedCodeTests {
                         || method.getName().equals("set" + property.replaceFirst("^Is(?=[A-Z])", "")));
     }
 
-    /** Adds a setting when no code calls its accessor and no annotation, placeholder or config file names its key. */
-    private static void collectUnread(JavaClass type, String path, Map<String, String> unread, Set<String> visited) {
+    /**
+     * Adds a setting when no code calls its accessor, no template reads it, and no annotation, placeholder or config
+     * file names its key. The accessors, such as ".desk.openingHours", lead to it from the bean a template names; a
+     * single one, such as ".url", counts only after a name for settings, since any object can have a url.
+     */
+    private static void collectUnread(
+            JavaClass type, String path, String accessors, Map<String, String> unread, Set<String> visited) {
         if (!PRODUCTION.contains(type.getName()) || !visited.add(type.getName())) {
             return;
         }
@@ -443,7 +448,10 @@ class UnusedCodeTests {
                 continue;
             }
             String key = path + "." + separated(field.getName(), "-");
-            if (readers(field).isEmpty() && !namesKey(key)) {
+            String accessor = accessors + "\\.(?:get|is)?" + field.getName() + "\\b(?:\\(\\))?";
+            if (readers(field).isEmpty() && !namesKey(key)
+                    && !Pattern.compile("(?i)" + (accessors.isEmpty() ? settingsName(type) : "") + accessor)
+                            .matcher(TEMPLATES).find()) {
                 // Two settings can share a type: the first key by name is reported, so the recorded text stays the same.
                 unread.merge(name(field), key + " is bound and nothing reads it",
                         (one, other) -> one.compareTo(other) <= 0 ? one : other);
@@ -451,13 +459,19 @@ class UnusedCodeTests {
             }
             field.getAllInvolvedRawTypes().stream()
                     .filter(nested -> !nested.isEnum())
-                    .forEach(nested -> collectUnread(nested, key, unread, visited));
+                    .forEach(nested -> collectUnread(nested, key, accessor, unread, visited));
         }
         visited.remove(type.getName());
     }
 
+    private static String settingsName(JavaClass type) {
+        // SupportSettings is ${@supportSettings}, or ${support} where a controller put it in the model under that name.
+        String words = type.getSimpleName().replaceAll("(?<=[a-z0-9])(?=[A-Z])", "|");
+        return "(?:" + type.getSimpleName() + "|\\b(?:" + words + ")|propert(?:y|ies)|props|settings?|config(?:uration)?|options)(?:\\(\\))?";
+    }
+
     private static boolean namesKey(String key) {
-        if (QUERIES.contains(key) || RESOURCES.contains("${" + key)) {
+        if (QUERIES.contains(key) || TEMPLATES.contains(key) || RESOURCES.contains("${" + key)) {
             return true;
         }
         return MAIN.stream()
