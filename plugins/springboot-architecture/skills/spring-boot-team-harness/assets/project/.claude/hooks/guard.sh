@@ -46,7 +46,7 @@ if printf '%s' "$input" | grep -q '"tool_name" *: *"Bash"'; then
     && printf '%s' "$command" | grep -Eq -- '-Dmaven\.test\.failure\.ignore(=true)?([^[:alnum:]._=-]|$)|(^|[[:space:]])(-fn|--fail-never)([[:space:]]|$)' \
     && block "that runs the gates with test failures ignored, so the build succeeds over failing gates. Run it without that flag, and fix what fails." ignore-failures
   # Writing commands that name a protected file. Not exhaustive: the Harness integrity CI check is the backstop.
-  printf '%s' "$command" | grep -Eq "archunit_store|modulith_store|harness_store|archunit\.properties|archunit_ignore_patterns\.txt|package-info\.java|($rule_tests)\.java" \
+  printf '%s' "$command" | grep -Eq "archunit_store|modulith_store|harness_store|harness-rules\.properties|archunit\.properties|archunit_ignore_patterns\.txt|package-info\.java|($rule_tests)\.java" \
     && printf '%s' "$command" | grep -Eq '(^|[^0-9&])>|(^|[[:space:];&|])(sed|perl)([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[a-zA-Z]*i|--in-place)|(^|[[:space:];&|])(tee|truncate|rm|mv|cp|python3?|node|ruby)([[:space:]]|$)' \
     && block "that command writes to a file holding the team's build rules or a record of tolerated violations. Fix the code the rule reports. To change a rule, ask the user." bash-protected-file
   exit 0
@@ -66,6 +66,8 @@ check_path() {
       block "src/test/resources/modulith_store records the module-boundary violations that existed before the harness, so they're tolerated. Fix the new violation instead. To accept one on purpose, ask the user." modulith-store ;;
     */harness_store/*)
       block "src/test/resources/harness_store records the build and configuration problems that existed before the harness, so they're tolerated. Fix the new problem instead. To accept one on purpose, ask the user." harness-store ;;
+    */harness-rules.properties)
+      block "harness-rules.properties holds the team's decisions on which rules fail the build. Fix what the rule reports. To change a level, show the user the line and ask them to add it." rule-choices ;;
     */archunit.properties)
       block "archunit.properties sets how the freeze record works; with store creation allowed, new violations would be recorded as accepted. Fix the violation instead, or ask the user." archunit-properties ;;
     */archunit_ignore_patterns.txt)

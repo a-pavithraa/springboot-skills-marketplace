@@ -238,6 +238,8 @@ else fail "baseline: build failed on the legacy code"; tail -60 out.log; fi
 rm -f out.log
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm baseline
 base=$(git rev-parse HEAD)
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=error' > src/test/resources/harness-rules.properties
+expect_failure "choices: at error a recorded violation fails" 'was violated' test --tests '*.CodeRulesTests'
 perl -pi -e 's|return catalog|System.out.println(quantity);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "baseline: a new violation still fails" 'was violated' test --tests '*.CodeRulesTests'
 perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discounts.cap();\n        return catalog|' \

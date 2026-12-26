@@ -12,7 +12,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noFields;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMembers;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods;
 import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS;
-import static {{TEST_PACKAGE}}.HarnessSupport.frozenIfRecorded;
+import static {{TEST_PACKAGE}}.RuleChoices.chosen;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAccess;
@@ -379,7 +379,7 @@ class CodeRulesTests {
 
     @Test
     void proxiedMethodsAreNotCalledFromTheirOwnClass() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.proxiedMethodsAreNotCalledFromTheirOwnClass", classes()
                 .should(notCallTheirOwnProxiedMethods())
                 .because("the call skips the proxy, so the annotation does nothing. Move the method to another "
                         + "bean and inject it")
@@ -389,7 +389,7 @@ class CodeRulesTests {
 
     @Test
     void controllersDontStartTransactions() {
-        frozenIfRecorded(noMethods()
+        chosen("CodeRulesTests.controllersDontStartTransactions", noMethods()
                 .that()
                 .areDeclaredInClassesThat(metaAnnotatedWith("org.springframework.stereotype.Controller"))
                 .should()
@@ -399,7 +399,7 @@ class CodeRulesTests {
                 .because("transactions belong in the service the controller calls. Move @Transactional there")
                 .allowEmptyShould(true))
                 .check(MAIN);
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.controllersDontStartTransactions", noClasses()
                 .that(metaAnnotatedWith("org.springframework.stereotype.Controller"))
                 .should()
                 .beAnnotatedWith("org.springframework.transaction.annotation.Transactional")
@@ -413,7 +413,7 @@ class CodeRulesTests {
 
     @Test
     void controllersDontUseRepositories() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.controllersDontUseRepositories", noClasses()
                 .that(metaAnnotatedWith("org.springframework.stereotype.Controller"))
                 .should()
                 .dependOnClassesThat(REPOSITORIES_OR_DATABASE_CLIENTS)
@@ -424,7 +424,7 @@ class CodeRulesTests {
 
     @Test
     void controllersDontExposeEntities() {
-        frozenIfRecorded(methods()
+        chosen("CodeRulesTests.controllersDontExposeEntities", methods()
                 .that()
                 .areMetaAnnotatedWith("org.springframework.web.bind.annotation.RequestMapping")
                 .should(notTakeOrReturnEntities())
@@ -437,7 +437,7 @@ class CodeRulesTests {
 
     @Test
     void manyToManyAssociationsAreSets() {
-        frozenIfRecorded(fields()
+        chosen("CodeRulesTests.manyToManyAssociationsAreSets", fields()
                 .that()
                 .areAnnotatedWith("jakarta.persistence.ManyToMany")
                 .should()
@@ -450,7 +450,7 @@ class CodeRulesTests {
 
     @Test
     void resilienceAnnotationsAreSwitchedOn() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.resilienceAnnotationsAreSwitchedOn", classes()
                 .should(haveTheirAnnotationsSwitchedOn("resilience annotations", RESILIENCE))
                 .because("@Retryable and @ConcurrencyLimit do nothing until @EnableResilientMethods is on a "
                         + "@Configuration class. Add it")
@@ -460,7 +460,7 @@ class CodeRulesTests {
 
     @Test
     void asyncAndSchedulingAreSwitchedOn() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.asyncAndSchedulingAreSwitchedOn", classes()
                 .should(haveTheirAnnotationsSwitchedOn("@Async and @Scheduled annotations", ASYNC_AND_SCHEDULING))
                 .because("@Async runs the method on the caller's thread, and @Scheduled never runs it, until "
                         + "@EnableAsync or @EnableScheduling is on a @Configuration class. Add it")
@@ -470,7 +470,7 @@ class CodeRulesTests {
 
     @Test
     void proxiedMethodsCanBeIntercepted() {
-        frozenIfRecorded(methods()
+        chosen("CodeRulesTests.proxiedMethodsCanBeIntercepted", methods()
                 .should(beInterceptableIfProxied())
                 .because("the proxy can't intercept a private, final or static method, so the annotation does "
                         + "nothing. Make the method public and not final, or move the annotation to one that is")
@@ -480,7 +480,7 @@ class CodeRulesTests {
 
     @Test
     void exceptionsGoToTheLogger() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.exceptionsGoToTheLogger", noClasses()
                 .should()
                 .callMethodWhere(com.tngtech.archunit.core.domain.JavaCall.Predicates.target(
                         com.tngtech.archunit.core.domain.properties.HasName.Predicates.name("printStackTrace")))
@@ -492,7 +492,7 @@ class CodeRulesTests {
 
     @Test
     void catchAllHandlersKeepTheExceptionServerSide() {
-        frozenIfRecorded(methods()
+        chosen("CodeRulesTests.catchAllHandlersKeepTheExceptionServerSide", methods()
                 .that()
                 .areMetaAnnotatedWith("org.springframework.web.bind.annotation.ExceptionHandler")
                 .should(notReadTheMessageOfACatchAll())
@@ -505,7 +505,7 @@ class CodeRulesTests {
 
     @Test
     void exceptionHandlersLiveInControllerAdvice() {
-        frozenIfRecorded(methods()
+        chosen("CodeRulesTests.exceptionHandlersLiveInControllerAdvice", methods()
                 .that()
                 .areMetaAnnotatedWith("org.springframework.web.bind.annotation.ExceptionHandler")
                 .should()
@@ -519,7 +519,7 @@ class CodeRulesTests {
 
     @Test
     void timeComesFromAClock() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.timeComesFromAClock", noClasses()
                 .that()
                 .areNotMetaAnnotatedWith("org.springframework.context.annotation.Configuration")
                 .should()
@@ -532,7 +532,7 @@ class CodeRulesTests {
 
     @Test
     void httpClientsComeFromTheBuilder() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.httpClientsComeFromTheBuilder", classes()
                 .should(buildHttpClientsWithTimeouts())
                 .because("a client built this way has no connect or read timeout, so a slow server holds the "
                         + "caller's thread, and it skips Boot's metrics and tracing. Build it from the injected "
@@ -543,7 +543,7 @@ class CodeRulesTests {
 
     @Test
     void transactionsDontWaitOnRemoteCalls() {
-        frozenIfRecorded(methods()
+        chosen("CodeRulesTests.transactionsDontWaitOnRemoteCalls", methods()
                 .should(notCallRemoteClientsInsideATransaction())
                 .because("the transaction holds a database connection for as long as the remote call takes, so a "
                         + "slow server drains the connection pool. Make the call before or after the transaction, "
@@ -554,7 +554,7 @@ class CodeRulesTests {
 
     @Test
     void toOneAssociationsAreLazy() {
-        frozenIfRecorded(members()
+        chosen("CodeRulesTests.toOneAssociationsAreLazy", members()
                 .should(beLazyIfToOne())
                 .because("@ManyToOne and @OneToOne load the associated row with every query by default, one query "
                         + "per row for a list. Set fetch = FetchType.LAZY, and fetch the association in the query "
@@ -565,7 +565,7 @@ class CodeRulesTests {
 
     @Test
     void enumColumnsAreStoredByName() {
-        frozenIfRecorded(fields()
+        chosen("CodeRulesTests.enumColumnsAreStoredByName", fields()
                 .should(beStoredByNameIfPersistentEnums())
                 .because("without @Enumerated(EnumType.STRING) the column holds the constant's position, so adding "
                         + "or reordering a constant changes what existing rows mean. Add @Enumerated(EnumType.STRING), "
@@ -576,7 +576,7 @@ class CodeRulesTests {
 
     @Test
     void servicesDontUseHttpTypes() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.servicesDontUseHttpTypes", noClasses()
                 .that(metaAnnotatedWith("org.springframework.stereotype.Service"))
                 .should()
                 .dependOnClassesThat()
@@ -589,7 +589,7 @@ class CodeRulesTests {
                         + "@RestControllerAdvice; pass request values in as parameters")
                 .allowEmptyShould(true))
                 .check(MAIN);
-        frozenIfRecorded(noMethods()
+        chosen("CodeRulesTests.servicesDontUseHttpTypes", noMethods()
                 .that()
                 .areDeclaredInClassesThat(metaAnnotatedWith("org.springframework.stereotype.Service"))
                 .should()
@@ -602,14 +602,14 @@ class CodeRulesTests {
 
     @Test
     void oldCodeIsDeletedNotDeprecated() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.oldCodeIsDeletedNotDeprecated", noClasses()
                 .should()
                 .beAnnotatedWith(Deprecated.class)
                 .because("nothing outside this repository calls it. Update every caller in this change and delete "
                         + "the old code. To retire an endpoint, deprecate the controller method")
                 .allowEmptyShould(true))
                 .check(MAIN);
-        frozenIfRecorded(noMembers()
+        chosen("CodeRulesTests.oldCodeIsDeletedNotDeprecated", noMembers()
                 .that()
                 .areDeclaredInClassesThat(not(metaAnnotatedWith("org.springframework.stereotype.Controller")))
                 .should()
@@ -622,7 +622,7 @@ class CodeRulesTests {
 
     @Test
     void dependenciesAreInjectedThroughConstructors() {
-        frozenIfRecorded(noFields()
+        chosen("CodeRulesTests.dependenciesAreInjectedThroughConstructors", noFields()
                 .should()
                 .beAnnotatedWith("org.springframework.beans.factory.annotation.Autowired")
                 .because("a final field set in the constructor can't be null and works in plain unit tests. "
@@ -633,7 +633,7 @@ class CodeRulesTests {
 
     @Test
     void beansHaveAConstructorSpringCanChoose() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.beansHaveAConstructorSpringCanChoose", classes()
                 .that()
                 .areMetaAnnotatedWith(COMPONENT)
                 .and()
@@ -648,7 +648,7 @@ class CodeRulesTests {
 
     @Test
     void codeLogsInsteadOfPrinting() {
-        frozenIfRecorded(NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS
+        chosen("CodeRulesTests.codeLogsInsteadOfPrinting", NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS
                 .because("output on System.out or System.err skips log levels and structured logging. Use an "
                         + "org.slf4j.Logger")
                 .allowEmptyShould(true))
@@ -657,7 +657,7 @@ class CodeRulesTests {
 
     @Test
     void jsonUsesJackson3() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.jsonUsesJackson3", noClasses()
                 .should()
                 .dependOnClassesThat()
                 .resideInAnyPackage("com.fasterxml.jackson.databind..", "com.fasterxml.jackson.core..")
@@ -670,7 +670,7 @@ class CodeRulesTests {
 
     @Test
     void nullnessUsesJSpecify() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.nullnessUsesJSpecify", noClasses()
                 .should()
                 .dependOnClassesThat()
                 .haveFullyQualifiedName("org.springframework.lang.Nullable")
@@ -685,7 +685,7 @@ class CodeRulesTests {
 
     @Test
     void testsUseJUnit5() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.testsUseJUnit5", noClasses()
                 .should()
                 .dependOnClassesThat()
                 .resideInAnyPackage("org.junit", "org.junit.runner..", "org.junit.rules..")
@@ -697,13 +697,13 @@ class CodeRulesTests {
 
     @Test
     void testsAreNotDisabled() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.testsAreNotDisabled", noClasses()
                 .should()
                 .beAnnotatedWith("org.junit.jupiter.api.Disabled")
                 .because("a disabled test keeps the build green while it checks nothing. Fix the test or delete it")
                 .allowEmptyShould(true))
                 .check(TESTS);
-        frozenIfRecorded(noMethods()
+        chosen("CodeRulesTests.testsAreNotDisabled", noMethods()
                 .should()
                 .beAnnotatedWith("org.junit.jupiter.api.Disabled")
                 .because("a disabled test keeps the build green while it checks nothing. Fix the test or delete it")
@@ -713,7 +713,7 @@ class CodeRulesTests {
 
     @Test
     void testsWaitForWhatTheyNeed() {
-        frozenIfRecorded(methods()
+        chosen("CodeRulesTests.testsWaitForWhatTheyNeed", methods()
                 .that(TEST_METHODS)
                 .should(notSleep())
                 .because("a test that sleeps guesses how long the work takes: too short and it fails at random, too "
@@ -726,7 +726,7 @@ class CodeRulesTests {
 
     @Test
     void unitTestsRunTheirOwnModulesServices() {
-        frozenIfRecorded(fields()
+        chosen("CodeRulesTests.unitTestsRunTheirOwnModulesServices", fields()
                 .that()
                 .areAnnotatedWith("org.mockito.Mock")
                 .should(notMockAServiceOfTheirOwnModule())
@@ -741,7 +741,7 @@ class CodeRulesTests {
 
     @Test
     void testsLeaveTheContextClean() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.testsLeaveTheContextClean", classes()
                 .should(notDirtyTheContext())
                 .because("@DirtiesContext throws the Spring context away, so the next test class builds the whole "
                         + "application again. Leave the context as you found it: roll back, delete what the test "
@@ -753,7 +753,7 @@ class CodeRulesTests {
 
     @Test
     void springTestsTakeContainersFromTheContext() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.springTestsTakeContainersFromTheContext", classes()
                 .that(SPRING_TESTS)
                 .should(notStartTheirOwnContainers())
                 .because("a container the test class starts stops when the class ends, while Spring keeps the "
@@ -769,7 +769,7 @@ class CodeRulesTests {
 
     @Test
     void controllerTestsGoThroughSpringMvc() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.controllerTestsGoThroughSpringMvc", noClasses()
                 .should()
                 .callMethodWhere(BYPASSES_SPRING_MVC)
                 .because("a standalone MockMvc calls the controller without the security filters, Boot's JSON "
@@ -782,7 +782,7 @@ class CodeRulesTests {
 
     @Test
     void webTestsLoadOnlyTheWebLayer() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.webTestsLoadOnlyTheWebLayer", classes()
                 .that(SPRING_TESTS)
                 .should(notMockTheLayerBelowAController())
                 .because("this test starts the whole application and then replaces the services under the "
@@ -796,7 +796,7 @@ class CodeRulesTests {
 
     @Test
     void webSlicesUseTheAppsSecurity() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.webSlicesUseTheAppsSecurity", classes()
                 .that(SPRING_TESTS)
                 .should(importTheAppsSecurity())
                 .because("a @WebMvcTest loads SecurityFilterChain types but not the @Configuration class that "
@@ -810,7 +810,7 @@ class CodeRulesTests {
 
     @Test
     void springBootTestsShareOneConfiguration() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.springBootTestsShareOneConfiguration", classes()
                 .that(SPRING_TESTS)
                 .should(notDeclareTheirOwnContextSettings())
                 .because("Spring keeps one application context per distinct configuration, and every extra "
@@ -830,7 +830,7 @@ class CodeRulesTests {
 
     @Test
     void integrationTestsCleanUpInsteadOfRollingBack() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.integrationTestsCleanUpInsteadOfRollingBack", classes()
                 .that(SPRING_TESTS)
                 .should(notRollBackAServerTheyCallOverHttp())
                 .because("over a real port the server handles each request on its own thread and commits it, so "
@@ -847,7 +847,7 @@ class CodeRulesTests {
         if (!PARALLEL) {
             return;
         }
-        classes()
+        chosen("CodeRulesTests.springTestsHoldTheContextLock", classes()
                 .that(SPRING_TESTS)
                 .should(holdTheContextLock())
                 .because("tests run side by side in this project (junit-platform.properties), and Spring tests share "
@@ -857,7 +857,7 @@ class CodeRulesTests {
                         + "running beside another can also have its context paused under it, because Spring registers "
                         + "a class's use of a context only after handing it out. Use the shared test annotation, which "
                         + "holds @ResourceLock(\"spring-context\"), or add that lock")
-                .allowEmptyShould(true)
+                .allowEmptyShould(true))
                 .check(TESTS);
     }
 
@@ -867,7 +867,7 @@ class CodeRulesTests {
         if (!PARALLEL) {
             return;
         }
-        classes()
+        chosen("CodeRulesTests.testsThatChangeGlobalStateHoldItsLock", classes()
                 .that(DescribedPredicate.describe("hold tests",
                         type -> type.getMethods().stream().anyMatch(TEST_METHODS)))
                 .should(holdTheLockOfTheGlobalStateTheyChange())
@@ -878,13 +878,13 @@ class CodeRulesTests {
                         + "what you set (a Clock, a Locale, a property) instead. Output capture replaces System.out "
                         + "for the whole JVM, and a SYSTEM_OUT lock protects only tests that take it too, so a test "
                         + "that captures output needs @Isolated")
-                .allowEmptyShould(true)
+                .allowEmptyShould(true))
                 .check(TESTS);
     }
 
     @Test
     void testsWaitWithADeadline() {
-        frozenIfRecorded(noClasses()
+        chosen("CodeRulesTests.testsWaitWithADeadline", noClasses()
                 .should()
                 .callMethodWhere(WAITS_FOREVER)
                 .because("a test that waits with no deadline hangs the build when the work never finishes, and CI "
@@ -899,7 +899,7 @@ class CodeRulesTests {
 
     @Test
     void entryPointsAreNotTimedByHand() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.entryPointsAreNotTimedByHand", classes()
                 .should(notTimeWhatThePlatformMeasures())
                 .because("Boot already times every request (http.server.requests), the load balancer reports rate, "
                         + "errors and latency, and the broker reports queue depth and lag. A timer on a controller or "
@@ -912,7 +912,7 @@ class CodeRulesTests {
 
     @Test
     void requestBodiesAreValidated() {
-        frozenIfRecorded(methods()
+        chosen("CodeRulesTests.requestBodiesAreValidated", methods()
                 .that()
                 .areDeclaredInClassesThat(metaAnnotatedWith("org.springframework.stereotype.Controller"))
                 .should(validateBodiesThatDeclareConstraints())
@@ -925,7 +925,7 @@ class CodeRulesTests {
 
     @Test
     void recordsKeepSecretsOutOfToString() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.recordsKeepSecretsOutOfToString", classes()
                 .that()
                 .areRecords()
                 .should(notPrintSecretsInToString())
@@ -937,7 +937,7 @@ class CodeRulesTests {
 
     @Test
     void beansKeepNoCountersOrFlags() {
-        frozenIfRecorded(fields()
+        chosen("CodeRulesTests.beansKeepNoCountersOrFlags", fields()
                 .that()
                 .areDeclaredInClassesThat(SINGLETON_BEANS)
                 .and()
@@ -955,7 +955,7 @@ class CodeRulesTests {
 
     @Test
     void staticFieldsAreFinal() {
-        frozenIfRecorded(fields()
+        chosen("CodeRulesTests.staticFieldsAreFinal", fields()
                 .that()
                 .areStatic()
                 .should()
@@ -969,7 +969,7 @@ class CodeRulesTests {
 
     @Test
     void transactionsNameTheirManagerWithSeveralDataSources() {
-        frozenIfRecorded(classes()
+        chosen("CodeRulesTests.transactionsNameTheirManagerWithSeveralDataSources", classes()
                 .should(nameTheTransactionManagerIfSeveralDataSources())
                 .because("with more than one DataSource bean, @Transactional can't tell which database it guards. "
                         + "Boot creates no TransactionManager when no DataSource is @Primary, so the first "
@@ -983,7 +983,7 @@ class CodeRulesTests {
 
     @Test
     void scheduledJobsRunOnOneInstanceAtATime() {
-        frozenIfRecorded(methods()
+        chosen("CodeRulesTests.scheduledJobsRunOnOneInstanceAtATime", methods()
                 .should(beLockedIfTheProjectLocksScheduledJobs())
                 .because("the project runs its scheduled jobs under a distributed lock, so a job without one runs on "
                         + "every instance at once: double sends, double reads, and rows two instances both claim. Add "

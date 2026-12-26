@@ -131,6 +131,13 @@ class GuardHookTests(unittest.TestCase):
             self.assertEqual(result.refused, True, tool)
             self.assertIn("build and configuration problems", result.reason)
 
+    def test_blocks_setting_a_rules_level_also_in_a_new_file(self):
+        path = "backend/src/test/resources/harness-rules.properties"
+        self.assertIn("the team's decisions", self.guard({"tool_name": "Write", "tool_input": {
+            "file_path": str(Path(path).resolve())}}).reason)
+        self.assertTrue(self.guard({"tool_name": "Bash", "tool_input": {
+            "command": f"echo 'LogLeakCheck.credential=warn' >> {path}"}}).refused)
+
     def test_blocks_every_edit_to_a_modules_package_info_but_not_creating_one(self):
         root = Path(tempfile.mkdtemp())
         info = root / "src/main/java/com/acme/orders/package-info.java"
@@ -316,6 +323,9 @@ JUNIT = "src/test/resources/junit-platform.properties"
 AUTODETECTION = "junit.jupiter.extensions.autodetection.enabled"
 
 
+CHOICES = "# ours\nA.strict=error\nA.asked=warn\nA.kept=new-only we know\n"
+
+
 @unittest.skipUnless(BASH, "bash not found")
 class IntegrityCheckTests(unittest.TestCase):
     """The CI backstop for the guard hook: what a pull request may change, whichever tool changed it."""
@@ -327,6 +337,7 @@ class IntegrityCheckTests(unittest.TestCase):
                     "src/test/resources/archunit.properties": "freeze.store.default.allowStoreCreation=false\n",
                     "src/test/resources/modulith_store": "cycle|catalog,orders\ndependency|inventory|catalog\n",
                     "src/test/resources/harness_store/B.a.txt": "pom.xml|h2|test-database\n",
+                    "src/test/resources/harness-rules.properties": CHOICES,
                     "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests {}\n",
                     "src/test/java/com/acme/AuditBeforeReadArchRuleTests.java": "class AuditBeforeReadArchRuleTests {}\n",
                     "src/test/java/com/acme/OrderPropertyTests.java": "class OrderPropertyTests {}\n",
@@ -429,6 +440,36 @@ class IntegrityCheckTests(unittest.TestCase):
     def test_removing_a_fixed_build_problem_or_recording_that_a_rule_found_none_passes(self):
         self.assertEqual(self.check({"src/test/resources/harness_store/B.a.txt": ""}).returncode, 0)
         self.assertEqual(self.check({"src/test/resources/harness_store/B.new.txt": ""}).returncode, 0)
+
+    def test_a_rules_level_may_rise_but_not_fall(self):
+        rules = "src/test/resources/harness-rules.properties"
+        for passes, change in {
+                "a reason": CHOICES.replace("A.asked=warn", "A.asked=warn H2 is faster"),
+                "stricter": CHOICES.replace("A.asked=warn", "A.asked=new-only").replace("A.kept=new-only we know", "A.kept=error"),
+                "back to the default": CHOICES.replace("A.asked=warn\n", "").replace("A.kept=new-only we know\n", ""),
+                "a new strict rule, Windows line endings": (CHOICES + "\nB.new=error why\n").replace("\n", "\r\n"),
+                "a byte order mark": "\ufeff" + CHOICES[CHOICES.index("A.strict"):],
+                "a log leak named at its default": CHOICES + "LogLeakCheck.jwt=error\n"}.items():
+            with self.subTest(passes):
+                self.setUp()
+                self.assertEqual(self.check({rules: change}).returncode, 0)
+        for named, change in {
+                "A.strict": CHOICES.replace("A.strict=error\n", ""),
+                "A.kept": CHOICES.replace("A.kept=new-only we know", "A.kept=warn we know"),
+                "B.new": CHOICES + "B.new=warn a reason\n",
+                "LogLeakCheck.jwt": CHOICES + "LogLeakCheck.jwt=new-only\n",
+                "A.asked:warn": CHOICES.replace("A.asked=warn", "A.asked:warn"),
+                "A.\\u0061sked=warn": CHOICES + "A.\\u0061sked=warn\n"}.items():
+            with self.subTest(named):
+                self.setUp()
+                result = self.check({rules: change})
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"::error file={rules}::", result.stdout)
+                self.assertIn(named, result.stdout)
+        self.setUp()
+        self.assertIn("A.strict", self.check({rules: None}).stdout, "the file deleted")
+        self.setUp()
+        self.assertEqual(self.check({f"backend/{rules}": "C.x=warn\n"}).returncode, 1, "a new file")
 
     def test_each_protected_change_fails(self):
         cases = {"src/test/resources/archunit_store/abc": "A uses B\nC uses D\nE uses F\n",

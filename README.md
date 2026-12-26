@@ -139,7 +139,8 @@ flowchart LR
 The rules come last: a rule added on top of an unfixed bug only records the bug. The assessment never changes the project. See [Removing the harness](plugins/springboot-architecture/skills/spring-boot-team-harness/references/apply-options.md#removing-the-harness).
 
 - **Prove it before you adopt.** Doubt a finding? `serve.py` opens the report with an Agent panel: click **Prove it** on a card and the agent runs the relevant test in a throwaway worktree and replies with what it printed, for example `retryPending tasks registered = 0` when `@EnableScheduling` is missing.
-- **Green build on day one.** `baseline.py` records existing NullAway, ArchUnit, Spring Modulith, build and configuration violations, and fixed ones drop out. It can't record a logged credential or email address (`LogLeakCheck`), or tests that run in parallel without the locks they need, so fix those first.
+- **Green build on day one.** `baseline.py` records existing NullAway, ArchUnit, Spring Modulith, build and configuration violations, and fixed ones drop out. It can't record a logged credential or email address (`LogLeakCheck`), or tests that run in parallel without the locks they need, so fix those first, or set the email addresses to `warn`.
+- **The team decides what blocks.** One line in `harness-rules.properties` sets a rule to `error`, `new-only` or `warn`, with the reason beside it. With `--guardrails`, a pull request that lowers a level needs a maintainer's label.
 
 The page it draws has these tabs:
 

@@ -945,15 +945,22 @@ class Changes:
         else:
             content = target.read_text(encoding="utf-8")
             printed = fingerprint(relative, content)
+            # A copy from before a rule asked for its level doesn't name the rule.
+            named = re.compile(r'"(\w+Tests\.\w+|LogLeakCheck\.[\w-]+)"')
+            unread = sorted(set(named.findall(text)) - set(named.findall(content)))
+            older = ("; the rule tests don't compile until then"
+                     if relative.endswith("RuleChoices.java") and "ArchRule chosen(" not in content else
+                     f"; until then harness-rules.properties doesn't reach "
+                     f"{', '.join(unread) if len(unread) < 4 else 'its rules'}" if unread else "")
             if printed == fingerprint(relative, text):
                 self.keep(relative, "up to date")
             elif self.matches_lock(key, content, printed) or digest(content) in RELEASED.get(key, ()):
                 self.write(relative, text, "updated")
             elif key in self.lock:
-                self.keep(relative, f"edited since the harness wrote it; merge {source} by hand")
+                self.keep(relative, f"edited since the harness wrote it; merge {source} by hand{older}")
                 return
             else:
-                self.keep(relative, f"not written by this harness; to take {source}, delete it and rerun")
+                self.keep(relative, f"not written by this harness; to take {source}, delete it and rerun{older}")
                 return
         self.locked[key] = fingerprint(relative, text)
 

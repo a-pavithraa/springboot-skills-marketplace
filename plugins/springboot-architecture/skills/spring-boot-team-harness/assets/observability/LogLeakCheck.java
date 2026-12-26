@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -45,12 +46,20 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
     /** Not after the word page, as in nextPageToken or page_token, which says where the next page starts. */
     private static final String PAGE = "(?<!(?-i:Page|(?<![a-zA-Z])(?:page|PAGE))[_-]?)";
 
-    private static final Map<String, Pattern> SENSITIVE = Map.of(
-            "an email address", Pattern.compile("[\\w.+-]+@[\\w-]+\\.[\\w.-]+"),
-            "a JWT", Pattern.compile("eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"),
-            "a bearer token", Pattern.compile("(?i)bearer\\s+[\\w.~+/-]{8,}"),
-            "a credential", Pattern.compile("(?i)(password|passwd|secret|api[_-]?key|" + PAGE + "token)" + QUOTE + "\\s*[=:]\\s*"
-                    + QUOTE + "(?!null\\b)[^\\s,{}\\[\\]\"']+"));
+    /** A kind of leak, with the name under which the team can set its level in harness-rules.properties. */
+    private record Kind(String rule, String name, Pattern pattern) {
+
+        boolean in(String text) {
+            return pattern.matcher(text).find();
+        }
+    }
+
+    private static final List<Kind> SENSITIVE = List.of(
+            new Kind("LogLeakCheck.jwt", "a JWT", Pattern.compile("eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+")),
+            new Kind("LogLeakCheck.bearer-token", "a bearer token", Pattern.compile("(?i)bearer\\s+[\\w.~+/-]{8,}")),
+            new Kind("LogLeakCheck.credential", "a credential", Pattern.compile("(?i)(password|passwd|secret|api[_-]?key|" + PAGE + "token)" + QUOTE + "\\s*[=:]\\s*"
+                    + QUOTE + "(?!null\\b)[^\\s,{}\\[\\]\"']+")),
+            new Kind("LogLeakCheck.email-address", "an email address", Pattern.compile("[\\w.+-]+@[\\w-]+\\.[\\w.-]+")));
 
     @Override
     public void beforeEach(ExtensionContext context) {
@@ -79,7 +88,7 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
 
     /** The failure ends up in test reports, so a message that holds the value itself stays out of it. */
     private static String withoutValue(String message) {
-        return SENSITIVE.values().stream().anyMatch(kind -> kind.matcher(message).find())
+        return SENSITIVE.stream().anyMatch(kind -> kind.in(message))
                 ? "(left out: the value is joined into the message)"
                 : message;
     }
@@ -113,6 +122,9 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
         private final Map<Thread, String> running = new ConcurrentHashMap<>();
 
         private final List<Leak> leaks = Collections.synchronizedList(new ArrayList<>());
+
+        /** What the team set to warn, by rule: printed once, after the last test. */
+        private final Map<String, Set<String>> tolerated = new TreeMap<>();
 
         static Watch of(ExtensionContext context) {
             return context.getRoot().getStore(NAMESPACE).getOrComputeIfAbsent(Watch.class, type -> {
@@ -157,11 +169,14 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
                 return;
             }
             String text = text(event);
-            String kinds = SENSITIVE.entrySet().stream()
-                    .filter(kind -> kind.getValue().matcher(text).find())
-                    .map(Map.Entry::getKey)
-                    .sorted()
-                    .collect(Collectors.joining(" and "));
+            Map<Boolean, List<Kind>> found = SENSITIVE.stream()
+                    .filter(kind -> kind.in(text))
+                    .collect(Collectors.partitioningBy(kind -> RuleChoices.warns(kind.rule())));
+            synchronized (tolerated) {
+                found.get(true).forEach(kind -> tolerated.computeIfAbsent(kind.rule(), rule -> new TreeSet<>())
+                        .add(event.getLoggerName() + " logged " + kind.name() + ": " + withoutValue(event.getMessage())));
+            }
+            String kinds = found.get(false).stream().map(Kind::name).sorted().collect(Collectors.joining(" and "));
             if (kinds.isEmpty()) {
                 return;
             }
@@ -198,6 +213,9 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
             logback().removeListener(this);
             root().detachAppender(this);
             stop();
+            synchronized (tolerated) {
+                tolerated.forEach(RuleChoices::warn);
+            }
             synchronized (leaks) {
                 if (!leaks.isEmpty()) {
                     fail(messages(leaks));

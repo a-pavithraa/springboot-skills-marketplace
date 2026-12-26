@@ -98,6 +98,14 @@ class BuildSetupTests {
 
     private static final Set<String> SCHEMA_FROM_HIBERNATE = Set.of("update", "create", "create-drop", "create-only");
 
+    /** Not a rule a team can choose a level for: it checks the file that holds those choices. */
+    @Test
+    void teamChoicesAreReadable() throws IOException {
+        RuleChoices.unread().forEach(rule -> RuleChoices.print(rule + " is set in harness-rules.properties, but no test here "
+                + "reads it: it is misspelt, not installed, or its test was edited before choices existed"));
+        assertThat(RuleChoices.mistakes()).isEmpty();
+    }
+
     @Test
     void bootDependenciesAreNotTestOnly() throws Exception {
         List<Problem> problems = dependencies().stream()
@@ -399,13 +407,13 @@ class BuildSetupTests {
                 }
             }
         }
-        List<String> problems = settings.stream()
+        List<Problem> problems = settings.stream()
                 .distinct()
-                .map(setting -> BUILD_FILE + ": " + setting + " wins over src/test/resources/junit-platform.properties,"
+                .map(setting -> new Problem(Path.of(BUILD_FILE), setting + "|parallel-setting", BUILD_FILE + ": " + setting + " wins over src/test/resources/junit-platform.properties,"
                         + " where the rules that make Spring tests take turns read whether tests run side by side, so "
-                        + "they would check the wrong setting. Move it to junit-platform.properties")
+                        + "they would check the wrong setting. Move it to junit-platform.properties"))
                 .toList();
-        assertThat(problems).isEmpty();
+        assertThat(RuleChoices.unrecorded("BuildSetupTests.parallelSettingsLiveInOneFile", problems)).isEmpty();
     }
 
     @Test

@@ -355,6 +355,32 @@ class MainTests(unittest.TestCase):
         code, _ = self.rules_failing_with("[ERROR] COMPILATION ERROR")
         self.assertEqual(1, code)
 
+    def test_a_rule_the_team_set_to_error_is_left_to_fix_and_the_rest_is_recorded(self):
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+        write = lambda text: (project / baseline.RULE_CHOICES).write_text(text, encoding="utf-8")
+        (project / baseline.RULE_CHOICES).parent.mkdir(parents=True)
+        failed = "[ERROR]   CodeRulesTests.timeComesFromAClock:420 Architecture Violation"
+        with mock.patch.object(baseline.Path, "resolve", lambda self: project):
+            write("CodeRulesTests.timeComesFromAClock=error we use Clock\r\n")
+            code, printed = self.rules_failing_with(failed)
+            self.assertEqual(0, code, printed)
+            self.assertIn("Not recorded (fix these): CodeRulesTests.timeComesFromAClock", printed)
+            write("\ufeffCodeRulesTests.timeComesFromAClock=error\n")
+            self.assertEqual(0, self.rules_failing_with(failed)[0], "a byte order mark, as PowerShell writes")
+            write("# CodeRulesTests.timeComesFromAClock=error\nCodeRulesTests.timeComesFromAClock=new-only\n")
+            self.assertEqual(1, self.rules_failing_with(failed)[0])
+
+            boundary = project / "src/test/java/com/acme/ModuleBoundariesTests.java"
+            boundary.parent.mkdir(parents=True)
+            boundary.write_text("class ModuleBoundariesTests {}\n")
+            write("ModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n")
+            calls, printed = self.run_main(0)
+        self.assertFalse(any("-Dtest=ModuleBoundariesTests" in call for call in calls), "at warn there is nothing to record")
+        self.assertIn("ModuleBoundariesTests.modulesRespectTheirBoundaries is set to warn", printed)
+        mistake = "[ERROR]   CodeRulesTests.a:1 IllegalState harness-rules.properties, line 3: write <rule>=<level> <reason>"
+        self.assertIn("Fix the line of harness-rules.properties", baseline.failure(project, "the rule tests failed.", mistake))
+
     def test_a_clean_run_formats_and_prints_the_next_step(self):
         calls, printed = self.run_main(0)
         self.assertEqual(calls[-1], ("spotless:apply",))
