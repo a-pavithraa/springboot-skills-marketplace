@@ -121,6 +121,7 @@ spring:
 - Size from measurement. A common starting point is `cores * 2 + 1` (the HikariCP pool-sizing guidance). Large pools (100+) add contention and can exceed the database's connection limit.
 - Pool size × number of instances must stay below the database's `max_connections`.
 - With virtual threads, many more threads can wait for connections. The pool becomes the limit. Do not raise it without checking the database.
+- `spring.datasource.connection-fetch: lazy` (Boot 4.1+, default `eager`) takes a connection at a transaction's first statement, not at its start. It helps a transaction that calls another system before it touches the database, and changes nothing after the first read.
 
 ## Indexes
 

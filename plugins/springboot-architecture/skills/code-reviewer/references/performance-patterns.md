@@ -209,7 +209,7 @@ spring:
 |------|-----|-----|
 | Custom `AsyncConfigurer` or `TaskExecutor` bean while `spring.threads.virtual.enabled=true` | The custom executor replaces Boot's, so `@Async` does not run on virtual threads | Remove the custom bean, or build it on virtual threads on purpose |
 | `@Async` method called from the same class | The proxy is skipped; the call runs synchronously | Call it through another bean |
-| `@Async` side effect (email, message) sent inside a transaction | It can run before the commit, or for a rolled-back change | Publish an event and handle it with `@TransactionalEventListener` (or `@ApplicationModuleListener`) |
+| `@Async` side effect (email, message) sent inside a transaction | It can run before the commit, or for a rolled-back change | Publish an event and handle it with `@Async @TransactionalEventListener`. `@ApplicationModuleListener` holds a database connection while it sends |
 | `@Async void` method with no error handling | Exceptions are only logged | Return `CompletableFuture`, or configure an `AsyncUncaughtExceptionHandler` |
 | Unbounded queue or no limit with virtual threads | Memory growth; overloads downstream systems | Set `queue-capacity` or `simple.concurrency-limit` |
 
