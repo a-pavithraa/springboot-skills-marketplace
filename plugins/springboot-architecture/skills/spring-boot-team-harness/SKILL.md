@@ -13,7 +13,7 @@ On a new project, go straight to [Apply it](#apply-it) with `--nullaway all --gu
 
 Each step is its own branch and pull request, and useful if the team stops there. Settle with the user which steps to take, then do them in this order.
 
-1. **Assess and measure.** Read `references/assess.md` first: it says what the report holds, how to check its causes against the code, the `conclusions.json` you write, and how to draw and serve the page.
+1. **Assess and measure.** Read `references/assess.md` first: it says how to read one workflow yourself, how to check the report's causes against the code, the `conclusions.json` you write, and how to draw and serve the page. `references/assess-details.md` explains a signal or a part of the page when you need it.
    ```bash
    python3 ${CLAUDE_SKILL_DIR}/scripts/assess.py . --measure-contexts
    ```
