@@ -12,7 +12,7 @@ It checks out the last commit in a temporary git clone, not a worktree, so a bui
 
 | Field | Holds |
 |---|---|
-| `level`, `default`, `reason` | the level that applies, the one without a line in `harness-rules.properties`, and the team's reason. A line no test of the project reads doesn't count: `unread_choices` names it |
+| `level`, `default`, `reason` | the level that applies, the one without a line in `harness-rules.properties`, and the team's reason. A line no test of the project reads doesn't count: `unread_choices` names it (before the harness is installed, only a misspelt rule) |
 | `recorded` | how many older problems the commit's records hold; `null` without a record, which isn't the same as 0 |
 | `ran`, `found` | whether this run checked the rule, and what it found; `found` is `null` when it didn't run or failed without saying why, never 0. After an interrupted build, a rule can have findings and `ran: false`. A `LogLeakCheck` rule never runs here: only the whole test suite shows a leak |
 

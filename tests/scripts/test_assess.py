@@ -1379,7 +1379,9 @@ class RuleRowsTests(unittest.TestCase):
     def test_a_choice_no_test_reads_is_named(self):
         root = self.project({"src/test/java/com/acme/shop/CodeRulesTests.java": f'chosen("{self.CLOCK}", rule)\n',
                              "src/test/java/com/acme/shop/RuleChoices.java": f'Set.of("{self.LOCKS}")\n'})
-        self.assertEqual([self.LOCKS], assess.unread_choices(root, [self.CLOCK, self.LOCKS]))
+        self.assertEqual([self.LOCKS], assess.unread_choices(root, [self.CLOCK, self.LOCKS], True))
+        self.assertEqual(["CodeRulesTests.typo"], assess.unread_choices(self.project({"pom.xml": ""}), [self.CLOCK, "CodeRulesTests.typo"], False),
+                         "written before the install, which then reads them")
 
     def test_a_record_or_rule_test_in_another_encoding_does_not_stop_the_assessment(self):
         root = self.project({"src/test/java/com/acme/shop/CodeRulesTests.java": "", assess.ARCHUNIT_STORE + "/stored.rules": "",

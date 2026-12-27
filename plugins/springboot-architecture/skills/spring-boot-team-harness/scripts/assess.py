@@ -1054,9 +1054,12 @@ def team_choices(project: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
     return chosen, mistakes
 
 
-def unread_choices(project: Path, chosen: Iterable[str]) -> list[str]:
+def unread_choices(project: Path, chosen: Iterable[str], harnessed: bool) -> list[str]:
     """The rules the team's file names that no test of the commit reads: misspelt, not installed, or in a test from
-    before levels existed. The build only warns about these."""
+    before levels existed. The build only warns about these. Before the harness is installed, the misspelt ones."""
+    if not harnessed:
+        known = {row["rule"] for row in rule_rows({}, {}, [], [])}
+        return sorted(rule for rule in chosen if rule not in known)
     tests = "".join(source.read_text(encoding="utf-8", errors="replace") for source in (project / "src" / "test").rglob("*.java")
                     if source.name != "RuleChoices.java")
     return sorted(rule for rule in chosen if f'"{rule}"' not in tests)
@@ -2012,8 +2015,8 @@ def brief(report: dict, limit: int = 60) -> str:
             lines.append(f"CHOICE: {row['rule']}={row['level']} (default {row['default']}): "
                          f"{row['reason'] or 'no reason given'}")
     if report.get("unread_choices"):
-        lines.append(f"NOT READ: harness-rules.properties sets {', '.join(report['unread_choices'])}, which no test of the "
-                     "project reads, so the choice changes nothing")
+        lines.append(f"NOT READ: harness-rules.properties sets {', '.join(report['unread_choices'])}, which no test "
+                     "reads, so the choice changes nothing")
     lines += [f"MISTAKE: {mistake}. Every rule stops until it is fixed" for mistake in report.get("choice_mistakes", [])]
     if not_covered(report):
         lines.append(f"NOT COVERED: {not_covered(report)}")
@@ -4337,7 +4340,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                                    "with the harness's log check in it shows that."))
     if report.get("unread_choices"):
         blind.append(("Choices nothing reads", f"harness-rules.properties sets {', '.join(report['unread_choices'])}, but no "
-                      "test of the project reads that: the name is wrong, or the test is missing or older than levels."))
+                      "test reads that: the name is wrong, or the test is missing or older than levels."))
     if not_covered(report):
         blind.append(("Your own rules", f"This report leaves out {not_covered(report)}."))
     blind.append(("Behaviour", "How the code behaves when it runs, its configuration per environment, and whether the "
@@ -4534,7 +4537,7 @@ def main():
                  "observability_installed": (source / "docs" / "observability.md").exists(),
                  "own_rule_tests": own_rule_tests(source)}
         chosen, mistakes = team_choices(source)
-        unread = unread_choices(source, chosen)
+        unread = unread_choices(source, chosen, facts["harnessed"])
         recorded = recorded_counts(source)
         # Read before the gates change the checkout: the build, its lock and this machine's JDK decide it, with or
         # without --no-build, as they do for the installer.
