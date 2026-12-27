@@ -134,6 +134,8 @@ function playwright() {
     check(await page.locator('#choices').isHidden(), 'a level the rule does not offer is ignored in the address');
     check((await page.locator('tr[data-rule="CodeRulesTests.testsAreNotDisabled"] .does').textContent()) === 'left out with its part',
       'a rule of an unticked part says it is left out');
+    await go(page, '#apply?parts=design&levels=CodeRulesTests.testsAreNotDisabled=warn');
+    check(await page.locator('#choices').isHidden(), 'a changed rule of an unticked part gives no line to save');
     const leak = page.locator('tr[data-rule="LogLeakCheck.credential"]');
     check((await leak.locator('td.num').innerText()).includes('not run') && (await leak.locator('option').allInnerTexts()).join() === 'error,warn',
       'a log check reads "not run", never 0, and offers no new-only');

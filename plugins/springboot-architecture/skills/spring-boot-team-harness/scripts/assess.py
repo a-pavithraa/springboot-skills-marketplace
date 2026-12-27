@@ -1252,21 +1252,6 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     baselined = run(recording, target, env)
     output = baselined.stdout + baselined.stderr
     bugs = error_prone_findings(target, base, output)
-    pom = target / "pom.xml"
-    # Error Prone errors stop the compile before the rule tests run: record them, warn on those checks in the
-    # clone only, and run again. shortcut: Maven only; on Gradle the build still stops at them.
-    for _ in range(3):
-        checks = {finding["rule"].removeprefix("ErrorProne.") for finding in bugs}
-        if baselined.returncode == 0 or not checks or not pom.is_file():
-            break
-        text = pom.read_text(encoding="utf-8")
-        pom.write_text(text.replace("-Xplugin:ErrorProne", "-Xplugin:ErrorProne " + " ".join(
-            f"-Xep:{check}:WARN" for check in sorted(checks) if f"-Xep:{check}:WARN" not in text), 1),
-            encoding="utf-8")
-        baselined = run(recording, target, env)
-        output += baselined.stdout + baselined.stderr
-        known = {finding["id"] for finding in bugs}
-        bugs += [finding for finding in error_prone_findings(target, base, output) if finding["id"] not in known]
     if baselined.returncode != 0:
         return (gate_findings(target, base, output) + bugs + remote_call_findings(target, base),
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
@@ -2449,8 +2434,13 @@ def progress_rows(since: dict) -> list[tuple[str, str, str]]:
     """What changed, the rule or module, and the detail: one row each, for the brief and the page."""
     rows = [(f"{row['count']} {label}", row["rule"], row.get("how") or "e.g. " + clip(finding_brief(shorten(row["example"])), 160))
             for key, label in PROGRESS_KINDS for row in since[key]]
-    rows += [("saved in the baseline", row["rule"], f"{row['before']} before, {row['now']} now: the build lets them through")
-             for row in since["recorded"]]
+    saved = since["recorded"]
+    if len(saved) > 1 and not any(row["before"] for row in saved):
+        rows.append(("saved in the baseline", f"{len(saved)} rules", f"{sum(row['now'] for row in saved)} older problems in a "
+                     "first baseline: the build lets them through"))
+    else:
+        rows += [("saved in the baseline", row["rule"], f"{row['before']} before, {row['now']} now: the build lets them through")
+                 for row in saved]
     rows += [("loosened", row["rule"], f"{row['before']} before, {row['now']} now"
               + ("" if row["now"] == NOT_IN_BUILD else f": {row['reason'] or 'no reason given'}")) for row in since["loosened"]]
     rows += [("fewer tests", row["module"], f"{row['before']} test methods before, {row['now']} now: a finding can be gone "
@@ -3316,8 +3306,10 @@ document.documentElement.classList.add('js');
     const changed = edits().length;
     if ($('level-edits')) $('level-edits').textContent = changed ? changed + (changed === 1 ? ' change' : ' changes')
       + (hidden ? ', ' + hidden + ' hidden by the filter' : '') : '';
-    $('choices').hidden = !changed;
-    $('choice-lines').textContent = edits().map(([rule, level]) => rule + '=' + level).join('\n');
+    // No test reads a line for a rule that is left out with its part.
+    const lines = edits().filter(([rule]) => installs(rule)).map(([rule, level]) => rule + '=' + level);
+    $('choices').hidden = !lines.length;
+    $('choice-lines').textContent = lines.join('\n');
   }
   const extras = [...document.querySelectorAll('input.extra')], parallel = extras.find(box => box.value === '--parallel-tests');
   const added = () => extras.filter(box => box.checked && !box.dataset.on).map(box => box.value);
@@ -3912,13 +3904,13 @@ def violations(count: int) -> str:
 
 def fails_until_fixed(finding: dict) -> bool:
     """A finding the record can't hold, so the build fails on it after applying until it is fixed."""
-    return finding["rule"].partition(".")[2] in NEVER_RECORDED
+    return finding["rule"].partition(".")[2] in NEVER_RECORDED or finding["rule"].startswith("ErrorProne.")
 
 
 def installed_whatever_is_chosen(finding: dict) -> bool:
-    """ConfigurationKeysTests and BuildSetupTests' build rules go in under any --areas."""
+    """ConfigurationKeysTests, BuildSetupTests' build rules and Error Prone go in under any --areas."""
     test_class, _, rule = finding["rule"].partition(".")
-    return always_installed(test_class, rule)
+    return test_class == "ErrorProne" or always_installed(test_class, rule)
 
 
 def without_nullaway(report: dict) -> bool:

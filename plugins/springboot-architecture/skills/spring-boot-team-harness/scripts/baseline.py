@@ -59,6 +59,8 @@ STATEMENTS = {"if", "for", "while", "switch", "catch", "synchronized", "try", "d
 # Maven prints "[ERROR] path:[line,column] [NullAway]", Gradle "path:line: error: [NullAway]".
 NULLAWAY_ERROR = re.compile(r"^(?:\[ERROR\] (?P<maven>.+?\.java):\[(?P<mline>\d+),\d+\]|"
                             r"(?P<gradle>\S.*?\.java):(?P<gline>\d+): error:) \[NullAway\] ?(?P<message>.*)$", re.M)
+# Every other Error Prone error in the same output.
+OTHER_ERROR = re.compile(NULLAWAY_ERROR.pattern.replace(r"\[NullAway\]", r"\[(?P<check>(?!NullAway\])\w+)\]"), re.M)
 TYPE_DECLARATION = re.compile(
     r"^(?:(?:public|protected|private|abstract|final|sealed|non-sealed|static|strictfp)\s+)*"
     r"(?:class|interface|enum|record)\s+\w", re.M)
@@ -146,6 +148,14 @@ def nullaway_errors(output: str) -> dict[Path, list[str]]:
         found.setdefault(Path(path[1:] if re.match(r"/[A-Za-z]:/", path) else path), {})[
             f"{match['mline'] or match['gline']}: {match['message'].strip()}"] = None
     return {path: list(errors) for path, errors in found.items()}
+
+
+def other_errors(output: str, project: Path) -> list[str]:
+    """Error Prone's errors that no mark or record accepts, each once, as javac prints them: assess.py reads them."""
+    return list(dict.fromkeys(
+        f"{shown(Path(re.sub(r'^/(?=[A-Za-z]:/)', '', match['maven'] or match['gradle'])), project)}:"
+        f"{match['mline'] or match['gline']}: error: [{match['check']}] {match['message'].strip()}"
+        for match in OTHER_ERROR.finditer(output)))
 
 
 def first_errors(output: str) -> dict[Path, str]:
@@ -350,14 +360,16 @@ def build(project: Path, *args: str) -> tuple[int, str]:
 
 
 @contextlib.contextmanager
-def nullaway_only(project: Path):
+def nullaway_only(project: Path, errors_too: bool = False):
     """Error Prone's other checks off while the block runs, the build file put back after. On a real codebase a
-    compile with NullAway alone took 74 s against 236 s with every default check. A build file the harness didn't
-    write is left as it is, only slower."""
+    compile with NullAway alone took 74 s against 236 s with every default check. errors_too leaves on the ones that
+    fail the build, which cost little: 48 s against 45 s on another. A build file the harness didn't write is left as
+    it is, only slower."""
     gradle = gradle_build_file(project) is not None
     path = project / ("gradle/harness.gradle" if gradle else "pom.xml")
-    anchor, replacement = (("options.errorprone {", "options.errorprone {\n        disableAllChecks = true") if gradle
-                           else ("-Xplugin:ErrorProne ", "-Xplugin:ErrorProne -XepDisableAllChecks "))
+    off = "AllWarnings" if errors_too else "AllChecks"
+    anchor, replacement = (("options.errorprone {", f"options.errorprone {{\n        disable{off} = true") if gradle
+                           else ("-Xplugin:ErrorProne ", f"-Xplugin:ErrorProne -XepDisable{off} "))
     original = path.read_bytes() if path.is_file() else None
     text = original.decode("utf-8") if original is not None else ""
     if text.count(anchor) != 1:
@@ -671,11 +683,16 @@ def mark_null_errors(project: Path, dry_run: bool) -> None:
     # outside a method, or one a method mark didn't silence, marks the class on the next round.
     marked: dict[Path, list[str]] = {}
     errors: dict[Path, str] = {}
-    for _ in range(MAX_ROUNDS):
-        with nullaway_only(project):
+    bugs: list[str] = []
+    for number in range(MAX_ROUNDS):
+        with nullaway_only(project, errors_too=number == 0):
             code, output = build(project, *steps(project)["compile"])
         found = nullaway_errors(output)
         errors = {**{path: lines[0] for path, lines in found.items()}, **errors}
+        if number == 0:
+            bugs = other_errors(output, project)
+            if bugs and not found:
+                continue
         if code == 0 or not found:
             break
         if checked_before and not dry_run:
@@ -704,6 +721,9 @@ def mark_null_errors(project: Path, dry_run: bool) -> None:
         print("NullAway: first error per file")
         for path in sorted(marked):
             print(f"  {shown(path, project)}:{masked(errors.get(path, '?: not reported'))}")
+    if bugs:
+        print("Not recorded (fix these before the build compiles): Error Prone")
+        print("\n".join(map(masked, bugs)))
     if dry_run:
         return
     if code != 0:
@@ -731,7 +751,9 @@ def main():
             forget_records(project)
         adopted = adopted_before(project)
         mark_null_errors(project, dry_run=False)
-        ran = record_rule_violations(project) | record_module_violations(project)
+        # Gradle compiles again when the build file changes, and would stop at what mark_null_errors listed.
+        with nullaway_only(project):
+            ran = record_rule_violations(project) | record_module_violations(project)
         if null_checks(project):
             record = project / HARNESS_STORE / NULL_CHECKS
             record.parent.mkdir(parents=True, exist_ok=True)

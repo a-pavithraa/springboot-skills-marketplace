@@ -45,6 +45,18 @@ class NullAwayOnlyTests(unittest.TestCase):
             raise RuntimeError
         self.assertEqual(pom, (project / "pom.xml").read_bytes())
 
+    def test_the_first_compile_keeps_the_checks_that_fail_the_build(self):
+        project = self.project()
+        (project / "pom.xml").write_text("<arg>-Xplugin:ErrorProne -Xep:NullAway:ERROR</arg>")
+        with baseline.nullaway_only(project, errors_too=True):
+            self.assertIn("-Xplugin:ErrorProne -XepDisableAllWarnings -Xep", (project / "pom.xml").read_text())
+        (project / "pom.xml").unlink()
+        (project / "build.gradle").write_text("")
+        (project / "gradle").mkdir()
+        (project / "gradle/harness.gradle").write_text("options.errorprone {\n}\n")
+        with baseline.nullaway_only(project, errors_too=True):
+            self.assertIn("disableAllWarnings = true\n", (project / "gradle/harness.gradle").read_text())
+
     def test_gradle_disables_the_other_checks_inside_the_harness_block(self):
         project = self.project()
         (project / "build.gradle").write_text("plugins { id 'java' }\n")
@@ -588,6 +600,17 @@ class MainTests(unittest.TestCase):
             baseline.main()
         out.flush()
         return path, out.buffer.getvalue().decode("utf-8")
+
+    def test_error_prones_other_errors_are_listed_to_fix_and_dont_stop_the_adoption(self):
+        bug = "[ERROR] {path}:[11,9] [BoxedPrimitiveEquality] Comparison using reference equality\n"
+        listed = ("Not recorded (fix these before the build compiles): Error Prone\n"
+                  "src/main/java/a/A.java:11: error: [BoxedPrimitiveEquality] Comparison using reference equality\n")
+        for compiles in ((bug * 2, ""), (bug + "[ERROR] {path}:[7,16] [NullAway] returning @Nullable expression\n", "")):
+            _, printed = self.marking_run(*compiles)
+            self.assertIn(listed, printed.replace("\r\n", "\n"))
+            self.assertEqual(1, printed.count("error: ["))
+            self.assertIn("Next: ", printed)
+        self.assertNotIn("Error Prone", self.marking_run("")[1])
 
     def test_marks_only_the_failing_method(self):
         path, printed = self.marking_run("[ERROR] {path}:[7,16] [NullAway] returning @Nullable expression\n", "")
