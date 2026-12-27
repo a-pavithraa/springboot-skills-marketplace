@@ -75,7 +75,10 @@ final class HarnessSupport {
         return All.TESTS;
     }
 
-    /** The module named to apply_harness.py that the class is in, the innermost one, or else its first package below the base. */
+    /**
+     * The module named to apply_harness.py that the class is in, the innermost one; or the package beside a named one; or
+     * else the first package below the base.
+     */
     static String moduleOf(JavaClass type) {
         String name = type.getPackageName();
         if (name.equals(BASE_PACKAGE)) {
@@ -88,6 +91,11 @@ final class HarnessSupport {
         return MODULES.stream()
                 .filter(module -> (below + ".").startsWith(module + "."))
                 .max(Comparator.comparingInt(String::length))
+                .or(() -> MODULES.stream()
+                        .map(module -> module.substring(0, module.lastIndexOf('.') + 1))
+                        .filter(parent -> !parent.isEmpty() && below.startsWith(parent))
+                        .max(Comparator.comparingInt(String::length))
+                        .map(parent -> parent + below.substring(parent.length()).replaceFirst("\\..*", "")))
                 .orElseGet(() -> below.replaceFirst("\\..*", ""));
     }
 

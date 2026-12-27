@@ -927,6 +927,17 @@ class ApplyHarnessTests(unittest.TestCase):
                 self.assertEqual(not declared, "module boundaries aren't checked: nothing in the project declares modules" in first.stdout)
                 self.run_script(root)
                 self.assertEqual(declared, gate.exists(), "a rerun keeps the choice and doesn't read back what the harness added")
+                self.assertIn(f"HAS_MODULES = {str(declared).lower()};", gate.with_name("HarnessSupport.java").read_text(encoding="utf-8"))
+
+    def test_the_rules_know_of_modules_the_install_does_not_check(self):
+        root = self.project(STANDARD, {"src/main/java/com/acme/orders/billing/package-info.java":
+                                       "@org.springframework.modulith.ApplicationModule\npackage com.acme.orders.billing;\n"})
+        support = root / "src/test/java/com/acme/orders/HarnessSupport.java"
+        for flags, has in ((("--areas", "tests"), "true"), ((), "true"), (("--no-modules",), "false"), ((), "false"), (("--modules",), "true")):
+            with self.subTest(flags):
+                done = self.run_script(root, *flags)
+                self.assertEqual(0, done.returncode, done.stderr)
+                self.assertIn(f"HAS_MODULES = {has};", support.read_text(encoding="utf-8"))
 
     def test_named_modules_reach_the_test_and_stay_on_a_rerun(self):
         java = "src/main/java/com/acme/orders/"
@@ -959,6 +970,7 @@ class ApplyHarnessTests(unittest.TestCase):
         (root / "src/test/resources/modulith_store").write_text("cycle|a,b\n", encoding="utf-8")
         self.assertNotIn("other modules than before", self.run_script(root).stdout)
         self.assertIn("other modules than before", self.run_script(root, "--modules", "modules.billing,modules.returns").stdout)
+        self.assertIn('MODULES = List.of("modules.billing", "modules.returns");', gate.with_name("HarnessSupport.java").read_text(encoding="utf-8"))
         self.assertIn('> MODULES = List.of("modules.billing", "modules.returns");', gate.read_text(encoding="utf-8"))
         skill = (root / ".claude/skills/add-module/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("com.acme.orders.modules.<module>.internal", skill)

@@ -2070,6 +2070,10 @@ perl -0pi -e 's|MODULES = List\.of\(\)|MODULES = List.of("area.billing", "area.r
 if ! own_service && grep -q "was violated (1 times)" out.log && grep -q "mocks Returns, a service of module area.returns" out.log; then
   pass "own module's service: a named module inside a package is a module of its own"
 else fail "own module's service: the named modules weren't told apart"; tail -40 out.log; fi
+perl -pi -e 's|, "area.returns"\)|)|' $support
+if ! own_service && grep -q "was violated (1 times)" out.log && grep -q "mocks Returns, a service of module area.returns" out.log; then
+  pass "own module's service: a package beside a named module is a module of its own"
+else fail "own module's service: a package beside a named module was taken for part of another"; tail -40 out.log; fi
 perl -pi -e 's|HAS_MODULES = true|HAS_MODULES = false|' $support
 if own_service; then pass "own module's service: not asked where nothing declares modules"
 else fail "own module's service: a layer was taken for a module"; tail -40 out.log; fi
