@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -287,6 +288,251 @@ class RulesThatRanTests(unittest.TestCase):
             return stat(path, **options)
         with mock.patch.object(Path, "stat", gone):
             self.assertEqual({}, baseline.test_reports(self.project))
+
+
+class AdoptionTests(unittest.TestCase):
+    """main() on a project whose build is a stand-in that behaves like the rule tests: a rule fails while it finds
+    something its record doesn't hold, and a recording run writes a record, also an empty one, for a rule without."""
+
+    A, B, ADDED = "CodeRulesTests.a", "DesignRulesTests.b", "CodeRulesTests.added"
+    H2, KEYS = "BuildSetupTests.testsRunOnTheProductionDatabase", "ConfigurationKeysTests.keys"
+    SCHEMA, LOCK = "BuildSetupTests.schemaComesFromMigrations", "CodeRulesTests.springTestsHoldTheContextLock"
+    MODULES = baseline.BOUNDARY_RULE
+
+    def setUp(self):
+        self.project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.project, True)
+        (self.project / "pom.xml").write_text("<project></project>\n")
+        self.rules = [self.A, self.B, self.H2, self.KEYS, self.SCHEMA, self.LOCK, self.MODULES]
+        self.found: dict[str, list[str]] = {}
+        self.calls: list[tuple[str, ...]] = []
+        self.compile = [(0, "")]
+        self.stops_at = ""
+
+    def record(self, rule: str) -> Path:
+        return (self.project / baseline.MODULITH_STORE if rule == self.MODULES
+                else self.project / baseline.HARNESS_STORE / f"{rule}.txt" if rule.split(".")[0] + ".java" in baseline.BUILD_TESTS
+                else self.project / baseline.ARCHUNIT_STORE / rule)
+
+    def build(self, _: Path, *args: str) -> tuple[int, str]:
+        self.calls.append(args)
+        if args[0] != "test":
+            return self.compile.pop(0) if len(self.compile) > 1 else self.compile[0]
+        names = next(arg for arg in args if arg.startswith("-Dtest=")).removeprefix("-Dtest=").split(",")
+        recording = {"-Dharness.store.record=true", "-Dmodulith.store.record=true"} & set(args)
+        levels, output = baseline.choices(self.project), ""
+        for name in names:
+            rules = [rule for rule in self.rules if rule.startswith(name + ".")]
+            for rule in rules:
+                record, violations = self.record(rule), self.found.get(rule, [])
+                if recording and not record.exists() and rule != self.LOCK and levels.get(rule, "new-only") == "new-only":
+                    record.parent.mkdir(parents=True, exist_ok=True)
+                    record.write_text("".join(line + "\n" for line in violations))
+                    if record.parent.name == "archunit_store":
+                        with (record.parent / "stored.rules").open("a", encoding="utf-8", newline="") as index:
+                            index.write(f"classes\\ should\\ behave,\\ because\\ {rule}\\ says\\:\\ so={rule}\n")
+                held = record.read_text().splitlines() if record.exists() and levels.get(rule) != "error" else []
+                new = [line for line in violations if line not in held] if levels.get(rule) != "warn" else []
+                if new:
+                    output += f"[ERROR]   {rule}:12 violated\n" + "".join(f"Class <{line}> is wrong\n" for line in new)
+            if name == self.stops_at:
+                return 1, "java.lang.OutOfMemoryError: Java heap space"
+            if rules:
+                write_report(self.project, name, [rule.split(".")[1] for rule in rules])
+        return (1 if output else 0), output
+
+    def baseline(self, *options: str) -> tuple[bool, str]:
+        tests = self.project / "src/test/java/com/acme"
+        tests.mkdir(parents=True, exist_ok=True)
+        for name in {rule.split(".")[0] for rule in self.rules}:
+            methods = "".join(f"    @Test\n    void {rule.split('.')[1]}() {{\n        rule.because(\"{rule} says: so\");\n    }}\n"
+                              for rule in self.rules if rule.startswith(name + "."))
+            (tests / f"{name}.java").write_text(f"class {name} {{ RuleChoices choices;\n{methods}}}\n")
+        self.calls.clear()
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.object(baseline, "build", self.build), \
+                mock.patch.object(sys, "argv", ["baseline.py", str(self.project), *options]), contextlib.redirect_stdout(out):
+            try:
+                baseline.main()
+                stopped = ""
+            except SystemExit as stop:
+                stopped = str(stop.code)
+        out.flush()
+        return not stopped, out.buffer.getvalue().decode("utf-8").replace("\r\n", "\n") + stopped
+
+    def kept(self) -> dict[str, bytes]:
+        """What the team commits: the records and the choices."""
+        resources = self.project / "src/test/resources"
+        return {path.relative_to(resources).as_posix(): path.read_bytes() for path in resources.rglob("*") if path.is_file()}
+
+    def chosen(self) -> str:
+        choices = self.project / baseline.RULE_CHOICES
+        return "".join(line + "\n" for line in choices.read_text(encoding="utf-8").splitlines()
+                       if not line.startswith("#")) if choices.exists() else ""
+
+    def test_rules_record_one_at_a_time_and_still_see_whether_the_tests_run_in_parallel(self):
+        self.assertTrue(self.baseline()[0])
+        rules = next(call for call in self.calls if any("CodeRulesTests" in arg for arg in call))
+        self.assertIn("-Djunit.jupiter.execution.parallel.mode.classes.default=same_thread", rules, "the records share an index")
+        self.assertIn("-Djunit.jupiter.execution.parallel.mode.default=same_thread", rules)
+        self.assertFalse(any("parallel.enabled" in arg for arg in rules), "the lock rules read it")
+
+    def test_a_rerun_takes_no_new_violation_and_changes_nothing(self):
+        self.found = {self.A: ["Old"], self.MODULES: ["cycle|a,b"]}
+        self.assertTrue(self.baseline()[0])
+        before = self.kept()
+        self.rules.append(self.ADDED)
+        for rule in (self.A, self.B, self.KEYS, self.MODULES):
+            with self.subTest(rule=rule):
+                self.found = {self.A: ["Old"], self.MODULES: ["cycle|a,b"], self.ADDED: ["Field"]}
+                self.found[rule] = [*self.found.get(rule, []), "New"]
+                done, printed = self.baseline()
+                self.assertFalse(done)
+                self.assertIn(rule, printed)
+                self.assertEqual(before, self.kept(), "the rule an update added isn't recorded either")
+
+    def test_an_update_records_the_rule_it_adds(self):
+        self.found = {self.A: ["Old"]}
+        self.baseline()
+        self.rules.append(self.ADDED)
+        self.found[self.ADDED] = ["Field"]
+        done, printed = self.baseline()
+        self.assertTrue(done, printed)
+        self.assertEqual("Field\n", self.record(self.ADDED).read_text())
+
+    def test_the_trade_offs_a_first_adoption_finds_are_put_to_the_team(self):
+        self.found = {self.H2: ["pom.xml|h2|test-database"], self.SCHEMA: ["src/test/resources/a.yml|ddl|schema-from-hibernate"]}
+        tests = self.project / "src/test/java/com/acme"
+        tests.mkdir(parents=True)
+        (tests / "LogLeakCheck.java").write_text("class LogLeakCheck { RuleChoices c; }\n")
+        choices = self.project / baseline.RULE_CHOICES
+        choices.parent.mkdir(parents=True)
+        choices.write_text(f"{self.H2}=error we moved to Postgres", encoding="utf-8")
+        done, printed = self.baseline()
+        self.assertTrue(done, printed)
+        self.assertEqual(f"{self.H2}=error we moved to Postgres\n{self.SCHEMA}=warn\nLogLeakCheck.email-address=warn\n",
+                         self.chosen(), "the team's own line stays")
+        self.assertIn("To decide with the team", printed)
+        self.assertIn(f"  {self.SCHEMA}\n  LogLeakCheck.email-address\n", printed)
+        self.assertIn("Log leaks aren't checked yet", printed)
+        kept = self.kept()
+        done, printed = self.baseline()
+        self.assertTrue(done)
+        self.assertEqual(kept, self.kept(), "a second run writes no question")
+        self.assertIn(f"  {self.SCHEMA}\n  LogLeakCheck.email-address\n", printed, "nobody answered these yet")
+        choices.write_text(choices.read_text(encoding="utf-8").replace("=warn", "=warn we accept it"), encoding="utf-8")
+        self.assertNotIn("To decide with the team", self.baseline()[1])
+
+    def test_a_choices_file_saved_in_another_encoding_gets_its_lines_added(self):
+        self.found = {self.H2: ["pom.xml|h2|test-database"]}
+        choices = self.project / baseline.RULE_CHOICES
+        choices.parent.mkdir(parents=True)
+        line = "CodeRulesTests.a=warn caf\u00e9 rules".encode("cp1252")
+        choices.write_bytes(line + b"\r\n")
+        done, printed = self.baseline()
+        self.assertTrue(done, printed)
+        self.assertEqual(line + f"\r\n{self.H2}=warn\r\n".encode(), choices.read_bytes())
+
+    def test_an_installation_from_before_the_questions_keeps_its_levels(self):
+        self.found = {self.H2: ["pom.xml|h2|test-database"]}
+        self.record(self.H2).parent.mkdir(parents=True)
+        self.record(self.H2).write_text("pom.xml|h2|test-database\n")
+        done, printed = self.baseline()
+        self.assertTrue(done, printed)
+        self.assertEqual("", self.chosen())
+        self.assertIn(f"warn: {self.H2}\n", printed)
+
+    def test_a_schema_hibernate_changes_in_production_is_no_trade_off(self):
+        self.found = {self.SCHEMA: ["src/main/resources/a.yml|ddl|schema-from-hibernate"]}
+        self.assertTrue(self.baseline()[0])
+        self.assertEqual("", self.chosen())
+
+    def test_a_first_adoption_that_stops_halfway_keeps_nothing_and_starts_over(self):
+        self.found = {self.A: ["Old"], self.H2: ["pom.xml|h2|test-database"]}
+        for self.stops_at in ("BuildSetupTests", "ModuleBoundariesTests"):
+            with self.subTest(self.stops_at):
+                self.assertFalse(self.baseline()[0])
+                self.assertEqual({}, self.kept())
+        self.stops_at = "ModuleBoundariesTests"
+        self.baseline("--keep-partial")
+        self.assertEqual("Old\n", self.record(self.A).read_text(), "the assessment reports what a failed run found")
+        shutil.rmtree(self.project / "src/test/resources")
+        self.stops_at = ""
+        self.found[self.A].append("Since")
+        done, printed = self.baseline()
+        self.assertTrue(done, printed)
+        self.assertEqual("Old\nSince\n", self.record(self.A).read_text())
+        self.assertEqual(f"{self.H2}=warn\n", self.chosen())
+
+    def test_adopt_accepts_what_is_there_today_on_purpose(self):
+        self.found = {self.A: ["Old"], self.MODULES: ["cycle|a,b"]}
+        self.baseline()
+        self.found = {self.A: ["Old", "New"], self.MODULES: ["cycle|a,c"]}
+        before = self.kept()
+        self.stops_at = "ModuleBoundariesTests"
+        self.assertFalse(self.baseline("--adopt")[0])
+        self.assertEqual(before, self.kept())
+        self.stops_at = ""
+        done, printed = self.baseline("--adopt")
+        self.assertTrue(done, printed)
+        self.assertEqual("Old\nNew\n", self.record(self.A).read_text())
+        self.assertEqual("cycle|a,c\n", self.record(self.MODULES).read_text())
+
+    def test_the_teams_own_archunit_record_is_neither_an_adoption_nor_forgotten(self):
+        own = {"stored.rules": b"#\nservices\\ should\\ be\\ small,\\ because\\ we\\ say\\ so=0f\n", "0f": b"Class <Big> is big\n"}
+        store = self.project / baseline.ARCHUNIT_STORE
+        store.mkdir(parents=True)
+        for name, content in own.items():
+            (store / name).write_bytes(content)
+        self.found = {self.A: ["Old"], self.H2: ["pom.xml|h2|test-database"]}
+        self.stops_at = "ModuleBoundariesTests"
+        self.assertFalse(self.baseline()[0])
+        self.assertEqual({f"archunit_store/{name}": content for name, content in own.items()}, self.kept())
+        self.stops_at = ""
+        self.assertTrue(self.baseline()[0])
+        self.assertEqual(f"{self.H2}=warn\n", self.chosen())
+        self.found[self.A].append("New")
+        done, printed = self.baseline("--adopt")
+        self.assertTrue(done, printed)
+        self.assertEqual("Old\nNew\n", self.record(self.A).read_text())
+        self.assertEqual(own["0f"], (store / "0f").read_bytes())
+        index = (store / "stored.rules").read_bytes()
+        self.assertTrue(index.startswith(own["stored.rules"]))
+        self.assertEqual(1, index.count(b"=CodeRulesTests.a\n"))
+
+    def test_every_reason_of_a_rule_names_it(self):
+        sources = [SCRIPT.parents[1] / "assets/tests" / name for name in baseline.RULE_TESTS]
+        written = sum(len(re.findall(r'\.because\(\s*"', source.read_text(encoding="utf-8"))) for source in sources)
+        names = baseline.rule_names(sources)
+        self.assertEqual(written, len(names))
+        self.assertEqual(2, sum(rule == "controllersDontStartTransactions" for _, rule, _ in names))
+
+    def test_a_rerun_marks_no_new_code_null_unmarked(self):
+        pom = "<project><nullaway.version>0.14.3</nullaway.version><arg>-XepOpt:NullAway:AnnotatedPackages=com.acme</arg></project>\n"
+        (self.project / "pom.xml").write_text(pom)
+        source = self.project / "src/main/java/com/acme/Shop.java"
+        source.parent.mkdir(parents=True)
+        source.write_text("package com.acme;\n\nclass Shop {\n    String f() {\n        return null;\n    }\n\n"
+                          "    String g() {\n        return null;\n    }\n}\n")
+        error = f"[ERROR] {source}:[%d,9] [NullAway] returning @Nullable expression\n"
+        self.compile = [(1, error % 5), (0, "")]
+        done, printed = self.baseline()
+        self.assertTrue(done, printed)
+        marked = source.read_text()
+        self.assertEqual(1, marked.count("NullUnmarked"))
+        (self.project / "pom.xml").write_text(pom.replace("</nullaway.version>", "</nullaway.version>\n\n  "))
+        self.compile = [(1, error % 10), (0, "")]
+        done, printed = self.baseline()
+        self.assertFalse(done, "moving the build file's lines changes nothing NullAway checks")
+        self.assertIn("NullAway rejects code that is new since", printed)
+        self.assertIn("Shop.java:10: returning @Nullable expression", printed)
+        self.assertEqual(marked, source.read_text())
+        for later in (pom.replace("0.14.3", "0.15.0"), pom.replace("com.acme<", "com<")):
+            (self.project / "pom.xml").write_text(later)  # it finds more in the same code, so that is taken once
+            source.write_text(marked)
+            self.compile = [(1, error % 10), (0, "")]
+            self.assertTrue(self.baseline()[0])
+            self.assertEqual(2, source.read_text().count("NullUnmarked"))
 
 
 class MainTests(unittest.TestCase):
