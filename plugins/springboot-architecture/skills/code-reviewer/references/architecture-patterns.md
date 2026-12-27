@@ -99,6 +99,8 @@ Fix: `order.updateItemQuantity(itemId, quantity)` on the loaded `Order`.
 | `@ApplicationModuleListener` | Asynchronously, after the publisher commits | New (`REQUIRES_NEW`), open until the listener returns | Only with an event publication registry |
 | `@Async` + `@TransactionalEventListener`, for a remote call | Asynchronously, after the publisher commits | None: save the result through a `@Transactional` method of another bean | Only with an event publication registry |
 
+Spring publishes what an `@EventListener` returns as a new event, so a listener returns `void` unless the code means to publish.
+
 `@ApplicationModuleListener` is always `@Async` + `@Transactional(propagation = REQUIRES_NEW)` + `@TransactionalEventListener`. The Event Publication Registry adds persistence and replay. It needs one of `spring-modulith-starter-jdbc`, `-jpa`, `-mongodb`, or `-neo4j`, plus the backing storage (for JDBC/JPA, the `event_publication` table, created by Flyway or Liquibase). Without it, an event is lost if the app stops between the commit and the end of the listener. Source: [Spring Modulith events](https://docs.spring.io/spring-modulith/reference/events.html).
 
 Check:

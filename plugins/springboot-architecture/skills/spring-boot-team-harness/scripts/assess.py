@@ -89,8 +89,9 @@ FIXED_RULES = {
                  "error sits outside a method), so it is skipped until someone annotates it with @Nullable and "
                  "handles the null; the rest of the class and new code are checked from the start."),
     "ModuleBoundariesTests.cycle": ("Modules depend on each other in a cycle", "Neither module can change, be tested "
-                                    "or be extracted without the other. Break the cycle with an event, or move the "
-                                    "shared type to the module both need."),
+                                    "or be extracted without the other. Break the cycle with an event, declared in the "
+                                    "module the other one keeps depending on, whichever of them publishes it, or move "
+                                    "the shared type to the module both need."),
     "ModuleBoundariesTests.dependency": ("A module uses one it isn't allowed to", "allowedDependencies in "
                                          "package-info.java lists which modules each may use, and this crosses a "
                                          "boundary nobody agreed to. Go through the published API or an event, or "

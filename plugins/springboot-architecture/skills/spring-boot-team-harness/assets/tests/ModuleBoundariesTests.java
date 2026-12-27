@@ -81,13 +81,20 @@ class ModuleBoundariesTests {
      */
     private static Map<String, String> violations(ApplicationModules modules) {
         var found = new LinkedHashMap<String, String>();
-        modules.detectViolations().getMessages().forEach(message -> found.putIfAbsent(Key.of(message), message));
+        modules.detectViolations().getMessages().forEach(message -> found.putIfAbsent(
+                Key.of(message), message.startsWith(CYCLE) ? message + BREAK_A_CYCLE : message));
         internalTypesInPublicConstructors(modules).forEach(leak -> found.putIfAbsent("leak|" + leak, leak));
         unusedAllowedDependencies(modules).forEach((key, message) -> found.putIfAbsent(key, message));
         openModulesThatAreNotAKernel(modules).forEach((key, message) -> found.putIfAbsent(key, message));
         namedInterfacesThatExposeLayers(modules).forEach((key, message) -> found.putIfAbsent(key, message));
         return found;
     }
+
+    private static final String CYCLE = "Cycle detected:";
+
+    private static final String BREAK_A_CYCLE = "\nLet one of these modules keep its dependency on the other, and turn the "
+            + "other way into an event. An event breaks the cycle only when its type is declared in the module the other "
+            + "one keeps depending on, whichever of them publishes it: the publisher can implement it as an interface";
 
     private static final Set<String> LAYER_NAMES = Set.of("service", "services", "dto", "dtos", "model", "models",
             "domain", "repository", "repositories", "controller", "controllers", "web", "impl", "internal", "util",
@@ -306,7 +313,7 @@ class ModuleBoundariesTests {
         private static final Pattern DEPENDENCY = Pattern.compile("^Module '([^']+)' depends on module '([^']+)' via ");
 
         static String of(String message) {
-            if (message.startsWith("Cycle detected:")) {
+            if (message.startsWith(CYCLE)) {
                 var path = message.lines().takeWhile(line -> !line.matches("\\s*1\\. .*")).collect(Collectors.joining(" "));
                 var slices = new TreeSet<String>();
                 CYCLE_SLICE.matcher(path).results().forEach(slice -> slices.add(slice.group(1)));
