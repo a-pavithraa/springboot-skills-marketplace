@@ -1391,11 +1391,8 @@ def suite_command(target: Path) -> list[str]:
         "", pom.read_text(encoding="utf-8", errors="replace"))
         for pom in target.rglob("pom.xml") if "target" not in pom.relative_to(target).parts)
     return [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "verify" if failsafe else "test",
-            "-Dmaven.test.failure.ignore=true", "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true",
+            "-Dmaven.test.failure.ignore=true", "-Djacoco.haltOnFailure=false", "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true",
             "-Dformatter.skip=true"]
-
-
-RUNS_TESTS = re.compile(r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|Property)\b")
 
 
 def left_out(target: Path) -> list[str]:
@@ -1409,8 +1406,8 @@ def left_out(target: Path) -> list[str]:
         sources = target / "src" / source.relative_to(target / "src").parts[0] / "java"
         code = JAVA_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
         if (sources.parent.name != "main" and ".".join(source.relative_to(sources).with_suffix("").parts) not in ran
-                and RUNS_TESTS.search(code) and re.search(rf"(?<!abstract )\bclass {source.stem}\b", code)
-                and not re.search(r"^@Disabled\b", code, re.M)):
+                and TEST_METHOD.search(code) and re.search(rf"(?<!abstract )\bclass {source.stem}\b", code)
+                and not re.search(r"^@(?:[\w.]+\.)?Disabled\b", code, re.M)):
             missing.append(source.relative_to(target).as_posix())
     return missing
 
@@ -1419,7 +1416,10 @@ def failed_part(target: Path, finished: bool) -> str | None:
     """What failed in the last run, named so the reader knows which numbers are short."""
     parts = [name for name, folder in (("the unit tests", "surefire-reports"), ("the integration tests", "failsafe-reports"))
              if failed_tests(target, [target / "target" / folder])]
-    return " and ".join(parts) or ("the tests" if failed_tests(target) else None if finished else "the build")
+    if not parts and failed_tests(target):
+        return "the tests"  # Gradle's, whose exit code is a failed test's too
+    parts += [] if finished else ["the build"]
+    return " and ".join(filter(None, (", ".join(parts[:-1]), *parts[-1:]))) or None
 
 
 def measure_contexts(target: Path) -> dict:
@@ -1535,7 +1535,10 @@ def random_order(target: Path, base: str, seed: int) -> tuple[dict, list[dict]]:
             shutil.rmtree(reports, ignore_errors=True)
         if randomly:
             order_randomly(target, seed)
-        run(command, target)
+        done = run(command, target)
+        # Gradle's exit code is a failed test's too; Maven ignores those here, so its own means the build broke.
+        if done.returncode != 0 and "-Dmaven.test.failure.ignore=true" in command:
+            return {"not_run": "the build failed before it could run every test"}, []
         runs.append(failed_tests(target))
     default, shuffled = runs
     findings = order_findings(target, base, seed, default, shuffled)
@@ -1565,9 +1568,11 @@ ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|shou
                      r"\.check\s*\(")
 EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
+# Between a method's parentheses, with an annotation's own: @Header(KafkaHeaders.RECEIVED_KEY) String key.
+PARAMETERS = r"[^()]*(?:\([^()]*\)[^()]*)*"
 # The return type starts and ends with a character that is no space, or a long blank line takes seconds.
 METHOD = re.compile(r"^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|default)\s+)*"
-                    r"(?:<[^>]+>\s+)?[\w.](?:[\w.<>\[\], ?]*[\w>\]])?\s+(\w+)\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
+                    r"(?:<[^>]+>\s+)?[\w.](?:[\w.<>\[\], ?]*[\w>\]])?\s+(\w+)\s*\(" + PARAMETERS + r"\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
 SWALLOWED = re.compile(r"catch\s*\([^)]*\)\s*\{\s*(?://[^\n]*\s*)*\}")
 ANY_EXCEPTION = re.compile(r"assertThrows\(\s*(Exception|Throwable|RuntimeException)\.class|"
                            r"isInstanceOf\(\s*(Exception|Throwable|RuntimeException)\.class")
@@ -1777,13 +1782,11 @@ ASYNC_WORK = re.compile(r"^[ \t]*@(Async|EventListener|TransactionalEventListene
 
 
 def parameter_types(code: str) -> str:
-    """The parameter types of the method whose parentheses the code starts with, as in (OrderPlaced, String): they
-    tell overloads apart, and stay when the method moves."""
-    listed = re.sub(r"@[\w.]+(?:\([^)]*\))?|\bfinal\b", " ", re.match(r"\s*\(([^)]*)", code).group(1))
+    """The parameter types of the method whose parentheses the code starts with, as in (OrderPlaced, String)."""
+    listed = re.sub(r"@[\w.]+(?:\s*\([^()]*\))?|\bfinal\b", " ", re.match(rf"\s*\(({PARAMETERS})\)", code).group(1))
     while listed != (listed := re.sub(r"<[^<>]*>", "", listed)):
         pass
-    return "(" + ", ".join(re.sub(r"\b[\w]+\.", "", " ".join(parameter.split()[:-1]))
-                           for parameter in listed.split(",") if parameter.strip()) + ")"
+    return "(" + ", ".join(" ".join(parameter.split()[:-1]) for parameter in listed.split(",") if parameter.strip()) + ")"
 
 
 def async_signals(project: Path, base: str) -> list[dict]:
@@ -1807,11 +1810,15 @@ def async_signals(project: Path, base: str) -> list[dict]:
         for match in ASYNC_WORK.finditer(code):
             method = METHOD.search(code, match.start())
             if method:
-                runs.setdefault((method.start(1), method.group(1) + parameter_types(code[method.end(1):])), []).append("@" + match.group(1))
-        for (at, name), annotations in runs.items():
+                runs.setdefault((method.start(1), method.group(1), parameter_types(code[method.end(1):])), []).append("@" + match.group(1))
+        names = Counter(name for _, name, _ in runs)
+        for (at, name, types), annotations in runs.items():
             found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
-                           f"{source.stem}.{name} runs {annotations[0]}")
-            # The id stays the first annotation's, so conclusions written when each had a row still find it.
+                           f"{source.stem}.{name}{types} runs {annotations[0]}")
+            # The id stays the first annotation's, and names the types only to tell overloads apart, so conclusions and
+            # comparisons with an older report still find it.
+            if names[name] == 1:
+                found["id"] = finding_id(found["rule"], relative, f"{source.stem}.{name}() runs {annotations[0]}")
             findings.append({**found, "detail": " and ".join((found["detail"], *annotations[1:])), "area": "tests"})
     return findings
 

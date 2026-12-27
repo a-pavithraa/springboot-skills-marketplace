@@ -372,20 +372,30 @@ class SignalTests(unittest.TestCase):
                 @EventListener
                 void on(OrderPlaced event) {}
 
-                @EventListener
-                void on(final Map<String, List<Orders.OrderCancelled>> events, @Header("a") String key) {}
+                @KafkaListener
+                void on(final @Payload(required = false) Map<String, List<Orders.Cancelled>> events,
+                        @Header(KafkaHeaders.RECEIVED_KEY) String key) {}
+
+                @Scheduled(cron = "0 0 * * * *")
+                void sweep() {}
             }
-            """.replace('@Header("a") ', "@Header ")
+            """
         path = "src/main/java/com/acme/shop/orders/StockListener.java"
         write(self.root, {path: listener})
-        both = assess.async_signals(self.root, BASE)
+        before = [finding["id"] for finding in assess.async_signals(self.root, BASE)]
         self.assertEqual(["StockListener.on(OrderPlaced) runs @EventListener",
-                          "StockListener.on(Map, String) runs @EventListener"], self.background_findings())
-        self.assertEqual(2, len({finding["id"] for finding in both}))
-        write(self.root, {path: "\n\n" + listener.replace("""                @EventListener
-                void on(OrderPlaced event) {}
-""", "")})
-        self.assertEqual([both[1]["id"]], [finding["id"] for finding in assess.async_signals(self.root, BASE)])
+                          "StockListener.on(Map, String) runs @KafkaListener",
+                          "StockListener.sweep() runs @Scheduled"], self.background_findings())
+        self.assertEqual(3, len(set(before)))
+        write(self.root, {path: "\n\n" + listener})
+        self.assertEqual(before, [finding["id"] for finding in assess.async_signals(self.root, BASE)])
+
+    def test_a_listener_without_overloads_keeps_the_id_of_older_reports(self):
+        write(self.root, self.LISTENER)
+        path = "src/main/java/com/acme/shop/orders/StockListener.java"
+        self.assertEqual(assess.finding_id("async-code-without-test-reference", path,
+                                           "StockListener.on() runs @TransactionalEventListener"),
+                         assess.async_signals(self.root, BASE)[0]["id"])
 
     def test_cover_is_the_action_for_background_work_without_a_test_reference(self):
         write(self.root, self.LISTENER)
@@ -1707,7 +1717,7 @@ class ContextStatisticsTests(unittest.TestCase):
         surefire = {"target/surefire-reports/TEST-com.acme.PlainTests.xml": failed.format("PlainTests")}
         failsafe = {"target/failsafe-reports/TEST-com.acme.OrderIT.xml": failed.format("OrderIT")}
         for files, returncode, expected in ((surefire, 0, "the unit tests"), (failsafe, 0, "the integration tests"),
-                                            ({**surefire, **failsafe}, 1, "the unit tests and the integration tests"),
+                                            ({**surefire, **failsafe}, 1, "the unit tests, the integration tests and the build"),
                                             ({name: text.replace('<failure message="x"/>', "") for name, text in surefire.items()},
                                              1, "the build")):
             with self.subTest(expected):
@@ -1718,11 +1728,12 @@ class ContextStatisticsTests(unittest.TestCase):
     def test_test_classes_the_run_left_out_are_named(self):
         measured, _ = self.measured({
             "pom.xml": "<project/>",
-            "src/test/java/com/acme/PlainTests.java": "class PlainTests { @Test void a() {} }",
-            "src/test/java/com/acme/OuterTests.java": "class OuterTests { @Nested class Inner { @Test void a() {} } }",
-            "src/test/java/com/acme/BaseTests.java": "abstract class BaseTests { @Test void a() {} }",
-            "src/test/java/com/acme/NotesTests.java": "class NotesTests { /* @Test */ }",
-            "src/test/java/com/acme/OrderIT.java": "class OrderIT { @ParameterizedTest void a() {} }",
+            "src/test/java/com/acme/PlainTests.java": "class PlainTests {\n    @Test\n    void a() {}\n}\n",
+            "src/test/java/com/acme/OuterTests.java": "class OuterTests {\n    @Nested\n    class Inner {\n        @Test\n        void a() {}\n    }\n}\n",
+            "src/test/java/com/acme/BaseTests.java": "abstract class BaseTests {\n    @Test\n    void a() {}\n}\n",
+            "src/test/java/com/acme/NotesTests.java": "class NotesTests {\n    /*\n    @Test\n    */\n}\n",
+            "src/test/java/com/acme/OrderIT.java": "class OrderIT {\n    @ParameterizedTest\n    void a() {}\n}\n",
+            "src/test/java/com/acme/OffTests.java": "@org.junit.jupiter.api.Disabled\nclass OffTests {\n    @Test\n    void a() {}\n}\n",
             "target/surefire-reports/TEST-com.acme.PlainTests.xml":
                 '<testsuite><testcase classname="com.acme.PlainTests" name="a" time="1"/>'
                 '<testcase classname="com.acme.OuterTests$Inner" name="a" time="1"/></testsuite>'})
@@ -1823,6 +1834,14 @@ class RandomOrderTests(unittest.TestCase):
         self.assertEqual(assess.action_of(findings[0]), "fix")
         self.assertEqual(assess.work_items(findings)[0]["action"], "fix")
 
+    def test_a_build_that_breaks_before_every_test_ran_is_no_random_order_result(self):
+        write(self.root, {"pom.xml": "<project/>", "mvnw": ""})
+        broken = subprocess.CompletedProcess([], 1, "", "")
+        with mock.patch.object(assess.shutil, "which", return_value="docker"), \
+                mock.patch.object(assess, "run", side_effect=[subprocess.CompletedProcess([], 0, "", ""), broken]):
+            ordered, findings = assess.random_order(self.root, BASE, 7)
+        self.assertEqual(([], " The random-order run didn't happen: the build failed before it could run every test."),
+                         (findings, assess.order_text(ordered)))
 
     def test_the_page_says_what_the_random_order_run_found(self):
         self.assertEqual(assess.order_text({"seed": 42, "failed_in_both": 1, "only_in_random_order": 2}),
