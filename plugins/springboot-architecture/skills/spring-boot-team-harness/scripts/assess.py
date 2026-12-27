@@ -1067,7 +1067,7 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
                   if installed_rule_areas(test_dir) is not None else [])
     # The installer leaves alone a rule test it can't tell is its own, edited or without the lock; here it starts over.
     # BuildSetupTests stays, so that it still sees an installed harness and keeps its other choices.
-    for name in ("RuleChoices.java", "CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java") if every_rule else ():
+    for name in ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java") if every_rule else ():
         (test_dir / name).unlink(missing_ok=True)
     applied = run([sys.executable, str(SCRIPTS / "apply_harness.py"), str(target), *(["--boot3"] if boot3 else []),
                    *null_checks(target), *every_rule], target)
