@@ -58,7 +58,9 @@ class BuildSetupTests {
     private static final Map<String, List<String>> HTTP_CLIENTS = Map.of(
             "spring-boot-starter-restclient", List.of("RestClient.Builder", "RestTemplateBuilder", "@HttpExchange",
                     "@ImportHttpServices"),
-            "spring-boot-starter-webclient", List.of("WebClient.Builder", "@HttpExchange", "@ImportHttpServices"));
+            "spring-boot-starter-webclient", List.of("WebClient.Builder", "@HttpExchange", "@ImportHttpServices"),
+            "spring-boot-starter-webflux", List.of("WebClient", "org.springframework.web.reactive", "@HttpExchange",
+                    "@ImportHttpServices"));
 
     /** Set by the harness's Gradle script, which writes the build's declared dependencies there. */
     private static final String DECLARED = System.getProperty("harness.declaredDependencies");

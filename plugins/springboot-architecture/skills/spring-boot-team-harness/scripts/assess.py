@@ -59,7 +59,7 @@ HARNESS_STORE = "src/test/resources/harness_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
-                           RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of,
+                           RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of, find_application,
                            formatter, gradle_declared, gradle_formatter, gradle_nullaway_mode, GRADLE_SCRIPT, installed_rule_areas, last_install_options, maven_boot_version, no_application,
                            nullaway_mode, nullaway_stays_out, repository_root, rule_area, runs_nullaway)
 import jev  # noqa: E402
@@ -358,13 +358,7 @@ def finding_id(*parts: str) -> str:
 
 
 def base_package(project: Path) -> str:
-    for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
-        text = source.read_text(encoding="utf-8", errors="replace")
-        if "@SpringBootApplication" in text:
-            package = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.M)
-            if package:
-                return package.group(1)
-    sys.exit(no_application(project))
+    return find_application(project)[0] or sys.exit(no_application(project))
 
 
 CONTAINER_PACKAGES = {"modules", "module", "features", "domains", "domain", "components"}
@@ -1578,9 +1572,9 @@ def nullaway_preview(target: Path) -> dict | None:
         return None
 
 
-# An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too.
+# An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too, as is a Modulith Scenario's wait.
 ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|should\w*|StepVerifier|await)\s*\(|"
-                     r"\.check\s*\(")
+                     r"\.check\s*\(|\bassert\s+[^\s(]|\.and(?:WaitFor|Verify|Expect)\w*\s*\(")
 EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
 # Between a method's parentheses, with an annotation's own: @Header(KafkaHeaders.RECEIVED_KEY) String key.
@@ -1807,12 +1801,16 @@ def parameter_types(code: str) -> str:
 def async_signals(project: Path, base: str) -> list[dict]:
     """A finding for each method that runs later (on another thread, a schedule or a broker's delivery) in a class no
     test refers to once comments, strings and imports are left out. It starts a review: a workflow test can prove the
-    outcome without naming the class, and a test that names it can prove nothing."""
+    outcome without naming the class, and a test that names it can prove nothing. A Scenario test of the listener's
+    module that names its event counts: it publishes the event and waits for what the listener does."""
     tests = project / "src" / "test" / "java"
-    words = set()
+    words, published = set(), defaultdict(set)
     for source in (tests.rglob("*.java") if tests.is_dir() else []):
         code = JAVA_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
-        words |= set(re.findall(r"\w+", re.sub(r"^\s*import\s[^;]*;", " ", code, flags=re.M)))
+        named = set(re.findall(r"\w+", re.sub(r"^\s*import\s[^;]*;", " ", code, flags=re.M)))
+        words |= named
+        if "Scenario" in named:
+            published[module_of_path(source, project, base)] |= named
     findings = []
     for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
         module = module_of_path(source, project, base)
@@ -1828,6 +1826,8 @@ def async_signals(project: Path, base: str) -> list[dict]:
                 runs.setdefault((method.start(1), method.group(1), parameter_types(code[method.end(1):])), []).append("@" + match.group(1))
         names = Counter(name for _, name, _ in runs)
         for (at, name, types), annotations in runs.items():
+            if (events := set(re.findall(r"\w+", types))) and events <= published[module]:
+                continue
             found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
                            f"{source.stem}.{name}{types} runs {annotations[0]}")
             # The id stays the first annotation's, and names the types only to tell overloads apart, so conclusions and

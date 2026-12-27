@@ -349,6 +349,35 @@ class SignalTests(unittest.TestCase):
             """})
         self.assertEqual(self.background_findings(), [])
 
+    def test_a_module_test_that_publishes_the_listeners_event_refers_to_it(self):
+        write(self.root, self.LISTENER)
+        scenario = """\
+            class OrdersModuleTests {
+                @Test
+                void takesStock(Scenario scenario) {
+                    scenario.publish(new OrderPlaced("pen")).andWaitForStateChange(() -> stock.of("pen"));
+                }
+            }
+            """
+        path = "src/test/java/com/acme/shop/{}/OrdersModuleTests.java"
+        write(self.root, {path.format("billing"): scenario})
+        self.assertEqual(1, len(self.background_findings()), "another module's test can prove another listener")
+        write(self.root, {path.format("orders"): scenario.replace("Scenario scenario", "Publisher scenario")})
+        self.assertEqual(1, len(self.background_findings()), "naming the event without waiting for its effect proves nothing")
+        write(self.root, {path.format("orders"): scenario})
+        self.assertEqual([], self.background_findings())
+
+    def test_a_modulith_application_is_an_application(self):
+        for name in ("@Modulith", '@Modulith(systemName = "Shop")', "@org.springframework.modulith.Modulith", "@SpringBootApplication"):
+            with self.subTest(name):
+                root = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+                write(root, {"src/main/java/com/acme/shop/App.java": f"package com.acme.shop;\n\n{name}\nclass App {{}}\n"})
+                self.assertEqual("com.acme.shop", assess.base_package(root))
+                self.assertEqual(("com.acme.shop", "App"), assess.find_application(root))
+        write(root, {"src/main/java/com/acme/shop/App.java": "package com.acme.shop;\n\n@Modulithic\nclass App {}\n"})
+        self.assertRaises(SystemExit, assess.base_package, root)
+
     def test_a_method_with_two_background_annotations_is_one_signal(self):
         write(self.root, {"src/main/java/com/acme/shop/orders/Republisher.java": """\
             class Republisher {
@@ -829,6 +858,23 @@ class SignalTests(unittest.TestCase):
     def unasserted(self) -> list[str]:
         return [finding["detail"].split(": ")[1] for finding in assess.test_signals(self.root, BASE)
                 if finding["rule"] == "test-without-assertion"]
+
+    def test_a_java_assert_and_a_scenario_that_waits_are_assertions(self):
+        write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": """\
+            class OrderTests {
+                @Test
+                void asserts() { assert !orders.isEmpty(); }
+
+                @Test
+                void waitsForAChange(Scenario scenario) {
+                    scenario.publish(event).andWaitForStateChange(() -> orders.find());
+                }
+
+                @Test
+                void onlyPublishes(Scenario scenario) { scenario.publish(event); }
+            }
+            """})
+        self.assertEqual(["OrderTests.onlyPublishes()"], self.unasserted())
 
     def test_an_assertion_belongs_to_the_test_that_makes_it(self):
         write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": """\
