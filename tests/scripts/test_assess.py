@@ -1929,6 +1929,16 @@ class ProgressTests(unittest.TestCase):
         before = self.report([self.null("Desk"), covered])
         self.assertEqual({"fixed": 1, "unchecked": 1}, self.counts(self.report([], null_marked=[marked]), before))
 
+    def test_a_silenced_or_no_longer_covered_item_is_not_confirmed_fixed(self):
+        before = self.report([self.null("Desk")])
+        item, path = before["work_items"][0]["id"], "src/main/java/com/acme/shop/orders/Desk.java"
+        self.assertTrue(assess.check(self.report([]), before, [item])[0])
+        for now, said in ((self.report([], silenced={path: {"NullAway": 1}}), "FAIL"), (self.report([], null_marked=[]), "INCONCLUSIVE")):
+            with self.subTest(said):
+                passed, lines = assess.check(now, before, [item])
+                self.assertFalse(passed)
+                self.assertTrue(all(line.startswith(said) for line in lines), lines)
+
     def test_the_same_problem_in_another_class_of_that_name_is_new_when_the_first_class_is_still_there(self):
         def reads(package: str) -> dict:
             return {**finding(self.CLOCK, package, 1), "detail": f"Method <com.acme.shop.{package}.Desk.now()> calls method <java.time.Instant.now()>"}
@@ -1967,6 +1977,8 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual({"new": 1, "fixed": 1, "first_checked": 1}, self.counts(now, before))
         self.assertEqual(2, len(since["notes"]))
         self.assertEqual([], since["loosened"])
+        oldest = {key: before[key] for key in ("commit", "findings", "modules")}
+        self.assertEqual(1, len(assess.progress(self.report([]), oldest)["fixed"]))
 
     def test_fewer_tests_are_named_beside_the_fixes(self):
         before, now = self.report([]), self.report([])

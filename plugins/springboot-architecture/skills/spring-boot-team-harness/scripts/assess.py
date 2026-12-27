@@ -2204,7 +2204,7 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
     if report["build_note"]:
         lines.append("FAIL the build didn't finish, so the gate findings are incomplete")
     found_by = {finding["id"]: finding.get("by") for finding in previous["findings"]}
-    ran = set(report.get("detectors", []))
+    ran, present = set(report.get("detectors", [])), {finding["id"] for finding in report["findings"]}
     for item_id in wanted:
         item = items[item_id]
         # A finding only a detector found can't be confirmed fixed by a run that left that detector out.
@@ -2220,6 +2220,14 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             passed = False
             lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: this rule didn't run, so nothing shows it is fixed")
             continue
+        gone = [finding for finding in previous["findings"] if finding["id"] in set(item["findings"]) - present]
+        if item["rule"] == "NullAway" and not report["build_note"] and not all(was_checked(report, finding) for finding in gone):
+            passed = False
+            lines.append(f"INCONCLUSIVE {item_id} NullAway: the build now checks only @NullMarked code, and this isn't")
+            continue
+        silenced = [finding for finding in gone if switched_off(finding, report, previous)]
+        passed &= not silenced
+        lines += [f"FAIL {item_id} {item['rule']}: switched off in the code, not fixed: {finding['detail']}" for finding in silenced]
         left = now.get(item_id, {}).get("count", 0)
         # A test can prove background work without naming its class; the reader's guarded verdict, citing that test,
         # settles a cover item the signal can't.
@@ -2232,7 +2240,7 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
         passed &= left == 0
         modules = modules_of(item)
         where = f"in {item['module']}" if "module" in item else f"({item['cause']})"
-        lines.append(f"{'ok  ' if left == 0 else 'FAIL'} {item_id} {item['rule']} {where}: "
+        lines.append(f"{'ok  ' if left == 0 and not silenced else 'FAIL'} {item_id} {item['rule']} {where}: "
                      f"{item['count']} before, {left} now")
         moved = [finding for finding in report["findings"] if finding["id"] not in before
                  and (finding["rule"] == item["rule"] or finding["module"] in modules)]
@@ -2301,12 +2309,12 @@ def was_checked(report: dict, finding: dict) -> bool:
         return False
     if gate in HARNESS_TESTS | {"NullAway", "ErrorProne"}:
         # gates_run lists a rule only once its test finished, but the compiler's checks whenever the build has them.
-        finished = gate in HARNESS_TESTS or not report["build_note"]
+        finished = gate in HARNESS_TESTS or not report.get("build_note")
         return finished and bool({gate, rule} & set(report.get("gates_run", known)))
     if rule == "test-depends-on-order":
         # Another order proves nothing about a test that failed in this one.
         seed = re.search(r"\(seed (\d+)\)", finding["detail"])
-        ordered = report["test_contexts"].get("random_order") or {}
+        ordered = report.get("test_contexts", {}).get("random_order") or {}
         return "not_run" not in ordered and bool(seed) and ordered.get("seed") == int(seed[1])
     return rule in report.get("signals", known)
 
@@ -2318,12 +2326,20 @@ def without_place(finding: dict) -> tuple[str, str]:
                              else re.sub(r"(\.\w+):\d+", r"\1", shorten(detail)))
 
 
+def switched_off(finding: dict, report: dict, previous: dict) -> bool:
+    """Whether the code has a mark against a compiler finding's check that the earlier report didn't have."""
+    check = finding["rule"].removeprefix("ErrorProne.")
+    marks, old_marks = report.get("silenced", {}), previous.get("silenced", {})
+    return (finding["rule"] == "NullAway" or check != finding["rule"]) and any(
+        marks.get(name, {}).get(check, 0) > old_marks.get(name, {}).get(check, 0) for name in file_and_package(finding))
+
+
 NOT_IN_BUILD = "not in the build"
 
 
 def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
     """What changed since an earlier report. A finding that is gone counts as fixed only when its check ran again and
-    nothing in the code switches that check off. It moved only when its old file isn't among files, the assessed
+    the code has no new mark against that check. It moved only when its old file isn't among files, the assessed
     commit's."""
     before = {finding["id"]: finding for finding in previous["findings"]}
     now = {finding["id"]: finding for finding in report["findings"]}
@@ -2331,7 +2347,6 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
     for name, finding in now.items():
         if name not in before:
             came[without_place(finding)].append(finding)
-    marks, old_marks = report.get("silenced", {}), previous.get("silenced", {})
     there = {re.sub(r"^.*?src/\w+/\w+/", "", path) for path in files}
 
     def still_has_its_file(finding: dict) -> bool:
@@ -2339,11 +2354,6 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
         named = re.search(r"\b(?:[a-z_]\w*\.)+[A-Z]\w*", finding["detail"])
         return (re.sub(r"^.*?src/\w+/\w+/", "", path[0]) if path and "/" in path[0]
                 else named[0].replace(".", "/") + ".java" if named else "") in there
-
-    def switched_off(finding: dict) -> bool:
-        check = finding["rule"].removeprefix("ErrorProne.")
-        return (finding["rule"] == "NullAway" or check != finding["rule"]) and any(
-            marks.get(name, {}).get(check, 0) > old_marks.get(name, {}).get(check, 0) for name in file_and_package(finding))
 
     gone, moved = defaultdict(list), 0
     for name, finding in before.items():
@@ -2353,7 +2363,7 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             came[without_place(finding)].pop()
             moved += 1
         else:
-            gone["unchecked" if not was_checked(report, finding) else "accepted" if switched_off(finding)
+            gone["unchecked" if not was_checked(report, finding) else "accepted" if switched_off(finding, report, previous)
                  else "fixed"].append(finding)
     fresh = [finding for left in came.values() for finding in left]
 
@@ -2384,7 +2394,7 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
         notes.append("The harness's own checks changed in between, so some differences may come from them, not from the code.")
     if not old_rows or previous.get("harnessed") and "rules_in_build" not in previous:
         notes.append("The earlier report is from before these lists, so what was accepted or loosened is incomplete.")
-    return {"commit": previous["commit"], "generated": previous["generated"], "unchanged": len(before.keys() & now.keys()) + moved,
+    return {"commit": previous["commit"], "generated": previous.get("generated", "no date"), "unchanged": len(before.keys() & now.keys()) + moved,
             "moved": moved, "fixed": per_rule(gone["fixed"]), "unchecked": per_rule(gone["unchecked"]),
             "accepted": per_rule(gone["accepted"], "its check is switched off in the code"), "recorded": recorded,
             "new": per_rule([finding for finding in fresh if was_checked(previous, finding)]),
@@ -4632,7 +4642,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         status += (f'<p class="status">{html.escape(progress_line(since))}. <a href="#progress">What changed</a>.</p>')
         progress_body = (
             f'<h2 id="progress">Since {html.escape(since["commit"])}</h2><p class="lead">A finding counts as fixed only when its '
-            "check ran again and nothing in the code switches that check off. A class renamed in place shows as fixed and new."
+            "check ran again and the code has no new @NullUnmarked or @SuppressWarnings against it. A check turned off in the "
+            "build file isn't noticed. A class renamed in place shows as fixed and new."
             f'{"".join(" " + html.escape(note) for note in since["notes"])}</p>'
             '<div class="scroll"><table class="stack"><thead><tr><th>What changed</th><th>Rule or module</th><th>Detail</th></tr>'
             "</thead>" + "".join(
