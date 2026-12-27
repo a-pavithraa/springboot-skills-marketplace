@@ -142,6 +142,14 @@ class CodeRulesTests {
     private static final List<String> REMOTE_CLIENT_PACKAGES = List.of(
             "org.springframework.web.client", "org.springframework.web.reactive.function.client", "java.net.http");
 
+    /**
+     * Calls on types in those packages that send nothing, reading an answer that is already here included. The JDK's
+     * client can wait in more places than send: closing it waits for running requests, and a WebSocket's builder connects.
+     */
+    private static final Pattern SENDS_NOTHING = Pattern.compile(
+            "java\\.net\\.http\\.(HttpRequest.*|HttpClient\\$Builder\\..*|HttpClient\\.new\\w+|HttpResponse.*|HttpHeaders.*)"
+                    + "|(?!java\\.net\\.http\\.).*(Builder\\.\\w+|\\.(builder|create|mutate))");
+
     /** Calls on other libraries' clients that wait for an answer: the client, and the names of its methods. */
     private static final Map<String, Pattern> WAITING_CLIENTS = Map.of(
             "okhttp3.Call", Pattern.compile("execute"),
@@ -2018,15 +2026,9 @@ class CodeRulesTests {
         return declared.isMetaAnnotatedWith("org.springframework.scheduling.annotation.Async");
     }
 
-    /** The client packages also hold requests, builders and exceptions, which send nothing. */
     private static boolean waitsForAnotherSystem(JavaMethodCall call) {
         JavaClass owner = call.getTargetOwner();
-        if (Set.of("builder", "create", "close").contains(call.getName()) || owner.getSimpleName().endsWith("Builder")
-                || owner.isAssignableTo(Throwable.class)
-                || (owner.getPackageName().equals("java.net.http") && !call.getName().equals("send"))) {
-            return false;
-        }
-        return remote(call)
+        return (remote(call) && !(owner.getPackageName().equals("java.net.http") && call.getName().equals("sendAsync")))
                 || owner.isMetaAnnotatedWith("org.springframework.cloud.openfeign.FeignClient")
                 || WAITING_CLIENTS.entrySet().stream().anyMatch(client -> owner.isAssignableTo(client.getKey())
                         && client.getValue().matcher(call.getName()).matches());
@@ -2078,13 +2080,20 @@ class CodeRulesTests {
     /** A call on Spring's or the JDK's HTTP clients, an HTTP interface, or an AWS SDK client. */
     private static boolean remote(JavaMethodCall call) {
         JavaClass owner = call.getTargetOwner();
-        return REMOTE_CLIENT_PACKAGES.contains(owner.getPackageName())
-                || owner.isAssignableTo("software.amazon.awssdk.core.SdkClient")
+        return ((REMOTE_CLIENT_PACKAGES.contains(owner.getPackageName())
+                                || owner.isAssignableTo("software.amazon.awssdk.core.SdkClient"))
+                        && maySend(call))
                 || owner.isMetaAnnotatedWith("org.springframework.web.service.annotation.HttpExchange")
                 || call.getTarget().resolveMember()
                         .filter(target -> target.isMetaAnnotatedWith(
                                 "org.springframework.web.service.annotation.HttpExchange"))
                         .isPresent();
+    }
+
+    private static boolean maySend(JavaMethodCall call) {
+        JavaClass owner = call.getTargetOwner();
+        return !owner.isAssignableTo(Throwable.class)
+                && !SENDS_NOTHING.matcher(owner.getName() + "." + call.getName()).matches();
     }
 
     private static Set<JavaMethod> remoteCallers() {
