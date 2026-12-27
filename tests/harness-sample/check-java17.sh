@@ -46,6 +46,17 @@ if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false 
   fail "CodeRulesTests: System.out passed"
 elif grep -q "codeLogsInsteadOfPrinting" .git/out.log; then pass "CodeRulesTests: fails on System.out"
 else fail "CodeRulesTests: failed for another reason"; tail -40 .git/out.log; fi
+git checkout -q -- .
+
+# Boot turns virtual threads on only from Java 21, so here its scheduler keeps one thread for every job.
+printf 'package com.acme.shop.orders;\n\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass Jobs {\n    @Scheduled(fixedRate = 60000)\n    void prices() {}\n\n    @Scheduled(cron = "0 0 * * * *")\n    void stock() {}\n}\n' \
+  > src/main/java/com/acme/shop/orders/Jobs.java
+printf 'spring.threads.virtual.enabled=true\n' >> src/main/resources/application.properties
+if "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > .git/out.log 2>&1; then
+  fail "BuildSetupTests: virtual threads passed for two jobs on Java 17"
+elif grep -q "runs them all on one scheduler thread" .git/out.log && ! grep -q "or spring.threads.virtual.enabled=true" .git/out.log; then
+  pass "BuildSetupTests: virtual threads don't count on Java 17"
+else fail "BuildSetupTests: failed for another reason"; tail -40 .git/out.log; fi
 
 if [ "$failures" -eq 0 ]; then echo "The harness works without NullAway (JDK $(java -version 2>&1 | grep -v "Picked up" | head -1))"
 else echo "$failures check(s) failed"; exit 1; fi

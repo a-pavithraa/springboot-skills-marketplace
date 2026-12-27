@@ -1863,8 +1863,11 @@ class CodeRulesTests {
         return call.getTarget().resolveMember().filter(JavaMethod.class::isInstance).map(JavaMethod.class::cast);
     }
 
+    /** In a lambda, or a method reference handed to the TransactionTemplate itself: on the line that calls it. */
     private static boolean inACallback(JavaCodeUnitAccess<?> call) {
-        return call.isDeclaredInLambda() || call instanceof JavaMethodReference;
+        return call.isDeclaredInLambda()
+                || (call instanceof JavaMethodReference && call.getOrigin().getMethodCallsFromSelf().stream()
+                        .anyMatch(other -> opensATransaction(other) && other.getLineNumber() == call.getLineNumber()));
     }
 
     private static ArchCondition<JavaMethod> notCallRemoteClientsInsideATransaction() {

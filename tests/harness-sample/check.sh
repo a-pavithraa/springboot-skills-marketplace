@@ -162,6 +162,19 @@ public class Shipping {
         transactions.executeWithoutResult(status -> {});
     }
 
+    public void announce(TransactionTemplate transactions, java.util.Optional<Dispatch> dispatch) {
+        transactions.executeWithoutResult(status -> {});
+        dispatch.ifPresent(Dispatch::send);
+    }
+
+    public void collect(TransactionTemplate transactions) {
+        transactions.executeWithoutResult(this::ask);
+    }
+
+    private void ask(org.springframework.transaction.TransactionStatus status) {
+        carrier.get().uri("/pickup").retrieve().toBodilessEntity();
+    }
+
     @Scheduled(fixedDelay = 60000)
     public void poll() {}
 
@@ -519,6 +532,11 @@ public class Ledger {
         accounts.forEach(this::closeOne);
     }
 
+    public void closeLater(TransactionTemplate transactions, java.util.List<String> accounts) {
+        transactions.executeWithoutResult(status -> {});
+        accounts.forEach(this::closeOne);
+    }
+
     @Transactional
     public void settleAll(java.util.List<String> accounts) {
         accounts.forEach(this::closeOne);
@@ -624,8 +642,14 @@ for inside in confirm stop open listen hand fetch; do
 done
 if grep -qF "Shipping.track(" out.log; then fail "CodeRulesTests: a remote call in a lambda above the TransactionTemplate was rejected"
 else pass "CodeRulesTests: a remote call in a lambda above the TransactionTemplate passes"; fi
-if grep -qF "Ledger.closeAll(java.util.List)> references method" out.log; then pass "CodeRulesTests: a self-call by a method reference skips the proxy"
-else fail "CodeRulesTests: a self-call by a method reference was not reported"; fi
+if grep -qF "Shipping.announce(" out.log; then fail "CodeRulesTests: a remote call by a method reference after the TransactionTemplate was rejected"
+else pass "CodeRulesTests: a remote call by a method reference after the TransactionTemplate passes"; fi
+if grep -qF "Shipping.collect(" out.log; then pass "CodeRulesTests: a TransactionTemplate callback given as a method reference makes a remote call"
+else fail "CodeRulesTests: a remote call in a TransactionTemplate callback given as a method reference was not reported"; fi
+for caller in closeAll closeLater; do
+  if grep -qE "Ledger\.$caller\([^)]*\)> references method" out.log; then pass "CodeRulesTests: Ledger.$caller's method reference skips the proxy"
+  else fail "CodeRulesTests: Ledger.$caller's method reference was not reported"; fi
+done
 if grep -qF "Ledger.settleAll(" out.log; then fail "CodeRulesTests: a self-call by a method reference that joins the caller's transaction was rejected"
 else pass "CodeRulesTests: a self-call by a method reference that joins the caller's transaction passes"; fi
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
@@ -687,6 +711,11 @@ public class Freight {
     @Transactional
     public void throughAGenericInterface(Step<String> step) {
         step.run("pickup");
+    }
+
+    @Transactional
+    public void throughAMethodReference(Step<String> step) {
+        java.util.List.of("pickup").forEach(step::run);
     }
 
     @Transactional
@@ -891,7 +920,7 @@ reached() { "$MVN" -B test '-Dtest=CodeRulesTests#transactionsDontReachRemoteCal
 waits=target/harness-warnings/CodeRulesTests.transactionsDontReachRemoteCalls.txt
 if reached; then pass "CodeRulesTests: a remote call a transaction may reach doesn't fail the build"
 else fail "CodeRulesTests: a remote call a transaction may reach failed the build"; tail -40 out.log; fi
-for through in throughAnInterface throughAGenericInterface throughAnAbstractClass throughAnInheritedMethod \
+for through in throughAnInterface throughAGenericInterface throughAMethodReference throughAnAbstractClass throughAnInheritedMethod \
     throughOneOfTwoImplementations throughFeign throughOkHttp throughMail throughAModel inAModuleListener fromASuperclass alreadyFailingAndMails; do
   if grep -qF ".$through(" $waits; then pass "CodeRulesTests: a remote call a transaction may reach is reported, $through"
   else fail "CodeRulesTests: a remote call a transaction may reach was not reported, $through"; fi
@@ -2993,6 +3022,14 @@ jobs '@Scheduled(fixedDelay = 60000)'
 printf 'spring.threads.virtual.enabled=true\n' >> src/main/resources/application.properties
 if build_setup; then pass "BuildSetupTests: virtual threads with one fixedDelay job"
 else fail "BuildSetupTests: virtual threads with one fixedDelay job were rejected"; tail -40 out.log; fi
+reset
+# A dev profile that turns virtual threads on doesn't switch off the pool production uses.
+jobs '@Scheduled(fixedDelay = 60000)'
+perl -pi -e 's/fixedRate = 60000/fixedDelay = 30000/' src/main/java/com/acme/shop/orders/Jobs.java
+printf 'spring.task.scheduling.pool.size=2\n' >> src/main/resources/application.properties
+printf 'spring.threads.virtual.enabled=true\n' > src/main/resources/application-dev.properties
+if build_setup; then pass "BuildSetupTests: a pool size, and virtual threads in one profile"
+else fail "BuildSetupTests: a pool size was rejected because one profile has virtual threads"; tail -40 out.log; fi
 reset
 # With virtual threads on, Boot's scheduler ignores the pool size, and its fixedDelay jobs share one thread.
 jobs '@Scheduled(fixedDelay = 60000)'
