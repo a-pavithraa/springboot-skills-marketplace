@@ -3454,6 +3454,28 @@ elif grep -q "didn't run, so nothing shows what they would find" baseline.log &&
 else fail "baseline.py: a build that skips its tests failed for another reason"; tail -30 baseline.log; fi
 rm -f baseline.log
 reset
+# A team that names its tests *Test and *IT, and tells Surefire so.
+perl -0pi -e 's|(<plugins>)|$1<plugin><artifactId>maven-surefire-plugin</artifactId><configuration><includes><include>**/*Test.java</include><include>**/*IT.java</include></includes></configuration></plugin>|' pom.xml
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline.py: passed a build that never runs the rules"
+elif grep -q "./mvnw verify doesn't run BuildSetupTests, CodeRulesTests, .*UnusedCodeTests, so it passes" baseline.log; then
+  pass "baseline.py: names the rule classes the project's own build leaves out"
+else fail "baseline.py: a build that never runs the rules failed for another reason"; tail -30 baseline.log; fi
+rm -f baseline.log
+reset
+# A build that fails on warnings, with code that Error Prone only warns about.
+strict=$(mktemp -d)
+git archive "$(git rev-list --max-parents=0 HEAD)" | tar -x -C "$strict"
+if (
+  cd "$strict" && git init -q
+  perl -0pi -e 's|(<plugins>\n)|$1      <plugin>\n        <groupId>org.apache.maven.plugins</groupId>\n        <artifactId>maven-compiler-plugin</artifactId>\n        <configuration>\n          <failOnWarning>true</failOnWarning>\n        </configuration>\n      </plugin>\n|' pom.xml
+  grep -q failOnWarning pom.xml
+  printf 'package com.acme.shop.orders;\n\nclass Sizes {\n    static int size(String text) {\n        int spare = 3;\n        return text.length();\n    }\n}\n' \
+    > src/main/java/com/acme/shop/orders/Sizes.java
+  ./mvnw -B -q compile && python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" && python3 "$HARNESS/baseline.py" . \
+    && ./mvnw -B -q clean compile
+) > out.log 2>&1; then pass "a build that fails on warnings still compiles with the harness"
+else fail "a build that fails on warnings doesn't compile with the harness"; tail -40 out.log; fi
+rm -rf "$strict" out.log
 null_return catalog Newer
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun marked new code @NullUnmarked"
 elif grep -q "NullAway rejects code that is new" baseline.log && ! grep -rq NullUnmarked src/main/java/com/acme/shop/catalog/Newer.java; then

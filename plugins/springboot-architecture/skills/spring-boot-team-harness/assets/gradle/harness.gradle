@@ -47,6 +47,8 @@ tasks.named("compileJava") {
     options.compilerArgs += ["-XDaddTypeAnnotationsToSymbol=true"]
     // javac stops at 100 errors, which hides the rest of a codebase's NullAway findings.
     options.compilerArgs += ["-Xmaxerrs", "100000"]
+    // In a build that fails on warnings, Error Prone's would fail it. The checks that are errors stay on.
+    options.errorprone.disableAllWarnings = providers.provider { options.compilerArgs.contains("-Werror") }
     options.errorprone {
         excludedPaths = ".*/build/generated/.*"
         check("NullAway", net.ltgt.gradle.errorprone.CheckSeverity.ERROR)

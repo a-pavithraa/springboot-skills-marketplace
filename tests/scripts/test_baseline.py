@@ -28,6 +28,9 @@ baseline = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(baseline)
 
 
+DRY_RUN = "-Djunit.platform.execution.dryRun.enabled=true"
+
+
 class NullAwayOnlyTests(unittest.TestCase):
     """Error Prone's other checks are switched off for the block and the build file is put back byte for byte."""
 
@@ -324,6 +327,8 @@ class AdoptionTests(unittest.TestCase):
         self.calls: list[tuple[str, ...]] = []
         self.compile = [(0, "")]
         self.stops_at = ""
+        self.left_out: set[str] = set()
+        self.own_build = (0, "")
 
     def record(self, rule: str) -> Path:
         return (self.project / baseline.MODULITH_STORE if rule == self.MODULES
@@ -334,6 +339,10 @@ class AdoptionTests(unittest.TestCase):
         self.calls.append(args)
         if args[0] != "test":
             return self.compile.pop(0) if len(self.compile) > 1 else self.compile[0]
+        if DRY_RUN in args:
+            for name in {rule.split(".")[0] for rule in self.rules} - self.left_out if self.own_build[0] == 0 else ():
+                write_report(self.project, name, ["~" + rule.split(".")[1] for rule in self.rules if rule.startswith(name + ".")])
+            return self.own_build
         names = next(arg for arg in args if arg.startswith("-Dtest=")).removeprefix("-Dtest=").split(",")
         recording = {"-Dharness.store.record=true", "-Dmodulith.store.record=true"} & set(args)
         levels, output = baseline.choices(self.project), ""
@@ -375,6 +384,39 @@ class AdoptionTests(unittest.TestCase):
                 stopped = str(stop.code)
         out.flush()
         return not stopped, out.buffer.getvalue().decode("utf-8").replace("\r\n", "\n") + stopped
+
+    def test_a_build_that_leaves_the_rules_out_stops_and_keeps_the_records(self):
+        self.found = {self.A: ["Old"]}
+        self.left_out = {"CodeRulesTests", "BuildSetupTests"}
+        passed, printed = self.baseline()
+        self.assertFalse(passed)
+        self.assertIn("./mvnw verify doesn't run BuildSetupTests, CodeRulesTests", printed)
+        self.assertIn("<include>**/CodeRulesTests.java</include>", printed)
+        self.assertNotIn("Next: ", printed)
+        self.assertEqual("Old\n", self.record(self.A).read_text())
+        self.left_out = set()
+        self.assertTrue(self.baseline()[0])
+
+    def test_error_prones_errors_dont_hide_that_the_build_leaves_the_rules_out(self):
+        bug = f"[ERROR] {self.project / 'src/main/java/A.java'}:[11,9] [BoxedPrimitiveEquality] Comparison using reference equality\n"
+        self.compile = [(1, bug), (0, "")]
+        self.left_out = {"CodeRulesTests"}
+        passed, printed = self.baseline()
+        self.assertIn("Not recorded (fix these before the build compiles): Error Prone", printed)
+        self.assertFalse(passed)
+        self.assertIn("./mvnw verify doesn't run CodeRulesTests", printed)
+
+    def test_a_build_that_fails_with_the_harness_in_it_stops(self):
+        self.own_build = (1, "error: warnings found and -Werror specified")
+        passed, printed = self.baseline()
+        self.assertFalse(passed)
+        self.assertIn("the project's own build fails with the harness in it", printed)
+        self.assertIn("-XepDisableAllWarnings", printed)
+
+    def test_the_assessment_leaves_that_check_out(self):
+        self.left_out = {"CodeRulesTests"}
+        self.assertTrue(self.baseline("--keep-partial")[0])
+        self.assertFalse(any(DRY_RUN in call for call in self.calls))
 
     def kept(self) -> dict[str, bytes]:
         """What the team commits: the records and the choices."""
@@ -561,7 +603,7 @@ class MainTests(unittest.TestCase):
         def maven(project, *args):
             calls.append(args)
             for name, rules in (reports or {}).items():
-                if any(name in arg for arg in args):
+                if DRY_RUN in args or any(name in arg for arg in args):
                     write_report(project, name, rules)
             if args[0] == "spotless:apply":
                 return spotless_code, "[ERROR] spotless: bad formatter config"

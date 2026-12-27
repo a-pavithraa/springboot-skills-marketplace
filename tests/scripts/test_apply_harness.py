@@ -134,6 +134,41 @@ class ApplyHarnessTests(unittest.TestCase):
             (root / relative).write_text(text, encoding="utf-8")
         return root
 
+    def test_a_compiler_plugin_that_shares_its_line_is_refused_and_the_pom_stays(self):
+        compiler = "<plugin><artifactId>maven-compiler-plugin</artifactId></plugin>"
+        for plugins in (f"<plugins>{compiler}\n    </plugins>", f"<plugins>\n      {compiler}<plugin><artifactId>x</artifactId></plugin>\n    </plugins>"):
+            pom = STANDARD.replace("</project>", f"  <build>\n    {plugins}\n  </build>\n</project>") if "<build>" not in STANDARD \
+                else re.sub(r"<plugins>.*?</plugins>", lambda _: plugins, STANDARD, count=1, flags=re.S)
+            root = self.project(pom)
+            result = self.run_script(root, "--nullaway", "all")
+            self.assertEqual(1, result.returncode)
+            self.assertIn("where the script can't merge it", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(pom, (root / "pom.xml").read_text(encoding="utf-8"))
+
+    def test_error_prones_warnings_are_off_where_a_warning_fails_the_build(self):
+        plugin = ("<plugin><artifactId>{}</artifactId><configuration><failOnWarning>true</failOnWarning></configuration>"
+                  "</plugin>").format
+        for setting, expected in ((plugin("maven-compiler-plugin"), True), (plugin("maven-dependency-plugin"), False),
+                                  (f"<!-- {plugin('maven-compiler-plugin')} -->", False),
+                                  ("<!-- --><arg>-Werror</arg>", True)):
+            root = self.project(STANDARD.replace("</project>", "  <profiles><profile><id>strict</id><build><plugins>"
+                                                 f"{setting}</plugins></build></profile></profiles>\n</project>"))
+            self.assertEqual(self.run_script(root, "--nullaway", "all").returncode, 0)
+            pom = (root / "pom.xml").read_text(encoding="utf-8")
+            self.assertEqual(expected, "-Xplugin:ErrorProne -XepDisableAllWarnings " in pom, setting)
+
+    def test_a_rerun_switches_the_warnings_off_once_the_build_fails_on_them(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--nullaway", "all")
+        pom = root / "pom.xml"
+        pom.write_text(pom.read_text(encoding="utf-8").replace("</project>", "  <profiles><profile><id>ci</id><properties>"
+                       "<maven.compiler.failOnWarning>true</maven.compiler.failOnWarning></properties></profile></profiles>\n"
+                       "</project>"), encoding="utf-8")
+        for _ in range(2):
+            self.assertEqual(self.run_script(root).returncode, 0)
+            self.assertEqual(1, pom.read_text(encoding="utf-8").count("-XepDisableAllWarnings"))
+
     def run_script(self, root: Path, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(SCRIPT), str(root), *args], capture_output=True, text=True,
                               encoding="utf-8")
@@ -2905,6 +2940,14 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         root = self.project(GROOVY_BUILD)
         self.assertEqual(self.run_script(root, *FULL).returncode, 0)
         self.assertIn('"-Xmaxerrs", "100000"', self.read(root, "gradle/harness.gradle"))
+
+    def test_error_prones_warnings_are_off_where_a_warning_fails_the_build(self):
+        root = self.project(GROOVY_BUILD)
+        self.assertEqual(self.run_script(root, *FULL).returncode, 0)
+        script = self.read(root, "gradle/harness.gradle")
+        self.assertIn('disableAllWarnings = providers.provider { options.compilerArgs.contains("-Werror") }', script)
+        self.assertLess(script.index("disableAllWarnings"), script.index("options.errorprone {"),
+                        "baseline.py's own setting goes inside the block and has to win")
 
     def test_marked_mode_is_kept_on_a_rerun_without_the_flag(self):
         root = self.project(GROOVY_BUILD)
