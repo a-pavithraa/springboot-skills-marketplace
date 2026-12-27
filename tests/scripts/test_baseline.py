@@ -16,6 +16,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_folders  # removes the folders mkdtemp makes, at exit
+
 SCRIPT = Path(__file__).resolve().parents[2] / (
     "plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/baseline.py")
 spec = importlib.util.spec_from_file_location("baseline", SCRIPT)

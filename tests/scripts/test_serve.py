@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import shutil
+import sys
 import tempfile
 import threading
 import unittest
@@ -16,6 +17,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_folders  # removes the folders mkdtemp makes, at exit
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "plugins/springboot-architecture/skills/spring-boot-team-harness/scripts"
 

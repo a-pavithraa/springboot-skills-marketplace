@@ -18,6 +18,9 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_folders  # removes the folders mkdtemp makes, at exit
+
 SKILL = Path(__file__).resolve().parents[2] / "plugins/springboot-architecture/skills/spring-boot-team-harness"
 SCRIPT = SKILL / "scripts/apply_harness.py"
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
