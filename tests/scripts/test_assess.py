@@ -847,6 +847,7 @@ class SignalTests(unittest.TestCase):
                 void addsNone() {
                     long before = orders.count();
                     assertThat(orders.count()).isEqualTo(before);
+                    assertThat(orders.count()).isEqualTo(0 + before);
                 }
 
                 @Test
@@ -987,6 +988,7 @@ class SignalTests(unittest.TestCase):
         for more, body, flagged in (
                 ("void loggedIn() { log(); }", "loggedIn();", True), ("", "super.loggedIn();", False),
                 ("void loggedIn() { super.loggedIn(); }", "loggedIn();", False), ("void clean() { super.clean(); }", "clean();", True),
+                ("void clean() { assertTrue(ok); }", "super.clean();", True),
                 ("", "mvc.perform(get(url)).andExpectAll(status().isOk());", False),
                 ("void both() { assertTrue(ok); }\nvoid both(int a) { run(a); }", "both(1);", True),
                 (helpers, "checked();", False), (helpers, "checked(1);", False),
@@ -1013,9 +1015,22 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(["LongTests.loads()"], self.unasserted())
         self.assertLess(time.perf_counter() - started, 3)
 
-    def test_a_helper_class_whose_name_two_files_share_is_not_followed(self):
-        write(self.root, {"src/test/java/com/acme/shop/admin/OrderPage.java": "class OrderPage { void showsTotal(String t) {} }\n"})
-        self.assertEqual(["OrderUiTests.test()"], self.ui_test('page.showsTotal("10");'))
+    def test_a_helper_class_whose_name_two_files_share_is_the_nearest_ones(self):
+        other = "class OrderPage {\n    void showsTotal(String t) {}\n}\n"
+        write(self.root, {"src/test/java/com/acme/shop/admin/OrderPage.java": other})
+        self.assertEqual([], self.ui_test('page.showsTotal("10");'), "its own package's")
+        test = "class {0} {{\n    OrderPage page;\n\n    @Test\n    void test() {{ page.showsTotal(total); }}\n}}\n"
+        write(self.root, {"src/test/java/com/acme/shop/orders/TotalTests.java": test.format("TotalTests"),
+                          "src/integrationTest/java/com/acme/shop/admin/OrderPage.java": other.replace("{}", "{ assertThat(t).isNotNull(); }"),
+                          "src/integrationTest/java/com/acme/shop/orders/TotalIT.java": test.format("TotalIT")})
+        self.assertEqual(["TotalTests.test()"], self.unasserted(), "two in its folder: neither is followed")
+
+    def test_a_base_class_belongs_to_the_folder_that_has_it(self):
+        for folder, annotation in (("test", "@WebMvcTest"), ("integrationTest", "@SpringBootTest")):
+            write(self.root, {f"src/{folder}/java/com/acme/shop/BaseTests.java": f"{annotation}\nabstract class BaseTests {{}}\n",
+                              f"src/{folder}/java/com/acme/shop/orders/OrderTests.java": "class OrderTests extends BaseTests {}\n"})
+        self.assertEqual({("@WebMvcTest",): 1, ("@SpringBootTest",): 1},
+                         {tuple(shape["settings"]): len(shape["classes"]) for shape in assess.test_contexts(self.root)["shapes"]})
 
     def test_tests_that_assert_little_are_signals(self):
         write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": """            package com.acme.shop.orders;
@@ -1103,7 +1118,7 @@ class SignalTests(unittest.TestCase):
             "src/main/java/com/acme/shop/orders/Weekly.java": "class Weekly {\n    @Scheduled(cron = \"0\")\n    void run() {}\n}\n",
             "src/integrationTest/java/com/acme/shop/orders/NightlyIT.java":
                 "@SpringBootTest\nclass NightlyIT {\n    Nightly nightly;\n\n    @Test\n    void runs() {\n        nightly.run();\n    }\n}\n",
-            "src/it/kotlin/com/acme/shop/orders/HourlyIT.kt": "class HourlyIT {\n    @Test\n    fun runs() { Hourly().run() }\n}\n",
+            "src/it/kotlin/com/acme/shop/orders/HourlyIT.kt": "import com.acme.shop.orders.Weekly\n\nclass HourlyIT {\n    @Test\n    fun runs() { Hourly().run() }\n}\n",
             "src/generated/java/com/acme/shop/orders/Jobs.java": "class Jobs {\n    Weekly weekly;\n}\n"})
         self.assertEqual(["Weekly.run() runs @Scheduled"], self.background_findings(), "generated code is no test")
         self.assertEqual({"orders": 1}, assess.test_counts(self.root, BASE))
@@ -1574,7 +1589,8 @@ class RuleRowsTests(unittest.TestCase):
         root = self.project({f"src/test/java/com/acme/shop/{name}.java": text for name, text in {
             "PricingArchRuleTests": uses, "CodeRulesTests": uses, "HarnessSupport": uses, "OrderTests": "class OrderTests {}\n"}.items()})
         write(root, {"src/test/kotlin/com/acme/shop/TaxRules.kt": uses.replace(";", "")})
-        self.assertEqual(["PricingArchRuleTests", "TaxRules"], assess.own_rule_tests(root))
+        write(root, {"src/architectureTest/java/com/acme/shop/LayerTests.java": uses})
+        self.assertEqual(["LayerTests", "PricingArchRuleTests", "TaxRules"], assess.own_rule_tests(root))
 
 
 class RemoteCallFindingsTests(unittest.TestCase):
