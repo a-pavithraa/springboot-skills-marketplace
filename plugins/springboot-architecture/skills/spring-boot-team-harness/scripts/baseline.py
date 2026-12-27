@@ -732,7 +732,7 @@ def mark_null_errors(project: Path, dry_run: bool) -> set[Path]:
 
 def touch(files: set[Path]) -> None:
     """Makes Maven compile them again: it would reuse classes compiled with the check off, and hide the errors."""
-    for path in files:
+    for path in filter(Path.is_file, files):
         path.touch()
 
 
