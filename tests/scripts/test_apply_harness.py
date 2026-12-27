@@ -927,6 +927,40 @@ class ApplyHarnessTests(unittest.TestCase):
                 self.run_script(root)
                 self.assertEqual(declared, gate.exists(), "a rerun keeps the choice and doesn't read back what the harness added")
 
+    def test_named_modules_reach_the_test_and_stay_on_a_rerun(self):
+        java = "src/main/java/com/acme/orders/"
+        root = self.project(STANDARD, {java + f"{name}/A.java": "class A {}\n" for name in (
+            "modules/billing/internal", "modules/shipping", "common", "web")} | {java + "modules/empty/notes.txt": ""})
+        gate = root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java"
+        unknown = self.run_script(root, "--modules", "modules.billing,modules.nowhere,modules.empty")
+        self.assertEqual(1, unknown.returncode)
+        self.assertIn("no package modules.nowhere, modules.empty with classes", unknown.stderr)
+        self.assertIn("It has common, modules, web.", unknown.stderr)
+        self.assertFalse(gate.exists())
+        self.assertEqual(2, self.run_script(root, "--modules", "orders;drop").returncode)
+
+        named = self.run_script(root, "--modules", "web,modules.billing")
+        self.assertEqual(0, named.returncode, named.stderr)
+        self.assertIn("not checked as modules: common, modules, modules.shipping", named.stdout)
+        text = gate.read_text(encoding="utf-8")
+        self.assertIn('> MODULES = List.of("web", "modules.billing");', text)
+        self.assertIn('NOT_MODULES = List.of("common", "modules", "modules.shipping");', text)
+        self.assertIn("The modules, under `com.acme.orders`, are `web`, `modules.billing`", (root / "AGENTS.md").read_text(encoding="utf-8"))
+
+        (root / java / "modules/returns").mkdir()
+        (root / java / "modules/returns/A.java").write_text("class A {}\n", encoding="utf-8")
+        gate.write_text(text.replace('List.of("web", "modules.billing")', 'List.of(\n            "web",\n            "modules.billing")'), encoding="utf-8")
+        again = self.run_script(root)
+        self.assertEqual(0, again.returncode, again.stderr)
+        self.assertIn("ModuleBoundariesTests.java (up to date)", again.stdout, "as a formatter leaves it")
+        self.assertNotIn("modules.returns", gate.read_text(encoding="utf-8"), "a new package beside a module is checked as one")
+        self.run_script(root, "--modules", "modules.billing,modules.returns")
+        self.assertIn('> MODULES = List.of("modules.billing", "modules.returns");', gate.read_text(encoding="utf-8"))
+        skill = (root / ".claude/skills/add-module/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("com.acme.orders.modules.<module>.internal", skill)
+        self.run_script(root, "--modules")
+        self.assertIn("> MODULES = List.of();", gate.read_text(encoding="utf-8"))
+
     def test_an_install_that_checked_undeclared_modules_keeps_checking_them(self):
         root = self.project(STANDARD)
         self.run_script(root, "--modules")

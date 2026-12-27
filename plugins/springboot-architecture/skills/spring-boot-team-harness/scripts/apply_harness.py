@@ -2,7 +2,7 @@
 """Add the team harness to a Maven or Gradle Spring Boot project: AGENTS.md, Claude Code and Codex hooks, and build gates.
 
 Usage:
-    python3 apply_harness.py <project-dir> [--base-package com.example.app] [--nullaway all|marked] [--[no-]modules]
+    python3 apply_harness.py <project-dir> [--base-package com.example.app] [--nullaway all|marked] [--modules [NAMES]] [--no-modules]
         [--guardrails] [--observability] [--areas modules,design,...] [--dry-run]
 
 The pom gets Spotless with palantir-java-format and ArchUnit. Five tests are added: ConfigurationKeysTests,
@@ -736,6 +736,37 @@ def declares_modules(project: Path) -> bool:
     return bool(MODULITH_ARTIFACT.search(build)) or any(
         MODULE_DECLARED.search(TEXT_OR_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace")))
         for source in (project / "src").rglob("*") if source.suffix in (".java", ".kt") and source.is_file())
+
+
+NAMED_LIST = re.compile(r"List<String> (NOT_)?MODULES =\s*List\.of\(([^)]*)\)")
+
+
+def named_modules(test: Path) -> tuple[list[str], list[str]]:
+    """The packages an installed ModuleBoundariesTests names as modules, and those beside them that aren't."""
+    text = test.read_text(encoding="utf-8", errors="replace") if test.is_file() else ""
+    lists = {bool(found[1]): re.findall(r'"([\w.]+)"', found[2]) for found in NAMED_LIST.finditer(text)}
+    return lists.get(False, []), lists.get(True, [])
+
+
+def packages_beside(sources: Path, names: list[str]) -> list[str]:
+    """The packages next to these that aren't named: shared code, layers, or one that only groups modules."""
+    def packages(parent: str) -> list[str]:
+        folder = sources / Path(*parent.split(".")) if parent else sources
+        return [f"{parent}.{child.name}" if parent else child.name for child in sorted(folder.iterdir())
+                if child.is_dir() and any(child.rglob("*.java"))] if folder.is_dir() else []
+    unknown = [name for name in names if name not in packages(name.rpartition(".")[0])]
+    if unknown:
+        sys.exit(f"ERROR: no package {', '.join(unknown)} with classes under {sources.as_posix()}. It has "
+                 f"{', '.join(packages('')) or 'none'}. assess.py --packages . lists them with what is inside.")
+    return [name for parent in dict.fromkeys(name.rpartition(".")[0] for name in names)
+            for name in packages(parent) if name not in names]
+
+
+def module_list(text: str) -> list[str]:
+    names = [name.strip() for name in text.split(",")]
+    if not all(re.fullmatch(r"[a-zA-Z_]\w*(\.[a-zA-Z_]\w*)*", name) for name in names):
+        raise argparse.ArgumentTypeError(f"{text} is no list of packages, such as orders,modules.billing")
+    return list(dict.fromkeys(names))
 
 
 def checks_modules(project: Path, base_package: str) -> bool:
@@ -1647,7 +1678,7 @@ def installed_rule_areas(test_dir: Path) -> set[str] | None:
     return set().union(*map(areas_in, sources)) if sources else None
 
 
-def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool | None = None,
+def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool | list[str] | None = None,
           nullaway: str | None = None, observability: bool | None = None, areas: set[str] | None = None,
           boot3: bool = False, parallel_tests: bool | None = None, replace_areas: bool = False,
           guardrails: bool | None = None, add_formatter: bool | None = None) -> list[str]:
@@ -1662,6 +1693,12 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         reason = no_application(project)
         sys.exit(reason if "only groups modules" in reason else f"{reason} Add one, or pass --base-package, with --no-modules if the project declares modules.")
     base_package = base_package or app_package
+    base_path = Path("src/{}/java", *base_package.split(".")).as_posix()
+    names, others = ((modules, packages_beside(project / base_path.format("main"), modules)) if isinstance(modules, list)
+                     else ([], []) if modules else named_modules(project / base_path.format("test") / "ModuleBoundariesTests.java"))
+    modules = bool(modules) if modules is not None else None
+    parents = {name.rpartition(".")[0] for name in names}
+    module_parent = ".".join(filter(None, (base_package, parents.pop() if len(parents) == 1 else "")))
     script_path = project / GRADLE_SCRIPT
     # Spring Boot's parent sets Java 17 when the pom doesn't.
     java_version = (java_target(declared, True) if gradle else maven_java_target(project)) or (
@@ -1901,6 +1938,13 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         "{{BASE_PACKAGE}}": base_package,
         "{{TEST_PACKAGE}}": base_package,
         "{{APP_CLASS}}": f"{app_package}.{app_class}",
+        "{{MODULES}}": ", ".join(f'"{name}"' for name in names),
+        "{{NOT_MODULES}}": ", ".join(f'"{name}"' for name in others),
+        "{{MODULES_ARE}}": (f"The modules, under `{base_package}`, are " + ", ".join(f"`{name}`" for name in names)
+                            + ", and each package added beside one." if names
+                            else f"Each direct subpackage of `{base_package}` is a module."),
+        "{{MODULE_PARENT}}": module_parent,
+        "{{MODULE_PARENT_PATH}}": module_parent.replace(".", "/"),
         "{{BASE_PATH}}": base_package.replace(".", "/"),
         "{{PROJECT_DIR}}": folder or ".",
         "{{NULLAWAY_CHECKED}}": nullaway_checked(nullaway, base_package),
@@ -2106,6 +2150,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
              "BuildSetupTests.java", "UnusedCodeTests.java"]
     if modules:
         tests.append("ModuleBoundariesTests.java")
+        if others:
+            changes.lines.append(f"{'note':8} not checked as modules: {', '.join(others)}")
         if existing_boundary_test:
             changes.lines.append(
                 f"{'note':8} {existing_boundary_test.relative_to(project).as_posix()} also verifies modules. "
@@ -2216,9 +2262,11 @@ def main():
     parser.add_argument("project")
     parser.add_argument("--base-package", help="Package NullAway checks; defaults to the @SpringBootApplication package")
     parser.add_argument("--dry-run", action="store_true", help="Report what would change without writing")
-    parser.add_argument("--modules", action=argparse.BooleanOptionalAction,
-                        help="Check the packages under the base package as Spring Modulith modules, or don't. Default: "
-                             "only where the project declares modules. A rerun keeps the last install's choice")
+    parser.add_argument("--modules", nargs="?", const=True, type=module_list, metavar="NAMES",
+                        help="Check the packages under the base package as Spring Modulith modules, or only NAMES, such as "
+                             "orders,modules.billing. Default: only where the project declares modules. A rerun keeps the "
+                             "last install's choice")
+    parser.add_argument("--no-modules", dest="modules", action="store_false", default=None, help="Don't check them")
     parser.add_argument("--nullaway", choices=("all", "marked"),
                         help="Adds null checks at compile: 'all' checks every class under the base package; 'marked' "
                              "checks only packages with @NullMarked, so an existing codebase adopts it package by "

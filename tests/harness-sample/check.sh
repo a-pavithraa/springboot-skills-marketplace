@@ -3860,6 +3860,31 @@ if (
 else fail "--areas: adding tests dropped a part or verify failed"; tail -40 partial.log; fi
 rm -rf "$PARTIAL" partial.log
 
+# Modules under a package that only groups them, beside shared code: the agent names them. One added later is checked too.
+NAMED=$(mktemp -d)
+cp -r "$HERE/project/." "$NAMED/"
+cp mvnw "$NAMED/"
+if (
+  # set -e doesn't apply inside an if condition, so each step is chained.
+  cd "$NAMED" && shop=src/main/java/com/acme/shop
+  add() { mkdir -p "$shop/$1" && printf 'package com.acme.shop.%s;\n\npublic class %s {\n    public static String key() {\n        return %s;\n    }\n}\n' "${1//\//.}" "$2" "$3" > "$shop/$1/$2.java"; }
+  boundaries_fail() { ! "$MVN" -B -q test -Dtest=ModuleBoundariesTests -Dspotless.check.skip=true > out.log 2>&1; }
+  add modules/billing/internal Secret '"k"' && add common/text Ids 'com.acme.shop.modules.billing.Bills.key()' \
+    && add modules/billing Bills 'com.acme.shop.modules.billing.internal.Secret.key() + com.acme.shop.common.text.Ids.key()' \
+    && add modules/shipping Parcels 'com.acme.shop.modules.billing.internal.Secret.key()' \
+    && git init -q && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm sample \
+    && python3 "$HARNESS/apply_harness.py" . --modules modules.billing,modules.shipping,orders > out.log \
+    && grep -q "not checked as modules: catalog, common, modules" out.log \
+    && add modules/returns/internal Hidden '"h"' && add modules/shipping Labels 'com.acme.shop.modules.returns.internal.Hidden.key()' \
+    && boundaries_fail && grep -q "2 module-boundary violations are new" out.log \
+    && grep -q "'modules.shipping' depends on non-exposed type com.acme.shop.modules.billing.internal.Secret" out.log \
+    && grep -q "'modules.shipping' depends on non-exposed type com.acme.shop.modules.returns.internal.Hidden" out.log \
+    && rm -r "$shop/modules/returns" "$shop/modules/shipping" \
+    && boundaries_fail && grep -q "The module modules.shipping has no classes. Rerun apply_harness.py --modules" out.log
+) > named.log 2>&1; then pass "--modules with names: checks those and a new one beside them, not the shared code"
+else fail "--modules with names: checked other packages or missed a violation"; tail -20 named.log; tail -40 "$NAMED/out.log" || true; fi
+rm -rf "$NAMED" named.log
+
 # A project on Spring Java Format keeps it: the harness adds no Spotless, and its formatter's own check passes.
 FORMATTED=$(mktemp -d)
 cp -r "$HERE/project/." "$FORMATTED/"
