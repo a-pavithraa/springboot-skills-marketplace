@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -586,6 +587,7 @@ class MainTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_text("package a;\n\nclass A {\n    String s = null;\n\n    String f() {\n        return null;\n"
                         "    }\n\n    int g() {\n        return 1;\n    }\n}\n", encoding="utf-8")
+        os.utime(path, (1, 1))
         rounds = [output.format(path=path) for output in compiles]
 
         def maven(_, *args):
@@ -606,8 +608,10 @@ class MainTests(unittest.TestCase):
         listed = ("Not recorded (fix these before the build compiles): Error Prone\n"
                   "src/main/java/a/A.java:11: error: [BoxedPrimitiveEquality] Comparison using reference equality\n")
         for compiles in ((bug * 2, ""), (bug + "[ERROR] {path}:[7,16] [NullAway] returning @Nullable expression\n", "")):
-            _, printed = self.marking_run(*compiles)
+            started = time.time()
+            path, printed = self.marking_run(*compiles)
             self.assertIn(listed, printed.replace("\r\n", "\n"))
+            self.assertGreater(path.stat().st_mtime, started - 1, "Maven would reuse the classes, and the errors stay hidden")
             self.assertEqual(1, printed.count("error: ["))
             self.assertIn("Next: ", printed)
         self.assertNotIn("Error Prone", self.marking_run("")[1])

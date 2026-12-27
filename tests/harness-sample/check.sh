@@ -402,6 +402,10 @@ class CatchAll {
         failure.printStackTrace(new java.io.PrintWriter(text));
         return text.toString();
     }
+
+    static void dump(Throwable failure) {
+        failure.printStackTrace(new java.io.PrintWriter(System.err, true));
+    }
 }
 JAVA
 cat > src/main/java/com/acme/shop/orders/ParcelStore.java <<'JAVA'
@@ -591,6 +595,32 @@ public class Ledger {
     }
 
     @Transactional
+    public void batch() {
+        save();
+    }
+
+    private void save() {
+        post();
+    }
+
+    public Runnable later() {
+        return this::save;
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void poll() {
+        process();
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void process() {}
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void journalAll() {
+        journal();
+    }
+
+    @Transactional
     public void post() {}
 
     @Transactional(readOnly = true)
@@ -603,20 +633,22 @@ public class Ledger {
 }
 JAVA
 "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-for caller in close audit reverse correct reopen archive draft yearEnd; do
+for caller in close audit reverse correct reopen archive draft yearEnd save journalAll; do
   if grep -qE "Ledger\.$caller\([^)]*\)> calls method" out.log; then pass "CodeRulesTests: Ledger.$caller skips the callee's proxy"
   else fail "CodeRulesTests: Ledger.$caller's self-call was not reported"; fi
 done
 if grep -qF "Ledger.settle()> calls method" out.log; then fail "CodeRulesTests: a self-call that joins the caller's transaction was rejected"
 else pass "CodeRulesTests: a self-call that joins the caller's transaction passes"; fi
-for caller in total statement; do
-  if grep -qE "Ledger\.$caller\([^)]*\)> calls method" out.log; then fail "CodeRulesTests: Ledger.$caller already runs in the callee's transaction and was rejected"
-  else pass "CodeRulesTests: Ledger.$caller already runs in the callee's transaction and passes"; fi
+for caller in total statement poll; do
+  if grep -qE "Ledger\.$caller\([^)]*\)> calls method" out.log; then fail "CodeRulesTests: Ledger.$caller already runs as the callee would and was rejected"
+  else pass "CodeRulesTests: Ledger.$caller already runs as the callee would and passes"; fi
 done
 if grep -qF "CatchAll.refused(" out.log; then fail "CodeRulesTests: a handler of named exceptions with their common type as parameter was rejected"
 else pass "CodeRulesTests: a handler of named exceptions with their common type as parameter passes"; fi
 if grep -qF "CatchAll.trace(" out.log; then fail "CodeRulesTests: a stack trace written to a string was rejected"
 else pass "CodeRulesTests: a stack trace written to a string passes"; fi
+if grep -qF "CatchAll.dump(java.lang.Throwable)> calls method <java.lang.Throwable.printStackTrace(" out.log; then pass "CodeRulesTests: a stack trace written to the console through a PrintWriter"
+else fail "CodeRulesTests: a stack trace written to the console through a PrintWriter was not reported"; fi
 if grep -qF "CatchAll.handle(" out.log; then pass "CodeRulesTests: a catch-all handler that returns the message"
 else fail "CodeRulesTests: a catch-all handler that returns the message was not reported"; fi
 if grep -qE "Ledger\.(carryOver|export)\([^)]*\)> calls method" out.log; then fail "CodeRulesTests: a self-call inside a TransactionTemplate or between @Async overloads was rejected"

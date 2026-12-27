@@ -367,6 +367,9 @@ class CodeRulesTests {
     /** The values that ask for no transaction: Spring suspends the caller's, or refuses to run inside one. */
     private static final Set<String> NO_TRANSACTION = Set.of("NOT_SUPPORTED", "NEVER");
 
+    /** Each call starts something of its own, also from a caller with the same settings. */
+    private static final Set<String> NEW_TRANSACTION = Set.of("REQUIRES_NEW", "NESTED");
+
     private static final String PRIMARY = "org.springframework.context.annotation.Primary";
 
     /** @Bean methods of this project that return a DataSource or a TransactionManager. */
@@ -508,13 +511,18 @@ class CodeRulesTests {
                 .should()
                 .callMethodWhere(DescribedPredicate.<JavaMethodCall>describe(
                         "target name 'printStackTrace'", // names the rule's record, so it stays as it was
-                        call -> call.getName().equals("printStackTrace")
-                                && !call.getTarget().getRawParameterTypes().stream()
-                                        .anyMatch(type -> type.isEquivalentTo(java.io.PrintWriter.class))))
+                        call -> call.getName().equals("printStackTrace") && !writesToAString(call)))
                 .because("printStackTrace skips log levels and the trace id, so the failure can't be found. "
                         + "Log it with org.slf4j.Logger")
                 .allowEmptyShould(true))
                 .check(MAIN);
+    }
+
+    private static boolean writesToAString(JavaMethodCall call) {
+        return call.getTarget().getRawParameterTypes().stream()
+                        .anyMatch(type -> type.isEquivalentTo(java.io.PrintWriter.class))
+                && call.getOrigin().getConstructorCallsFromSelf().stream()
+                        .anyMatch(made -> made.getTargetOwner().isEquivalentTo(java.io.StringWriter.class));
     }
 
     @Test
@@ -2242,7 +2250,7 @@ class CodeRulesTests {
         }
         if (!transactional(method)) {
             seen.add(method);
-            List<JavaCodeUnit> callers = method.getCallsOfSelf().stream().map(JavaCall::getOrigin)
+            List<JavaCodeUnit> callers = method.getAccessesToSelf().stream().map(JavaAccess::getOrigin)
                     .filter(origin -> !seen.contains(origin)).distinct().toList();
             return method.getModifiers().contains(JavaModifier.PRIVATE) && !callers.isEmpty()
                     && callers.stream().allMatch(origin -> joinsTheCallersTransaction(origin, callee, seen));
@@ -2262,7 +2270,7 @@ class CodeRulesTests {
         Optional<? extends JavaAnnotation<?>> own = caller.isAnnotatedWith(type) ? caller.tryGetAnnotationOfType(type)
                 : caller.getOwner().tryGetAnnotationOfType(type);
         return own.isPresent() && callee.tryGetAnnotationOfType(type)
-                .filter(annotation -> propagation(annotation).map(JOINING_PROPAGATIONS::contains).orElse(true))
+                .filter(annotation -> !propagation(annotation).map(NEW_TRANSACTION::contains).orElse(false))
                 .filter(annotation -> annotation.getProperties().keySet().equals(own.get().getProperties().keySet())
                         && annotation.getProperties().entrySet().stream().allMatch(setting -> Objects.deepEquals(
                                 setting.getValue(), own.get().getProperties().get(setting.getKey()))))

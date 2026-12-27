@@ -32,7 +32,7 @@ IntelliJ IDEA Ultimate's Spring Modulith plugin flags internal-type access and d
 
 ArchUnit rules for mistakes that compile and pass most tests:
 
-- a class calling its own `@Transactional`, `@Async`, `@Cacheable` or `@Retryable` method (the proxy is skipped). A call into a `@Transactional` method that would only have joined the caller's transaction passes: the caller is `@Transactional`, and the callee has the caller's settings, or sets nothing but a joining propagation and `readOnly` and isn't a writer called from a read-only transaction. A private caller counts as `@Transactional` when every method that calls it is. So does such a call from a lambda in a method that uses a `TransactionTemplate`, and an `@Async` method calling its own overload on the same executor, where it already runs
+- a class calling its own `@Transactional`, `@Async`, `@Cacheable` or `@Retryable` method (the proxy is skipped). A call into a `@Transactional` method that would only have joined the caller's transaction passes: the caller is `@Transactional`, and the callee has the caller's settings, or sets nothing but a joining propagation and `readOnly` and isn't a writer called from a read-only transaction. The same settings pass for `NOT_SUPPORTED` too, but not for `REQUIRES_NEW` or `NESTED`. A private caller passes when the call would pass from every method that calls it or passes it on as a method reference. So does such a call from a lambda in a method that uses a `TransactionTemplate`, and an `@Async` method calling its own overload on the same executor, where it already runs
 - controllers that start transactions, use repositories (Spring Data, `@Repository` classes, or an interface one of them implements) or `JdbcClient`, `JdbcTemplate`, `NamedParameterJdbcTemplate`, `JdbcAggregateOperations`, `MongoOperations`, `EntityManager` or `DataSource`, or take or return JPA entities
 - `@Retryable` or `@ConcurrencyLimit` with nothing switching them on
 - `@ManyToMany` fields that aren't a `Set` (with a `List`, removing one element rewrites every join row)
@@ -45,7 +45,7 @@ ArchUnit rules for mistakes that compile and pass most tests:
 - `@Async` or `@Scheduled` with nothing switching them on
 - services that throw `ResponseStatusException`, use the servlet API or return `ResponseEntity`
 - `@ExceptionHandler` methods outside a `@ControllerAdvice` or `@RestControllerAdvice` class (a handler in a controller maps every exception of its type to one status, bypassing the app's own mapping)
-- `printStackTrace` in main code, unless it writes to a `PrintWriter`: it skips log levels and the trace id, so the failure can't be found (log it with an SLF4J `Logger`)
+- `printStackTrace` in main code, unless the same method writes it to a `StringWriter`: it skips log levels and the trace id, so the failure can't be found (log it with an SLF4J `Logger`)
 - an `@ExceptionHandler` taking `Exception`, `RuntimeException` or `Throwable` that calls `getMessage` or `getLocalizedMessage` on it, unless its annotation names only narrower exceptions: the message of an unexpected exception holds internals and can hold personal data, and logging only the message drops the stack trace (return a generic `ProblemDetail`, and keep the exception in the server log)
 - `Clock.systemUTC()`, `Clock.systemDefaultZone()`, `Clock.system(..)` or a no-argument `now()` on the `java.time` types outside `@Configuration` classes (inject a `Clock` bean, so a test can set the time)
 - `@Deprecated` code outside controllers (update the callers and delete it)

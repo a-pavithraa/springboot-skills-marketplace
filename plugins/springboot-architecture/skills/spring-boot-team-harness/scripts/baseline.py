@@ -676,8 +676,9 @@ def ask_the_team(project: Path, adopted: bool) -> None:
         print("Log leaks aren't checked yet: they show when the whole test suite runs. A credential in the logs fails it.")
 
 
-def mark_null_errors(project: Path, dry_run: bool) -> None:
-    """Marks what NullAway rejects, once: code that fails under a check that ran before is new, and stops."""
+def mark_null_errors(project: Path, dry_run: bool) -> set[Path]:
+    """Marks what NullAway rejects, once: code that fails under a check that ran before is new, and stops. Returns the
+    files with an error of Error Prone's that it only lists."""
     checked_before = null_checks(project) and recorded_null_checks(project) == null_checks(project)
     # A mark goes on each method or constructor with an error, so the rest of its class stays checked. An error
     # outside a method, or one a method mark didn't silence, marks the class on the next round.
@@ -691,6 +692,9 @@ def mark_null_errors(project: Path, dry_run: bool) -> None:
         errors = {**{path: lines[0] for path, lines in found.items()}, **errors}
         if number == 0:
             bugs = other_errors(output, project)
+            if bugs:
+                print("Not recorded (fix these before the build compiles): Error Prone")
+                print("\n".join(map(masked, bugs)))
             if bugs and not found:
                 continue
         if code == 0 or not found:
@@ -721,13 +725,15 @@ def mark_null_errors(project: Path, dry_run: bool) -> None:
         print("NullAway: first error per file")
         for path in sorted(marked):
             print(f"  {shown(path, project)}:{masked(errors.get(path, '?: not reported'))}")
-    if bugs:
-        print("Not recorded (fix these before the build compiles): Error Prone")
-        print("\n".join(map(masked, bugs)))
-    if dry_run:
-        return
-    if code != 0:
+    if code != 0 and not dry_run:
         sys.exit(failure(project, "the project still doesn't compile, for reasons other than NullAway.", output))
+    return {project / (bug.partition(".java:")[0] + ".java") for bug in bugs}
+
+
+def touch(files: set[Path]) -> None:
+    """Makes Maven compile them again: it would reuse classes compiled with the check off, and hide the errors."""
+    for path in files:
+        path.touch()
 
 
 def main():
@@ -743,17 +749,20 @@ def main():
     project = Path(args.project).resolve()
     ran_file = build_folder(project) / RULES_RAN
     if args.dry_run:
-        mark_null_errors(project, dry_run=True)
+        touch(mark_null_errors(project, dry_run=True))
         return
     ran_file.unlink(missing_ok=True)
     with all_or_nothing(project, args.keep_partial):
         if args.adopt:
             forget_records(project)
         adopted = adopted_before(project)
-        mark_null_errors(project, dry_run=False)
+        listed = mark_null_errors(project, dry_run=False)
         # Gradle compiles again when the build file changes, and would stop at what mark_null_errors listed.
-        with nullaway_only(project):
-            ran = record_rule_violations(project) | record_module_violations(project)
+        try:
+            with nullaway_only(project):
+                ran = record_rule_violations(project) | record_module_violations(project)
+        finally:
+            touch(listed)
         if null_checks(project):
             record = project / HARNESS_STORE / NULL_CHECKS
             record.parent.mkdir(parents=True, exist_ok=True)

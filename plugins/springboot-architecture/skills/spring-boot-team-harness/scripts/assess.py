@@ -2436,8 +2436,8 @@ def progress_rows(since: dict) -> list[tuple[str, str, str]]:
             for key, label in PROGRESS_KINDS for row in since[key]]
     saved = since["recorded"]
     if len(saved) > 1 and not any(row["before"] for row in saved):
-        rows.append(("saved in the baseline", f"{len(saved)} rules", f"{sum(row['now'] for row in saved)} older problems in a "
-                     "first baseline: the build lets them through"))
+        rows.append(("saved in the baseline", f"{len(saved)} rules", f"{sum(row['now'] for row in saved)} older problems, in "
+                     "rules with none saved before: the build lets them through"))
     else:
         rows += [("saved in the baseline", row["rule"], f"{row['before']} before, {row['now']} now: the build lets them through")
                  for row in saved]

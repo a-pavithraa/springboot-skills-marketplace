@@ -2003,7 +2003,7 @@ class ProgressTests(unittest.TestCase):
     def test_a_first_baseline_is_one_row(self):
         first = [{"rule": rule, "before": 0, "now": 2} for rule in (self.CLOCK, self.SLEEP)]
         since = {**assess.progress(self.report([]), self.report([])), "recorded": first}
-        self.assertEqual([("saved in the baseline", "2 rules", "4 older problems in a first baseline: the build lets them through")],
+        self.assertEqual([("saved in the baseline", "2 rules", "4 older problems, in rules with none saved before: the build lets them through")],
                          assess.progress_rows(since))
         since["recorded"] = [first[0], {**first[1], "before": 1}]
         self.assertEqual([self.CLOCK, self.SLEEP], [name for _, name, _ in assess.progress_rows(since)])
