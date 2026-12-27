@@ -329,7 +329,7 @@ class SignalTests(unittest.TestCase):
 
     def test_background_work_no_test_refers_to_is_a_signal(self):
         write(self.root, self.LISTENER)
-        self.assertEqual(self.background_findings(), ["StockListener.on() runs @TransactionalEventListener"])
+        self.assertEqual(self.background_findings(), ["StockListener.on(OrderPlaced) runs @TransactionalEventListener"])
         write(self.root, {"src/test/java/com/acme/shop/orders/NamesItTests.java": """            package com.acme.shop.orders;
 
             import com.acme.shop.orders.StockListener;
@@ -365,6 +365,27 @@ class SignalTests(unittest.TestCase):
         path = "src/main/java/com/acme/shop/orders/Republisher.java"
         self.assertEqual(assess.finding_id("async-code-without-test-reference", path, "Republisher.republish() runs @Async"),
                          assess.async_signals(self.root, BASE)[0]["id"], "conclusions that name it still find it")
+
+    def test_two_overloads_are_two_findings_and_keep_their_ids(self):
+        listener = """\
+            class StockListener {
+                @EventListener
+                void on(OrderPlaced event) {}
+
+                @EventListener
+                void on(final Map<String, List<Orders.OrderCancelled>> events, @Header("a") String key) {}
+            }
+            """.replace('@Header("a") ', "@Header ")
+        path = "src/main/java/com/acme/shop/orders/StockListener.java"
+        write(self.root, {path: listener})
+        both = assess.async_signals(self.root, BASE)
+        self.assertEqual(["StockListener.on(OrderPlaced) runs @EventListener",
+                          "StockListener.on(Map, String) runs @EventListener"], self.background_findings())
+        self.assertEqual(2, len({finding["id"] for finding in both}))
+        write(self.root, {path: "\n\n" + listener.replace("""                @EventListener
+                void on(OrderPlaced event) {}
+""", "")})
+        self.assertEqual([both[1]["id"]], [finding["id"] for finding in assess.async_signals(self.root, BASE)])
 
     def test_cover_is_the_action_for_background_work_without_a_test_reference(self):
         write(self.root, self.LISTENER)
@@ -1654,6 +1675,60 @@ class ContextStatisticsTests(unittest.TestCase):
             self.assertFalse(assess.uses_containers(root))
             write(root, {"src/test/java/com/acme/DbTests.java": "import org.testcontainers.containers.X;"})
             self.assertIn("Docker", assess.measure_contexts(root)["not_run"])
+
+    FAILSAFE = "<project><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId></plugin></plugins></build></project>"
+
+    def measured(self, files: dict[str, str], returncode: int = 0, output: str = "") -> tuple[dict, list[str]]:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        write(root, {"mvnw": "", **files})
+        done = subprocess.CompletedProcess([], returncode, output, "")
+        with mock.patch.object(assess, "run", return_value=done) as ran:
+            return assess.measure_contexts(root), ran.call_args.args[0]
+
+    def test_integration_tests_that_failsafe_runs_are_measured(self):
+        unit = {"target/surefire-reports/TEST-com.acme.PlainTests.xml":
+                '<testsuite><testcase classname="com.acme.PlainTests" name="a" time="0.5"/></testsuite>'}
+        both = {**unit, "target/failsafe-reports/TEST-com.acme.OrderIT.xml":
+                '<testsuite><testcase classname="com.acme.OrderIT" name="a" time="3"/></testsuite>'}
+        for name, files, goal in (("declared", {"pom.xml": self.FAILSAFE, **both}, "verify"),
+                                  ("in a module", {"pom.xml": "<project/>", "shop/pom.xml": self.FAILSAFE, **both}, "verify"),
+                                  ("commented out", {"pom.xml": f"<project><!-- {self.FAILSAFE} --></project>", **unit}, "test"),
+                                  ("absent", {"pom.xml": "<project/>", **unit}, "test")):
+            with self.subTest(name):
+                measured, command = self.measured(files, output=cache_line("aa", 0, 1))
+                self.assertEqual(goal, command[2])
+                self.assertEqual("complete", measured["status"])
+        measured, _ = self.measured({"pom.xml": self.FAILSAFE, **both})
+        self.assertEqual(2, measured["tests"])
+
+    def test_a_failed_run_names_the_phase_that_failed(self):
+        failed = '<testsuite><testcase classname="com.acme.{0}" name="a" time="1"><failure message="x"/></testcase></testsuite>'
+        surefire = {"target/surefire-reports/TEST-com.acme.PlainTests.xml": failed.format("PlainTests")}
+        failsafe = {"target/failsafe-reports/TEST-com.acme.OrderIT.xml": failed.format("OrderIT")}
+        for files, returncode, expected in ((surefire, 0, "the unit tests"), (failsafe, 0, "the integration tests"),
+                                            ({**surefire, **failsafe}, 1, "the unit tests and the integration tests"),
+                                            ({name: text.replace('<failure message="x"/>', "") for name, text in surefire.items()},
+                                             1, "the build")):
+            with self.subTest(expected):
+                measured, _ = self.measured({"pom.xml": self.FAILSAFE, **files}, returncode, cache_line("aa", 0, 1))
+                self.assertEqual("partial", measured["status"])
+                self.assertIn(f"from a run in which {expected} failed, so a lower bound", assess.measured_text(measured))
+
+    def test_test_classes_the_run_left_out_are_named(self):
+        measured, _ = self.measured({
+            "pom.xml": "<project/>",
+            "src/test/java/com/acme/PlainTests.java": "class PlainTests { @Test void a() {} }",
+            "src/test/java/com/acme/OuterTests.java": "class OuterTests { @Nested class Inner { @Test void a() {} } }",
+            "src/test/java/com/acme/BaseTests.java": "abstract class BaseTests { @Test void a() {} }",
+            "src/test/java/com/acme/NotesTests.java": "class NotesTests { /* @Test */ }",
+            "src/test/java/com/acme/OrderIT.java": "class OrderIT { @ParameterizedTest void a() {} }",
+            "target/surefire-reports/TEST-com.acme.PlainTests.xml":
+                '<testsuite><testcase classname="com.acme.PlainTests" name="a" time="1"/>'
+                '<testcase classname="com.acme.OuterTests$Inner" name="a" time="1"/></testsuite>'})
+        self.assertEqual(["src/test/java/com/acme/OrderIT.java"], measured["left_out"])
+        self.assertIn("The run left out 1 test class (OrderIT), so its contexts and time are not in these numbers.",
+                      assess.measured_text(measured))
 
     def test_starts_are_counted_without_cache_statistics(self):
         measured = assess.context_statistics([("console", "Started OrderTests in 2.34 seconds (process running for 3)\n"
