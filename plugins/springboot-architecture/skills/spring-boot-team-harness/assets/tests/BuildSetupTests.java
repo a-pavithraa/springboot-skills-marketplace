@@ -58,7 +58,8 @@ class BuildSetupTests {
     private static final Map<String, List<String>> HTTP_CLIENTS = Map.of(
             "spring-boot-starter-restclient", List.of("RestClient.Builder", "RestTemplateBuilder", "@HttpExchange",
                     "@ImportHttpServices"),
-            "spring-boot-starter-webclient", List.of("WebClient.Builder", "@HttpExchange", "@ImportHttpServices"));
+            "spring-boot-starter-webclient", List.of("WebClient.Builder", "@HttpExchange", "@ImportHttpServices"),
+            "spring-boot-starter-webflux", List.of("WebClient", "org.springframework.web.reactive"));
 
     /** Set by the harness's Gradle script, which writes the build's declared dependencies there. */
     private static final String DECLARED = System.getProperty("harness.declaredDependencies");
@@ -122,12 +123,13 @@ class BuildSetupTests {
 
     @Test
     void bootDependenciesAreNotTestOnly() throws Exception {
-        List<Problem> problems = dependencies().stream()
+        List<Dependency> declared = dependencies();
+        List<Problem> problems = declared.stream()
                 .filter(dependency -> dependency.group().equals("org.springframework.boot")
                         && dependency.scope().equals("test")
                         && !dependency.artifact().endsWith("-test")
                         && !TEST_ONLY.contains(dependency.artifact())
-                        && !onlyTestsCallOverHttp(dependency.artifact()))
+                        && !onlyTestsCallOverHttp(dependency.artifact(), declared))
                 .map(dependency -> new Problem(Path.of(BUILD_FILE), dependency.artifact() + "|test-only",
                         BUILD_FILE + ": " + dependency.artifact() + " is on the test classpath only, so the tests pass with it "
                                 + "and the application runs without it. "
@@ -578,7 +580,12 @@ class BuildSetupTests {
                 .orElse("");
     }
 
-    private static boolean onlyTestsCallOverHttp(String artifact) {
+    private static boolean onlyTestsCallOverHttp(String artifact, List<Dependency> declared) {
+        boolean webClient = declared.stream().anyMatch(dependency ->
+                dependency.artifact().equals("spring-boot-starter-webclient") && !dependency.scope().equals("test"));
+        if (artifact.equals("spring-boot-starter-webflux") && webClient) {
+            return true;
+        }
         List<String> uses = HTTP_CLIENTS.get(artifact);
         if (uses == null) {
             return false;

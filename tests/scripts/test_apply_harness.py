@@ -1692,6 +1692,35 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("Spring Boot 2.7.18 isn't supported", result.stdout)
         self.assertNotIn("1.4.14", (root / "pom.xml").read_text(encoding="utf-8"))
 
+    def test_a_spring_modulith_the_boundary_test_cannot_compile_with_stops_the_install(self):
+        bom = """<project>
+  <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.1</version></parent>
+  <properties><modulith.version>1.3.5</modulith.version></properties>
+  <dependencyManagement><dependencies><dependency>
+    <groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-bom</artifactId>
+    <version>{}</version><type>pom</type><scope>import</scope>
+  </dependency></dependencies></dependencyManagement>
+</project>
+"""
+        for version, used in (("1.2.1", "1.2.1"), ("${modulith.version}", "1.3.5")):
+            with self.subTest(version):
+                root = self.project(bom.format(version))
+                before = (root / "pom.xml").read_text(encoding="utf-8")
+                result = self.run_script(root)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(f"Spring Modulith {used}", result.stderr)
+                self.assertEqual(before, (root / "pom.xml").read_text(encoding="utf-8"), "nothing was changed")
+        self.assertEqual(0, self.run_script(root, "--no-modules").returncode)
+        self.assertEqual(0, self.run_script(self.project(bom.format("1.4.2"))).returncode)
+        raised = bom.replace("modulith.version>", "spring-modulith.version>").format("${spring-modulith.version}")
+        self.assertEqual(0, self.run_script(self.project(raised)).returncode, "the harness raises this property itself")
+        gradle = self.project(STANDARD, {
+            "build.gradle": 'plugins { id "org.springframework.boot" version "3.3.1" }\n'
+                            'dependencies { implementation platform("org.springframework.modulith:spring-modulith-bom:1.2.1") }\n',
+            "settings.gradle": "", "gradlew": ""})
+        (gradle / "pom.xml").unlink()
+        self.assertEqual(0, self.run_script(gradle).returncode, "the harness's newer test platform wins")
+
     def test_unmanaged_versions_follow_the_boot_line(self):
         root = self.project(STANDARD)
         self.run_script(root, "--observability")
@@ -2712,7 +2741,7 @@ class MavenModulesTests(unittest.TestCase):
         for printed in (assess.stderr, self.install(".")):
             self.assertIn("ERROR: this pom only groups modules. Run it on one that has an application: admin, portal. "
                           "common has none", printed)
-        self.assertIn("no @SpringBootApplication class", self.install("common"))
+        self.assertIn("no @SpringBootApplication or @Modulith class", self.install("common"))
         for name in ("admin", "portal"):
             shutil.rmtree(self.root / name / "src")
         self.assertIn("None of them has an application: admin, common, portal.", self.install("."))

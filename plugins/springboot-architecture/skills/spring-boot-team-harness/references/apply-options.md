@@ -22,7 +22,7 @@ It never sets `spring.test.context.cache.pause`. If a parallel run shows one of 
 
 ## Modules, areas and NullAway scope
 
-The base package is the `@SpringBootApplication` class's package unless `--base-package` names another. With no such class under `src/main/java`, pass `--base-package` with `--no-modules`: the module boundary test starts from that class.
+The base package is the `@SpringBootApplication` or `@Modulith` class's package unless `--base-package` names another. With no such class under `src/main/java`, pass `--base-package` with `--no-modules`: the module boundary test starts from that class.
 
 Pass `--no-modules` when the base package's subpackages are layers (`controller`, `service`, `domain`) rather than modules; Spring Modulith would report them as cycles. Rerunning with `--no-modules` after a run without it removes `ModuleBoundariesTests` and the `add-module` skill unless they were edited, and names what to remove from `AGENTS.md` by hand. A rerun without `--modules` or `--no-modules` keeps the last install's choice, saved in `.claude/harness.lock`, and so does one without `--observability` or `--no-observability`; pass `--modules` or `--observability` to add a part left out.
 
