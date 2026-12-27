@@ -150,7 +150,7 @@ The page it draws has these tabs:
 | **Findings** | Causes grouped by harm, worst first: confirmed bugs, runtime misbehaviour, boundaries, null safety, tests, shape, comments. Filter by module, harm, action or search; tick cards to build one `fix-audit` command |
 | **Tests** | Flagged test methods with their bodies, slow or flaky tests, Spring contexts |
 | **Modules** | Findings per module and part, beside churn; a click filters Findings |
-| **Set up** | Each part of the harness, what it would flag here, and the `apply_harness.py --areas` command for the ticked parts |
+| **Set up** | Each part of the harness and each of its rules: what it would flag here, how strict it is and what that does. Change a level or tick an extra, and copy the `apply_harness.py` command and the lines for `harness-rules.properties` |
 | **Limits** | What the assessment read and what it couldn't |
 
 | Script | What it does |

@@ -1404,6 +1404,39 @@ class RuleRowsTests(unittest.TestCase):
             self.assertIn(shown, limits)
         self.assertNotIn("CHOICE", assess.brief(modules_report([], {})), "a report from before the fields")
 
+    def test_a_first_install_asks_about_the_trade_offs_it_finds_and_a_harnessed_project_keeps_its_levels(self):
+        schema = "BuildSetupTests.schemaComesFromMigrations"
+        found = [finding(self.H2, "(build)", 1), {**finding(schema, "(build)", 2), "detail": "src/main/resources/a.yml: x"}]
+        report = {"findings": found, "rules": assess.rule_rows({}, {}, [self.H2, schema], found)}
+        self.assertEqual({self.H2, "LogLeakCheck.email-address"},
+                         {row["rule"] for row in assess.with_questions(report) if row.get("asked")},
+                         "Hibernate changing the production schema is a mistake, no trade-off")
+        self.assertEqual(report["rules"], assess.with_questions({**report, "harnessed": True}))
+        chosen = {**report, "rules": assess.rule_rows({self.H2: ("error", "")}, {}, [self.H2], found)}
+        self.assertNotIn(self.H2, {row["rule"] for row in assess.with_questions(chosen) if row.get("asked")})
+
+    def test_set_up_has_a_level_for_each_rule_and_escapes_the_reason(self):
+        rows = assess.rule_rows({self.CLOCK: ("warn", "Q1 <soon>")}, {}, [self.CLOCK], [finding(self.CLOCK, "orders", 1)])
+        page = assess.render({**modules_report([finding(self.CLOCK, "orders", 1)], {}), "rules": rows, "extras_on": ["--formatter"]})
+        setup = page.split('id="apply"')[1].split("</section>")[0]
+        self.assertEqual(len(rows), setup.count('<select class="level"'))
+        clock = setup.split(f'<tr data-rule="{self.CLOCK}">')[1].split("</tr>")[0]
+        self.assertIn("<option>error</option><option>new-only</option><option selected>warn</option>", clock)
+        self.assertIn("Q1 &lt;soon&gt;", clock)
+        leak = setup.split('<tr data-rule="LogLeakCheck.credential">')[1].split("</tr>")[0]
+        self.assertIn("not run", leak)
+        self.assertNotIn("new-only", leak, "it keeps no record")
+        self.assertIn('value="--formatter" checked disabled', setup)
+        self.assertIn('value="--guardrails">', setup)
+        self.assertNotIn("level-filter", assess.render(modules_report([], {})).split('id="apply"')[1].split("</section>")[0], "an older report has no rows")
+
+    def test_the_extras_a_project_has_already_are_found(self):
+        root = self.project({"pom.xml": "<project><artifactId>spotless-maven-plugin</artifactId></project>",
+                             ".claude/hooks/guard.sh": "", "src/test/resources/junit-platform.properties":
+                             "junit.jupiter.execution.parallel.enabled = true\n"})
+        self.assertEqual(["--guardrails", "--formatter", "--parallel-tests"], assess.extras_on(root))
+        self.assertEqual([], assess.extras_on(self.project({"pom.xml": "<project/>"})))
+
     def test_the_teams_own_rule_tests_are_the_ones_that_use_archunit_and_are_not_the_harnesss(self):
         uses = "import com.tngtech.archunit.lang.ArchRule;\n"
         root = self.project({f"src/test/java/com/acme/shop/{name}.java": text for name, text in {

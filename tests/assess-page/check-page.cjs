@@ -88,7 +88,7 @@ function playwright() {
   const bar = await page.locator('#picked').boundingBox();
   check(bar && bar.y + bar.height > 900 - 80, 'a ticked cause brings up the fix bar at the bottom of the screen');
   await page.fill('#filter-text', 'zzzz-matches-nothing');
-  check((await page.locator('#picked').innerText()).includes('hidden by filters'), 'a hidden ticked cause is counted');
+  check((await page.locator('#picked').innerText()).includes('outside the current filters'), 'a hidden ticked cause is counted');
   await page.click('#pick-clear');
   check(await page.locator('#picked').isHidden(), 'Clear empties the selection');
 
@@ -98,6 +98,41 @@ function playwright() {
   await page.reload();
   check(!(await page.locator('input.area[value="design"]').isChecked()), 'an unticked part stays unticked on refresh');
   check(!(await page.locator('input.area[value="observability"]').isChecked()), 'observability starts unticked');
+  // How strict each rule is: a level changes what applying does, and the lines to save say so.
+  if (await page.locator('tr[data-rule]').count()) {
+    const impact = () => page.locator('#impact').innerText();
+    const before = await impact();
+    check(await page.locator('#choices').isHidden(), 'no lines to save while no level is changed');
+    const rule = await page.evaluate(() => Object.keys(LEVELS).find(name => LEVELS[name].found && LEVELS[name].level === 'new-only'
+      && LEVELS[name].default === 'new-only'));
+    if (rule) {
+      const row = page.locator(`tr[data-rule="${rule}"]`), level = row.locator('select');
+      await row.evaluate(tr => tr.closest('details').open = true);
+      await level.selectOption('error');
+      check((await row.locator('.does').innerText()).startsWith('fails until'), 'at error the row says it fails until fixed');
+      check(await impact() !== before && (await impact()).includes('rules set to error'), 'at error the summary counts it as failing');
+      check((await page.locator('#choice-lines').innerText()).includes(rule + '=error'), 'the line to save has the level');
+      await page.reload();
+      check(await level.inputValue() === 'error', 'a changed level stays on refresh');
+      await level.selectOption('warn');
+      check((await row.locator('.does').innerText()).includes('to decide'), 'at warn the row waits for a decision');
+      await page.selectOption('#level-filter', 'open');
+      check((await page.locator('#level-edits').innerText()) === '1 change, 1 hidden by the filter', 'a change the filter hides is counted');
+      await page.selectOption('#level-filter', '');
+      await level.selectOption('new-only');
+      check(await impact() === before && await page.locator('#choices').isHidden(), 'the old level brings back the summary');
+    }
+    const leak = page.locator('tr[data-rule="LogLeakCheck.credential"]');
+    check((await leak.locator('td.num').innerText()).includes('not run') && (await leak.locator('option').allInnerTexts()).join() === 'error,warn',
+      'a log check reads "not run", never 0, and offers no new-only');
+    const extra = page.locator('input.extra:enabled').first();
+    if (await extra.count()) {
+      const flag = await extra.getAttribute('value');
+      await extra.check();
+      check((await page.locator('#apply-command').innerText()).includes(' ' + flag), 'an extra puts its flag in the command');
+      await extra.uncheck();
+    }
+  }
   for (const box of await page.locator('input.area').all()) await box.uncheck();
   check(await page.locator('#apply-copy').isDisabled(), 'Copy is disabled with no part ticked');
 
