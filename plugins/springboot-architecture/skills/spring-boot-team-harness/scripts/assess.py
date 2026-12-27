@@ -339,7 +339,7 @@ CODE_NAMES = re.compile(r"\{@link(?:plain)?\s+([\w.#]+)|\b(\w+)\.java\b|\b([A-Z]
 STOP_WORDS = set("the a an of to for in on at by with and or is are be this that it its from as we our if then "
                  "here".split())
 SUPPRESSION = re.compile(r"@SuppressWarnings|//\s*noinspection|NOPMD|NOSONAR")
-TEST_METHOD = re.compile(r"^\s*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property)\b", re.M)
+TEST_METHOD = re.compile(r"^[ \t]*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property)\b", re.M)
 # Java syntax, not punctuation: prose with a semicolon or a leading "for" or "@Annotation" is not code.
 CODE_LIKE = re.compile(r"^[\w.<>\[\]]+(\s+\w+)?\s*(=[^=]|\()[^;]*;$|^[\w.]+\.\w+\(.*\);$|^return\b[^;]*;$|"
                        r"^(if|for|while|switch|catch)\s*\(|^import\s+[\w.*]+;$|"
@@ -1332,7 +1332,7 @@ def nullaway_preview(target: Path) -> dict | None:
 ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|should\w*|StepVerifier|await)\s*\(|"
                      r"\.check\s*\(")
 EXCERPT_LINES = 12
-JAVA_COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
+JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
 # The return type starts and ends with a character that is no space, or a long blank line takes seconds.
 METHOD = re.compile(r"^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|default)\s+)*"
                     r"(?:<[^>]+>\s+)?[\w.](?:[\w.<>\[\], ?]*[\w>\]])?\s+(\w+)\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
@@ -1342,17 +1342,69 @@ ANY_EXCEPTION = re.compile(r"assertThrows\(\s*(Exception|Throwable|RuntimeExcept
 ASSUMES = re.compile(r"\bassume(True|False|That)\s*\(")
 
 
-def bodies(text: str) -> dict[str, tuple[int, str]]:
-    """Each method of a class: its line and its body, found by matching braces. Strings and comments may hold braces;
-    a test file rarely does, and a miscount only ends one body early."""
-    found = {}
-    for match in METHOD.finditer(text):
-        depth, end = 1, match.end()
-        while depth and end < len(text):
-            depth += {"{": 1, "}": -1}.get(text[end], 0)
-            end += 1
-        found.setdefault(match.group(1), (text.count("\n", 0, match.start()) + 1, text[match.end():end - 1]))
-    return found
+def without_literals(code: str) -> str:
+    """The code at its length, its strings and characters blank: a brace or a call in one is only text."""
+    return JAVA_COMMENT.sub(lambda part: re.sub(r"[^\n]", " ", part.group(0)), code)
+
+
+def body_end(plain: str, start: int) -> int:
+    """Where the body that starts here ends, in code without literals."""
+    depth, end = 1, start
+    while depth and end < len(plain):
+        depth += {"{": 1, "}": -1}.get(plain[end], 0)
+        end += 1
+    return end - 1
+
+
+# A call on something: page.showsTotal(, new OrderPage().showsTotal(, or on what a call with arguments returned.
+CALL_ON = re.compile(r"(?:\b(\w+)(?:\(\))?|\))\s*\.\s*(\w+)\s*\(")
+OWN_CALL = re.compile(r"(?<![\w.])(?<!\)\.)(?:(?:this|super)\s*\.\s*)?(\w+)\s*\(")
+
+
+def assertion_check(tests: dict[Path, str]) -> Callable[[Path, str], bool]:
+    """asserts(source, body) for the test sources, without literals: whether a method body of that source asserts,
+    itself or through a helper: a method of its file or a superclass, or of another test class it calls through a
+    variable, such as a page object. The nearest class with a method of that name decides, and each overload there must
+    assert. A class name two files share is not followed; a call on anything unknown counts as one of the file's own."""
+    named = defaultdict(list)
+    for source in tests:
+        named[source.stem].append(source)
+    of = {name: sources[0] for name, sources in named.items() if len(sources) == 1}
+    parents, held = {}, {}
+    methods = defaultdict(list)
+    for source, code in tests.items():
+        parent = re.search(rf"\bclass\s+{source.stem}\b[^{{]*?\bextends\s+(\w+)", code)
+        parents[source] = of.get(parent.group(1)) if parent else None
+        held[source] = {name: kind for kind, name in
+                        re.findall(r"\b([A-Z]\w*)(?:<[^;(){}]*>)?\s+(\w+)\s*[;=,)]", code)}
+        for method in METHOD.finditer(code):
+            methods[source, method.group(1)].append(code[method.end():body_end(code, method.end())])
+    asserting = set()
+
+    def family(source: Path | None) -> list[Path]:
+        found = []
+        while source and source not in found:
+            found.append(source)
+            source = parents[source]
+        return found
+
+    def asserts(source: Path, body: str, trusted: tuple = ()) -> bool:
+        kin = family(source)
+
+        def checked(start: list[Path], name: str) -> bool:
+            helper = next(((owner, name) for owner in start if (owner, name) in methods), None)
+            return helper in asserting or helper is not None and helper == trusted
+        return bool(ASSERTS.search(body)) or any(checked(kin, name) for name in OWN_CALL.findall(body)) or any(
+            checked(family(of.get(next((held[owner][on] for owner in kin if on in held[owner]), on))) or [source], name)
+            for on, name in CALL_ON.findall(body))
+
+    while True:  # a helper that calls an asserting helper asserts too, and so does one that calls its own overload
+        more = {helper for helper, overloads in methods.items() if helper not in asserting
+                and any(ASSERTS.search(body) or asserts(helper[0], body) for body in overloads)
+                and all(asserts(helper[0], body, helper) for body in overloads)}
+        if not more:
+            return asserts
+        asserting |= more
 
 
 def echoes_mock(body: str) -> bool:
@@ -1411,7 +1463,7 @@ def test_signals(project: Path, base: str) -> list[dict]:
     """A finding for each test method that asserts nothing, or only what its mock returns, swallows an exception,
     accepts any exception, or skips itself on an assumption, and for each whole-application test class that exercises
     repositories alone. Signals for a reader to weigh, not gates: the evidence that such tests miss bugs is
-    correlational, and a helper the scan can't see may do the asserting."""
+    correlational, and a helper the scan can't follow may do the asserting."""
     findings = []
     shapes = test_contexts(project)["shapes"]
     spring_tests = {path for shape in shapes for path in shape["classes"]}
@@ -1419,6 +1471,11 @@ def test_signals(project: Path, base: str) -> list[dict]:
     sources = sorted((project / "src" / "test" / "java").rglob("*.java"))
     texts = {source: source.read_text(encoding="utf-8", errors="replace") for source in sources}
     by_name = {source.stem: text for source, text in texts.items()}
+    # Comments go, strings stay: a "http://" in a string isn't a comment that hides the rest of its line.
+    codes = {source: JAVA_COMMENT.sub(lambda part: part.group(0) if part.group(0)[0] in "\"'"
+                                      else "\n" * part.group(0).count("\n"), text) for source, text in texts.items()}
+    plains = {source: without_literals(code) for source, code in codes.items()}
+    asserts = assertion_check(plains)
     # Only a context no other kind of whole-application test shares: joining a shared one with a database costs nothing,
     # and moving such a test to a slice adds a context.
     repositories_alone = {}
@@ -1439,28 +1496,18 @@ def test_signals(project: Path, base: str) -> list[dict]:
             line = text.count("\n", 0, declared.start()) + 1
             findings.append({**signal("whole-application-repository-test", module, relative, line, source.stem),
                              "area": "tests", "excerpt": autowired})
-        # Comments go, strings stay: a "http://" in a string isn't a comment that hides the rest of its line.
-        code = JAVA_COMMENT.sub(lambda part: part.group(0) if part.group(0)[0] in "\"'"
-                                else "\n" * part.group(0).count("\n"), text)
-        methods = bodies(code)
-        asserting = {name for name, (_, body) in methods.items() if ASSERTS.search(body)}
-        while True:  # a helper that calls an asserting helper asserts too
-            more = {name for name, (_, body) in methods.items() if name not in asserting
-                    and any(re.search(rf"\b{helper}\s*\(", body) for helper in asserting)}
-            if not more:
-                break
-            asserting |= more
-        for match in TEST_METHOD.finditer(code):
-            named = METHOD.search(code, match.start())
-            if not named or named.group(1) not in methods:
+        code, plain = codes[source], plains[source]
+        for match in TEST_METHOD.finditer(plain):
+            named = METHOD.search(plain, match.start())
+            if not named:
                 continue
-            name = named.group(1)
-            line, body = methods[name]
+            name, end = named.group(1), body_end(plain, named.end())
+            line, body = code.count("\n", 0, named.start()) + 1, code[named.end():end]
             if re.search(r"@Test\s*\(\s*expected\b", code[match.start():named.end()]):
                 continue
             # A property returns its verdict; a void test that merely takes a boolean argument doesn't.
             returns_verdict = re.search(rf"\bboolean\s+{name}\s*\(", named.group(0))
-            checks = (("test-without-assertion", name not in asserting and not returns_verdict),
+            checks = (("test-without-assertion", not returns_verdict and not asserts(source, plain[named.end():end])),
                       ("test-echoes-mock", echoes_mock(body)),
                       ("test-swallows-exception", bool(SWALLOWED.search(body))),
                       ("test-expects-any-exception", bool(ANY_EXCEPTION.search(body))),
@@ -1514,13 +1561,16 @@ def async_signals(project: Path, base: str) -> list[dict]:
         code = JAVA_COMMENT.sub(lambda part: "\n" * part.group(0).count("\n"),
                                 source.read_text(encoding="utf-8", errors="replace"))
         relative = source.relative_to(project).as_posix()
+        runs = {}
         for match in ASYNC_WORK.finditer(code):
             method = METHOD.search(code, match.start())
             if method:
-                line = code.count("\n", 0, method.start(1)) + 1
-                findings.append({**signal("async-code-without-test-reference", module, relative, line,
-                                          f"{source.stem}.{method.group(1)}() runs @{match.group(1)}"),
-                                 "area": "tests"})
+                runs.setdefault((method.start(1), method.group(1)), []).append("@" + match.group(1))
+        for (at, name), annotations in runs.items():
+            found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
+                           f"{source.stem}.{name}() runs {annotations[0]}")
+            # The id stays the first annotation's, so conclusions written when each had a row still find it.
+            findings.append({**found, "detail": " and ".join((found["detail"], *annotations[1:])), "area": "tests"})
     return findings
 
 
@@ -3673,7 +3723,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                    if card_id else "") + f'</div>{code}</div>')
 
     chosen = [(entry["item"], entry["why"], entry.get("title", "")) for entry in conclusions.get("first", [])]
-    picked_by = ("Picked by the agent, most important first." if chosen
+    picked_by = ("Picked by the agent, most important first." if "first" in conclusions
                  else "Worst harm first, until the agent ranks them.")
     paste = (' Copy a command or prompt and paste it into Claude Code, or Codex with <code>$fix-audit</code>; the '
              '<code>fix-audit</code> skill comes with this plugin.')
@@ -3681,7 +3731,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         """A proven guard or a false positive: nothing to fix, so it is never offered as a fix."""
         return review_of(checks.get(card_id or "")) == "ruled-out"
 
-    if not chosen:
+    if "first" not in conclusions:
         linked = {entry.get("cause") for entry in found.values()}
         chosen = ([(name, "", "") for name in sorted(found, key=lambda name: FOUND_VERDICTS.index(found[name]["verdict"]))]
                   + [(entry["id"], "", "") for entry in grouped
@@ -3690,11 +3740,16 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     checked_count = sum(1 for entry in grouped if entry["id"] in checks)
     still_open = len(grouped) - checked_count
     ruled = sum(1 for entry in grouped if ruled_out(entry["id"]))
+    # A found problem and the cause it names are one.
+    confirmed = len({entry.get("cause", name) for name, entry in [*checks.items(), *found.items()]
+                     if entry["verdict"] in ("bug", "real")})
+    settled = [f"{count} {what}" for count, what in ((confirmed, "confirmed below"), (ruled, "ruled out")) if count]
+    if still_open:
+        settled.append(f'<a href="#causes?review=open">{still_open} not checked yet</a>')
     fixes = ("".join(fix_card(number, *pick) for number, pick in enumerate(chosen, 1))
-             or (f'<p class="lead">{"No findings." if built else unchecked}</p>' if not grouped else
-                 f'<p class="lead">No fixes recommended: {ruled} ruled out'
-                 + (f', <a href="#causes?review=open">{still_open} not checked yet</a>' if still_open else "")
-                 + '. <a href="#causes?review=ruled-out">See the evidence</a>.</p>'))
+             or (f'<p class="lead">{"No findings." if built else unchecked}</p>' if not settled else
+                 f'<p class="lead">No fixes recommended: {", ".join(settled)}.'
+                 + (' <a href="#causes?review=ruled-out">See the evidence</a>.' if ruled else "") + '</p>'))
 
     def checked_item(entry: dict) -> str:
         """A checked cause in the agent's words; the rule that found it is the small print."""
