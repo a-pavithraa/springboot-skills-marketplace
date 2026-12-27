@@ -2799,6 +2799,22 @@ else fail "ModuleBoundariesTests: an allowed dependency used only through a cons
 perl -pi -e 's|com\.acme\.shop\.catalog\.Catalog\.CURRENCY|"EUR"|' src/main/java/com/acme/shop/billing/Invoices.java
 expect_failure "ModuleBoundariesTests: an allowed dependency nothing uses" "allows a dependency on 'catalog' that no code uses" \
   test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
+# orders depends on catalog. An event of its own that catalog listens to closes the cycle; one catalog declares doesn't.
+stock_listener() {  # the event's import, the event
+  printf 'package com.acme.shop.catalog;\n\n%bimport org.springframework.context.event.EventListener;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass Stock {\n    @EventListener\n    void on(%s event) {}\n}\n' "$1" "$2" \
+    > src/main/java/com/acme/shop/catalog/Stock.java
+}
+stock_listener 'import com.acme.shop.orders.OrderPlaced;\n' OrderPlaced
+printf 'package com.acme.shop.orders;\n\npublic record OrderPlaced(String sku) {}\n' > src/main/java/com/acme/shop/orders/OrderPlaced.java
+expect_failure "ModuleBoundariesTests: an event that closes a cycle, and who should declare it" \
+  "To break a cycle, pick one dependency in it to remove" \
+  test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
+stock_listener '' StockTaken
+printf 'package com.acme.shop.catalog;\n\npublic interface StockTaken {\n    String sku();\n}\n' > src/main/java/com/acme/shop/catalog/StockTaken.java
+printf 'package com.acme.shop.orders;\n\nimport com.acme.shop.catalog.StockTaken;\n\npublic record OrderPlaced(String sku) implements StockTaken {}\n' \
+  > src/main/java/com/acme/shop/orders/OrderPlaced.java
+expect_passes test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "ModuleBoundariesTests: an event the listener's module declares" 'Cycle detected'
 
 perl -0pi -e 's|(\n\}\s*)$|\n    public int size() {\n        return prices.size();\n    }$1|' src/main/java/com/acme/shop/catalog/Catalog.java
 printf 'package com.acme.shop;\n\nclass CatalogSizeTests {\n    @org.junit.jupiter.api.Test\n    void counts() {\n        new com.acme.shop.catalog.Catalog().size();\n    }\n}\n' > src/test/java/com/acme/shop/CatalogSizeTests.java
