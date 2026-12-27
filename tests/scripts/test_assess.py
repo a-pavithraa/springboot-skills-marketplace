@@ -1962,7 +1962,7 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual([], assess.null_marked(gradle))
 
     def test_the_marks_of_an_older_report_are_read_from_its_commit(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         path = "src/main/java/com/acme/shop/orders/Desk.java"
         write(root, {path: "@SuppressWarnings(\"NullAway.Init\") class Desk {}\n"})
         for command in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "old"]):
