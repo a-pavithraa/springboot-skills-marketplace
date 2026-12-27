@@ -1576,7 +1576,7 @@ def nullaway_preview(target: Path) -> dict | None:
 PUBLISHED = re.compile(r"\.publish\w*\s*\(\s*(?:\(\)\s*->\s*)?new\s+(?:\w+\.)*(\w+)")
 # An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too, as is a Modulith Scenario's wait.
 ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|should\w*|StepVerifier|await)\s*\(|"
-                     r"\.check\s*\(|\bassert\s+[^\s(]|\.(?:andWaitForStateChange|andVerify\w*|toArrive\w*)\s*\(")
+                     r"\.check\s*\(|\bassert\s+[^\s(]|\.(?:andWaitForStateChange|andVerify\w*|toArrive\w*|notToArrive\w*)\s*\(")
 EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
 # Between a method's parentheses, with an annotation's own: @Header(KafkaHeaders.RECEIVED_KEY) String key.
@@ -1828,7 +1828,8 @@ def async_signals(project: Path, base: str) -> list[dict]:
                 runs.setdefault((method.start(1), method.group(1), parameter_types(code[method.end(1):])), []).append("@" + match.group(1))
         names = Counter(name for _, name, _ in runs)
         for (at, name, types), annotations in runs.items():
-            if types[1:-1].rpartition(".")[2] in published[module]:
+            if types[1:-1].rpartition(".")[2] in published[module] and any(
+                    annotation.endswith(("EventListener", "ApplicationModuleListener")) for annotation in annotations):
                 continue
             found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
                            f"{source.stem}.{name}{types} runs {annotations[0]}")

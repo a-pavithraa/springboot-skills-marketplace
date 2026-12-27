@@ -369,6 +369,11 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(1, len(self.background_findings()), "the test publishes another event")
         write(self.root, {path.format("orders"): scenario})
         self.assertEqual([], self.background_findings())
+        listener, text = next(iter(self.LISTENER.items()))
+        write(self.root, {listener: text.replace("@TransactionalEventListener", "@Async\n                @EventListener")})
+        self.assertEqual([], self.background_findings(), "either annotation can come first")
+        write(self.root, {listener: text.replace("@TransactionalEventListener", "@KafkaListener")})
+        self.assertEqual(1, len(self.background_findings()), "a Scenario doesn't publish to the broker")
 
     def test_a_modulith_application_is_an_application(self):
         for name in ("@Modulith", '@Modulith(systemName = "Shop")', "@org.springframework.modulith.Modulith", "@SpringBootApplication"):
@@ -877,6 +882,11 @@ class SignalTests(unittest.TestCase):
                 @Test
                 void waitsForAnEvent(Scenario scenario) {
                     scenario.publish(event).andWaitForEventOfType(Done.class).toArrive();
+                }
+
+                @Test
+                void staysQuiet(Scenario scenario) {
+                    scenario.publish(event).andWaitForEventOfType(Done.class).notToArrive();
                 }
 
                 @Test
