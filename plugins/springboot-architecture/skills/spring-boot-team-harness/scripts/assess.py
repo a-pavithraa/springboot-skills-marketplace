@@ -1298,12 +1298,12 @@ def run_build_setup(target: Path) -> tuple[int, str]:
     shutil.rmtree(target / HARNESS_STORE, ignore_errors=True)
     if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
         command = [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun",
-                   *(argument for name in BUILD_TESTS for argument in ("--tests", f"*.{name}"))]
+                   "-Pharness.record=false", *(argument for name in BUILD_TESTS for argument in ("--tests", f"*.{name}"))]
     else:
         command = [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test",
                    "-Dtest=" + ",".join(BUILD_TESTS),
-                   "-Dsurefire.failIfNoSpecifiedTests=false", "-Dspotless.check.skip=true",
-                   "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
+                   "-Dsurefire.failIfNoSpecifiedTests=false", "-Dsurefire.skipAfterFailureCount=0",
+                   "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
     # Like baseline.py, with Error Prone's other checks off: their errors would stop the compile before the tests run.
     with nullaway_only(target):
         done = run(command, target)
