@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -62,7 +63,7 @@ class ModuleBoundariesTests {
             return;
         }
         if (level == RuleChoices.Level.ERROR) {
-            assertThat(violations.values()).as("module-boundary violations").isEmpty();
+            assertThat(violations.values()).as("module-boundary violations%s", cycleAdvice(violations.values())).isEmpty();
             return;
         }
         var unrecorded = violations.entrySet().stream()
@@ -70,9 +71,14 @@ class ModuleBoundariesTests {
                 .map(Map.Entry::getValue)
                 .toList();
         assertThat(unrecorded)
-                .as("%d module-boundary violations are new (%d older ones are recorded in %s)",
-                        unrecorded.size(), stillPresent.size(), STORE_PATH)
+                .as("%d module-boundary violations are new (%d older ones are recorded in %s)%s",
+                        unrecorded.size(), stillPresent.size(), STORE_PATH, cycleAdvice(unrecorded))
                 .isEmpty();
+    }
+
+    /** Said once, since a tangled codebase has dozens of cycles. */
+    private static String cycleAdvice(Collection<String> violations) {
+        return violations.stream().noneMatch(violation -> violation.startsWith(CYCLE)) ? "" : BREAK_A_CYCLE;
     }
 
     /**
@@ -81,8 +87,7 @@ class ModuleBoundariesTests {
      */
     private static Map<String, String> violations(ApplicationModules modules) {
         var found = new LinkedHashMap<String, String>();
-        modules.detectViolations().getMessages().forEach(message -> found.putIfAbsent(
-                Key.of(message), message.startsWith(CYCLE) ? message + BREAK_A_CYCLE : message));
+        modules.detectViolations().getMessages().forEach(message -> found.putIfAbsent(Key.of(message), message));
         internalTypesInPublicConstructors(modules).forEach(leak -> found.putIfAbsent("leak|" + leak, leak));
         unusedAllowedDependencies(modules).forEach((key, message) -> found.putIfAbsent(key, message));
         openModulesThatAreNotAKernel(modules).forEach((key, message) -> found.putIfAbsent(key, message));
@@ -92,7 +97,7 @@ class ModuleBoundariesTests {
 
     private static final String CYCLE = "Cycle detected:";
 
-    private static final String BREAK_A_CYCLE = "\nPick one dependency in the cycle to remove. An event can replace a call "
+    private static final String BREAK_A_CYCLE = ". To break a cycle, pick one dependency in it to remove. An event can replace a call "
             + "that needs no answer. Its listener depends on the module that declares it, so declare it in a module that "
             + "doesn't lead back to the listener's, or in the listener's own, as an interface the publisher's record "
             + "implements";
