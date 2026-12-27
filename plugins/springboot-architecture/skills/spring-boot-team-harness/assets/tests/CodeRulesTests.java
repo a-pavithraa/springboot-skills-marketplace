@@ -143,12 +143,12 @@ class CodeRulesTests {
             "org.springframework.web.client", "org.springframework.web.reactive.function.client", "java.net.http");
 
     /**
-     * Calls on types in those packages that never wait for the network. The JDK's client can: closing it waits for
-     * running requests, a WebSocket's builder connects, and an answer's body may still be on its way.
+     * Calls on types in those packages that send nothing, reading an answer that is already here included. The JDK's
+     * client can wait in more places than send: closing it waits for running requests, and a WebSocket's builder connects.
      */
     private static final Pattern SENDS_NOTHING = Pattern.compile(
-            "java\\.net\\.http\\.(HttpRequest.*|HttpClient\\$Builder\\..*|HttpClient\\.new\\w+|HttpResponse(?!\\.body$).*)"
-                    + "|(?!java\\.net\\.http\\.).*(Builder\\.\\w+|\\.(builder|create|close))");
+            "java\\.net\\.http\\.(HttpRequest.*|HttpClient\\$Builder\\..*|HttpClient\\.new\\w+|HttpResponse.*|HttpHeaders.*)"
+                    + "|(?!java\\.net\\.http\\.).*(Builder\\.\\w+|\\.(builder|create|mutate))");
 
     /** Calls on other libraries' clients that wait for an answer: the client, and the names of its methods. */
     private static final Map<String, Pattern> WAITING_CLIENTS = Map.of(

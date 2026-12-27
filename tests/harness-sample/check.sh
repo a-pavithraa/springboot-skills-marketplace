@@ -191,7 +191,6 @@ JAVA
 cat > src/main/java/com/acme/shop/orders/Tracking.java <<'JAVA'
 package com.acme.shop.orders;
 
-import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -200,6 +199,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.service.annotation.PostExchange;
 
@@ -229,8 +229,12 @@ public class Tracking {
         parcels.create();
     }
 
-    public InputStream read(HttpResponse<InputStream> answer) {
-        return answer.body();
+    public String read(HttpResponse<String> answer) {
+        return answer.body() + answer.headers().firstValue("ETag");
+    }
+
+    public RestClient prepare(RestClient carrier) {
+        return carrier.mutate().defaultHeader("X-Desk", "2").build();
     }
 
     public WebSocket listen(WebSocket.Builder builder, WebSocket.Listener listener) {
@@ -582,9 +586,11 @@ if grep "Shipping.resend(" out.log | grep -qF "RestClient"; then fail "CodeRules
 else pass "CodeRulesTests: a remote call before the TransactionTemplate passes"; fi
 if grep -qE "Tracking\.(follow|locate)\(" out.log; then fail "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method was rejected"
 else pass "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method passes, on a @Transactional class too"; fi
-if grep -qF "Tracking.explain(" out.log; then fail "CodeRulesTests: building a request or reading an exception in a transaction was rejected"
-else pass "CodeRulesTests: building a request and reading an exception in a transaction pass"; fi
-for inside in confirm stop open read listen; do
+for quiet in explain read prepare; do
+  if grep -qF "Tracking.$quiet(" out.log; then fail "CodeRulesTests: Tracking.$quiet sends nothing and was rejected"
+  else pass "CodeRulesTests: Tracking.$quiet sends nothing and passes"; fi
+done
+for inside in confirm stop open listen; do
   if grep -qF "Tracking.$inside(" out.log; then pass "CodeRulesTests: Tracking.$inside makes a remote call inside a transaction"
   else fail "CodeRulesTests: Tracking.$inside's remote call was not reported"; fi
 done
