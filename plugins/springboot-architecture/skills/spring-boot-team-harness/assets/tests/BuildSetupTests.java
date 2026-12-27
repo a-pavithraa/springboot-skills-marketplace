@@ -197,8 +197,8 @@ class BuildSetupTests {
     }
 
     /**
-     * Boot's scheduler has one thread, so one slow job delays the rest. With virtual threads it starts a thread per
-     * run, except for fixedDelay jobs, which Spring keeps on the one scheduler thread.
+     * Boot's scheduler has one thread, so one slow job delays the rest. With virtual threads it ignores the pool size
+     * and starts a thread per run, except for fixedDelay jobs, which share one thread. Before Java 21 it has none.
      */
     @Test
     void scheduledJobsDontShareOneThread() throws IOException {
@@ -207,8 +207,9 @@ class BuildSetupTests {
                 .flatMap(BuildSetupTests::jobsOf)
                 .sorted(Comparator.comparing(Job::name))
                 .toList();
-        boolean pooled = jobs.size() < 2 || runsItsOwnScheduler();
+        boolean pooled = false;
         boolean virtual = false;
+        boolean poolIgnored = false;
         for (Path file : configFiles()) {
             if (!file.startsWith(Path.of("src/main/resources"))) {
                 continue;
@@ -217,28 +218,41 @@ class BuildSetupTests {
                 if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
                     continue;
                 }
+                boolean pooledHere = false;
+                boolean virtualHere = false;
                 for (String key : enumerable.getPropertyNames()) {
                     String canonical = key.toLowerCase().replaceAll("[-_]", "");
                     String value = String.valueOf(enumerable.getProperty(key));
-                    pooled |= canonical.equals("spring.task.scheduling.pool.size")
+                    pooledHere |= canonical.equals("spring.task.scheduling.pool.size")
                             && chosen(value, size -> size.matches("\\d+") && Integer.parseInt(size) > 1);
-                    virtual |= canonical.equals("spring.threads.virtual.enabled")
-                            && chosen(value, "true"::equalsIgnoreCase);
+                    virtualHere |= canonical.equals("spring.threads.virtual.enabled")
+                            && chosen(value, "true"::equalsIgnoreCase)
+                            && Runtime.version().feature() >= 21;
                 }
+                boolean everyProfile = file.getFileName().toString().startsWith("application.")
+                        && !enumerable.containsProperty("spring.config.activate.on-profile");
+                // One profile's virtual threads don't undo the pool the others use.
+                poolIgnored |= virtualHere && (everyProfile || pooledHere);
+                pooled |= pooledHere;
+                virtual |= virtualHere;
             }
         }
         List<String> fixedDelay = jobs.stream().filter(Job::fixedDelay).map(Job::name).toList();
-        List<Problem> problems = pooled || (virtual && fixedDelay.isEmpty())
+        poolIgnored |= virtual && !pooled;
+        boolean share = poolIgnored ? fixedDelay.size() > 1 : jobs.size() > 1 && !pooled;
+        List<Problem> problems = !share || runsItsOwnScheduler()
                 ? List.of()
-                : List.of(new Problem(Path.of("src/main/java"), "@Scheduled|one-thread",
-                        "src/main/java has " + jobs.size() + " @Scheduled jobs ("
+                : List.of(new Problem(Path.of("src/main/java"), "@Scheduled|one-thread", poolIgnored
+                        ? "with virtual threads on, Boot runs the fixedDelay jobs (" + String.join(", ", fixedDelay)
+                                + ") on one thread and ignores spring.task.scheduling.pool.size, so one slow job "
+                                + "delays the rest. Declare a ThreadPoolTaskScheduler bean with a thread per job, or use "
+                                + "fixedRate or cron for a job whose runs may overlap"
+                        : "src/main/java has " + jobs.size() + " @Scheduled jobs ("
                                 + jobs.stream().map(Job::name).collect(Collectors.joining(", "))
                                 + "), and Boot runs them all on one scheduler thread, so one slow job delays the rest. Set "
                                 + "spring.task.scheduling.pool.size to the number of jobs that may run at once"
-                                + (fixedDelay.isEmpty()
-                                        ? ", or spring.threads.virtual.enabled=true"
-                                        : "; virtual threads don't help fixedDelay jobs (" + String.join(", ", fixedDelay)
-                                                + ")")));
+                                + (fixedDelay.size() > 1 || Runtime.version().feature() < 21
+                                        ? "" : ", or spring.threads.virtual.enabled=true")));
         assertThat(RuleChoices.unrecorded("BuildSetupTests.scheduledJobsDontShareOneThread", problems)).isEmpty();
     }
 

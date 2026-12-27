@@ -22,12 +22,14 @@ import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaConstructor;
 import com.tngtech.archunit.core.domain.JavaCodeUnit;
+import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
 import com.tngtech.archunit.core.domain.JavaEnumConstant;
 import com.tngtech.archunit.core.domain.JavaField;
 import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMember;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
+import com.tngtech.archunit.core.domain.JavaMethodReference;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.domain.JavaParameter;
 import com.tngtech.archunit.core.domain.JavaParameterizedType;
@@ -1738,12 +1740,13 @@ class CodeRulesTests {
                 "not call their own @Transactional, @Async, @Cacheable, @Retryable or secured methods") {
             @Override
             public void check(JavaClass javaClass, ConditionEvents events) {
-                for (JavaMethodCall call : javaClass.getMethodCallsFromSelf()) {
+                List<JavaCodeUnitAccess<?>> calls = javaClass.getCodeUnits().stream()
+                        .flatMap(unit -> calls(unit).stream()).toList();
+                for (JavaCodeUnitAccess<?> call : calls) {
                     if (!call.getTargetOwner().equals(javaClass)) {
                         continue;
                     }
-                    call.getTarget()
-                            .resolveMember()
+                    target(call)
                             .flatMap(method -> skippedAnnotation(javaClass, call, method))
                             .ifPresent(annotation -> events.add(SimpleConditionEvent.violated(
                                     call,
@@ -1868,11 +1871,28 @@ class CodeRulesTests {
         };
     }
 
+    /** What a method calls, by name or by handing on a method reference: list.forEach(this::send) calls send too. */
+    private static List<JavaCodeUnitAccess<?>> calls(JavaCodeUnit method) {
+        return Stream.<JavaCodeUnitAccess<?>>concat(method.getMethodCallsFromSelf().stream(),
+                method.getMethodReferencesFromSelf().stream()).toList();
+    }
+
+    private static Optional<JavaMethod> target(JavaCodeUnitAccess<?> call) {
+        return call.getTarget().resolveMember().filter(JavaMethod.class::isInstance).map(JavaMethod.class::cast);
+    }
+
+    /** In a lambda, or a method reference handed to the TransactionTemplate itself, which passes it a status. */
+    private static boolean inACallback(JavaCodeUnitAccess<?> call) {
+        return call.isDeclaredInLambda()
+                || (call instanceof JavaMethodReference && call.getTarget().getRawParameterTypes().stream()
+                        .anyMatch(type -> type.isAssignableTo("org.springframework.transaction.TransactionStatus")));
+    }
+
     private static ArchCondition<JavaMethod> notCallRemoteClientsInsideATransaction() {
         return new ArchCondition<>("not call a remote client inside a transaction") {
             @Override
             public void check(JavaMethod method, ConditionEvents events) {
-                for (JavaMethodCall call : callsInATransaction(method, runsInATransaction(method))) {
+                for (JavaCodeUnitAccess<?> call : callsInATransaction(method, runsInATransaction(method))) {
                     if (remote(call)) {
                         events.add(SimpleConditionEvent.violated(call, call.getDescription()
                                 + " is a remote call inside a transaction"));
@@ -1885,30 +1905,31 @@ class CodeRulesTests {
         };
     }
 
-    private static boolean makesARemoteCall(JavaMethodCall call) {
-        return call.getTarget().resolveMember().filter(REMOTE_CALLERS::contains).isPresent();
+    private static boolean makesARemoteCall(JavaCodeUnitAccess<?> call) {
+        return target(call).filter(REMOTE_CALLERS::contains).isPresent();
     }
 
     /** All calls of a method that is @Transactional, or the ones in its TransactionTemplate callbacks. */
-    private static List<JavaMethodCall> callsInATransaction(JavaMethod method, boolean annotated) {
+    private static List<JavaCodeUnitAccess<?>> callsInATransaction(JavaMethod method, boolean annotated) {
         int transactionStarts = method.getMethodCallsFromSelf().stream()
                 .filter(CodeRulesTests::opensATransaction)
-                .mapToInt(JavaMethodCall::getLineNumber)
+                .mapToInt(JavaCodeUnitAccess::getLineNumber)
                 .min()
                 .orElse(Integer.MAX_VALUE);
         return inOrder(method).stream()
-                .filter(call -> annotated || (call.isDeclaredInLambda() && call.getLineNumber() >= transactionStarts))
+                .filter(call -> annotated || (inACallback(call) && call.getLineNumber() >= transactionStarts))
                 .toList();
     }
 
-    private static List<JavaMethodCall> inOrder(JavaMethod method) {
-        return method.getMethodCallsFromSelf().stream()
-                .sorted(Comparator.comparingInt(JavaMethodCall::getLineNumber).thenComparing(JavaMethodCall::getDescription))
+    private static List<JavaCodeUnitAccess<?>> inOrder(JavaMethod method) {
+        return calls(method).stream()
+                .sorted(Comparator.<JavaCodeUnitAccess<?>>comparingInt(JavaCodeUnitAccess::getLineNumber)
+                        .thenComparing(JavaCodeUnitAccess::getDescription))
                 .toList();
     }
 
     /** One transaction that waits for a remote call: where it starts, and the methods on the way to the call. */
-    private record Wait(JavaMethodCall first, String client, List<JavaMethod> way) {
+    private record Wait(JavaCodeUnitAccess<?> first, String client, List<JavaMethod> way) {
 
         String transaction() {
             return "<" + signature(way.get(0)) + ">";
@@ -1923,7 +1944,7 @@ class CodeRulesTests {
     }
 
     /** A call that matters on the way to a remote one: it waits for another system, or runs these methods. */
-    private record Step(JavaMethodCall call, List<JavaMethod> runs) {}
+    private record Step(JavaCodeUnitAccess<?> call, List<JavaMethod> runs) {}
 
     private static String signature(JavaMethod method) {
         return method.getOwner().getName() + "." + method.getName() + method.getRawParameterTypes().stream()
@@ -1949,7 +1970,7 @@ class CodeRulesTests {
 
             @Override
             public void check(JavaMethod method, ConditionEvents events) {
-                List<JavaMethodCall> calls = callsInATransaction(method, startsATransaction(method));
+                List<JavaCodeUnitAccess<?>> calls = callsInATransaction(method, startsATransaction(method));
                 if (calls.isEmpty()) {
                     return;
                 }
@@ -1983,7 +2004,7 @@ class CodeRulesTests {
                         .toList());
             }
 
-            private Step step(JavaMethodCall call) {
+            private Step step(JavaCodeUnitAccess<?> call) {
                 return new Step(call, waitsForAnotherSystem(call) ? List.of() : methodsThatMayRun(call));
             }
 
@@ -2007,13 +2028,13 @@ class CodeRulesTests {
 
     /** Where transactionsDontWaitOnRemoteCalls looks for remote calls: this method's transaction, by the methods it names. */
     private static Set<JavaMethod> methodsTheOtherRuleFollows(JavaMethod transaction) {
-        List<JavaMethodCall> calls = callsInATransaction(transaction, runsInATransaction(transaction));
+        List<JavaCodeUnitAccess<?>> calls = callsInATransaction(transaction, runsInATransaction(transaction));
         Set<JavaMethod> followed = new HashSet<>(calls.isEmpty() ? Set.of() : Set.of(transaction));
-        Queue<JavaMethodCall> next = new ArrayDeque<>(calls);
+        Queue<JavaCodeUnitAccess<?>> next = new ArrayDeque<>(calls);
         while (!next.isEmpty()) {
-            next.remove().getTarget().resolveMember()
+            target(next.remove())
                     .filter(method -> inThisProject(method.getOwner()) && followed.add(method))
-                    .ifPresent(method -> next.addAll(method.getMethodCallsFromSelf()));
+                    .ifPresent(method -> next.addAll(calls(method)));
         }
         return followed;
     }
@@ -2022,7 +2043,7 @@ class CodeRulesTests {
      * This project's methods behind a call: the one it names, and for an interface or superclass the ones of every class
      * below it. An @Async one runs in the background, and Spring also reads that from the interface method.
      */
-    private static List<JavaMethod> methodsThatMayRun(JavaMethodCall call) {
+    private static List<JavaMethod> methodsThatMayRun(JavaCodeUnitAccess<?> call) {
         JavaClass owner = call.getTargetOwner();
         if (!inThisProject(owner)) {
             return List.of();
@@ -2044,7 +2065,7 @@ class CodeRulesTests {
         return declared.isMetaAnnotatedWith("org.springframework.scheduling.annotation.Async");
     }
 
-    private static boolean waitsForAnotherSystem(JavaMethodCall call) {
+    private static boolean waitsForAnotherSystem(JavaCodeUnitAccess<?> call) {
         JavaClass owner = call.getTargetOwner();
         return (remote(call) && !(owner.getPackageName().equals("java.net.http") && call.getName().equals("sendAsync")))
                 || owner.isMetaAnnotatedWith("org.springframework.cloud.openfeign.FeignClient")
@@ -2057,7 +2078,7 @@ class CodeRulesTests {
      * that declares it, so the calls made in a lambda of that method count as inside the transaction, unless the
      * lambda sits above the first such call: a callback's body can't start before the call that receives it.
      */
-    private static boolean opensATransaction(JavaMethodCall call) {
+    private static boolean opensATransaction(JavaCodeUnitAccess<?> call) {
         return call.getTargetOwner().isAssignableTo("org.springframework.transaction.support.TransactionOperations")
                 && call.getName().startsWith("execute");
     }
@@ -2096,19 +2117,19 @@ class CodeRulesTests {
     }
 
     /** A call on Spring's or the JDK's HTTP clients, an HTTP interface, or an AWS SDK client. */
-    private static boolean remote(JavaMethodCall call) {
+    private static boolean remote(JavaCodeUnitAccess<?> call) {
         JavaClass owner = call.getTargetOwner();
         return ((REMOTE_CLIENT_PACKAGES.contains(owner.getPackageName())
                                 || owner.isAssignableTo("software.amazon.awssdk.core.SdkClient"))
                         && maySend(call))
                 || owner.isMetaAnnotatedWith("org.springframework.web.service.annotation.HttpExchange")
-                || call.getTarget().resolveMember()
+                || target(call)
                         .filter(target -> target.isMetaAnnotatedWith(
                                 "org.springframework.web.service.annotation.HttpExchange"))
                         .isPresent();
     }
 
-    private static boolean maySend(JavaMethodCall call) {
+    private static boolean maySend(JavaCodeUnitAccess<?> call) {
         JavaClass owner = call.getTargetOwner();
         return !owner.isAssignableTo(Throwable.class)
                 && !SENDS_NOTHING.matcher(owner.getName() + "." + call.getName()).matches();
@@ -2121,8 +2142,8 @@ class CodeRulesTests {
             grew = false;
             for (JavaClass type : MAIN) {
                 for (JavaMethod method : type.getMethods()) {
-                    if (!callers.contains(method) && method.getMethodCallsFromSelf().stream().anyMatch(call -> remote(call)
-                            || call.getTarget().resolveMember().filter(callers::contains).isPresent())) {
+                    if (!callers.contains(method) && calls(method).stream().anyMatch(call -> remote(call)
+                            || target(call).filter(callers::contains).isPresent())) {
                         callers.add(method);
                         grew = true;
                     }
@@ -2307,8 +2328,8 @@ class CodeRulesTests {
     }
 
     /** A call in a lambda of a method that uses a TransactionTemplate, to a method that would only have joined it. */
-    private static boolean joinsATransactionStartedInCode(JavaMethodCall self, JavaMethod callee) {
-        return self.isDeclaredInLambda()
+    private static boolean joinsATransactionStartedInCode(JavaCodeUnitAccess<?> self, JavaMethod callee) {
+        return inACallback(self)
                 && self.getOrigin().getMethodCallsFromSelf().stream()
                         .anyMatch(call -> call.getTargetOwner()
                                 .isAssignableTo("org.springframework.transaction.support.TransactionOperations"))
@@ -2324,7 +2345,7 @@ class CodeRulesTests {
                         .equals(callee.tryGetAnnotationOfType(async).map(annotation -> annotation.get("value")));
     }
 
-    private static Optional<String> skippedAnnotation(JavaClass owner, JavaMethodCall call, JavaMethod method) {
+    private static Optional<String> skippedAnnotation(JavaClass owner, JavaCodeUnitAccess<?> call, JavaMethod method) {
         JavaCodeUnit caller = call.getOrigin();
         return APPLIED_BY_PROXY.stream()
                 .filter(method::isAnnotatedWith)
