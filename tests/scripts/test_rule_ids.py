@@ -42,13 +42,19 @@ class RuleIdTests(unittest.TestCase):
 
     def test_the_rules_without_a_record_are_the_same_everywhere(self):
         java = (HARNESS / "assets/tests/RuleChoices.java").read_text(encoding="utf-8")
-        names = set(NAMED.findall(java[java.index("NEVER_RECORDED"):java.index("STORE")]))
+        names = set(NAMED.findall(java[java.index("NEVER_RECORDED"):java.index("REPORTED")]))
         self.assertEqual({name for name in KNOWN.read_text(encoding="utf-8").split() if name.startswith("LogLeakCheck.")},
                          {name for name in names if name.startswith("LogLeakCheck.")})
         rules = {name.split(".")[1] for name in names if not name.startswith("LogLeakCheck.")}
         self.assertEqual(baseline.NEVER_RECORDED, rules)
         check = (HARNESS / "assets/project/.github/harness/check-protected.sh").read_text(encoding="utf-8")
         self.assertEqual(rules, set(re.search(r"\^LogLeakCheck\\\.\|\\\.\(([\w|]+)\)\$", check)[1].split("|")))
+
+    def test_the_rules_that_only_report_are_the_same_everywhere(self):
+        java = (HARNESS / "assets/tests/RuleChoices.java").read_text(encoding="utf-8")
+        check = (HARNESS / "assets/project/.github/harness/check-protected.sh").read_text(encoding="utf-8")
+        self.assertEqual(NAMED.findall(re.search(r"REPORTED = Set\.of\((.+?)\);", java, re.S)[1]),
+                         re.findall(r'if \(rule == "([^"]+)"\) return 1', check))
 
     def test_java_python_and_the_ci_check_read_a_line_the_same_way(self):
         java = (HARNESS / "assets/tests/RuleChoices.java").read_text(encoding="utf-8")

@@ -38,7 +38,9 @@ import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -46,7 +48,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Queue;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -129,11 +133,21 @@ class CodeRulesTests {
                     "org.springframework.scheduling.annotation.EnableScheduling",
                     "org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor", List.of()));
 
+    private static final int MOST_TRANSACTIONS_NAMED = 10;
+
     private static final Map<Switch, Boolean> SWITCHED_ON = new ConcurrentHashMap<>();
 
     /** Calls on these talk to another system over the network. */
     private static final List<String> REMOTE_CLIENT_PACKAGES = List.of(
             "org.springframework.web.client", "org.springframework.web.reactive.function.client", "java.net.http");
+
+    /** Calls on other libraries' clients that wait for an answer: the client, and the names of its methods. */
+    private static final Map<String, Pattern> WAITING_CLIENTS = Map.of(
+            "okhttp3.Call", Pattern.compile("execute"),
+            "org.springframework.mail.MailSender", Pattern.compile("send"),
+            "jakarta.mail.Transport", Pattern.compile("connect|send|sendMessage"),
+            "org.springframework.ai.model.Model", Pattern.compile("call|embed\\w*"),
+            "org.springframework.ai.chat.client.ChatClient$CallResponseSpec", Pattern.compile(".*"));
 
     /** Methods of this project that make a remote call, directly or through other methods of this project. */
     private static final Set<JavaMethod> REMOTE_CALLERS = remoteCallers();
@@ -548,6 +562,21 @@ class CodeRulesTests {
                 .because("the transaction holds a database connection for as long as the remote call takes, so a "
                         + "slow server drains the connection pool. Make the call before or after the transaction, "
                         + "in a method without @Transactional, outside the TransactionTemplate callback")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    /**
+     * Only reported, unless the team sets it to error: which class runs behind an interface, and whether a call is made
+     * at all, such as one that fills a cache, can't be read from the code.
+     */
+    @Test
+    void transactionsDontReachRemoteCalls() {
+        chosen("CodeRulesTests.transactionsDontReachRemoteCalls", methods()
+                .should(notReachARemoteSystemInsideATransaction())
+                .because("a transaction may hold its database connection while another system answers, so a slow "
+                        + "server can drain the connection pool. Follow the calls named here: if they really happen, "
+                        + "make the remote call before or after the transaction")
                 .allowEmptyShould(true))
                 .check(MAIN);
     }
@@ -1816,29 +1845,164 @@ class CodeRulesTests {
         return new ArchCondition<>("not call a remote client inside a transaction") {
             @Override
             public void check(JavaMethod method, ConditionEvents events) {
-                boolean annotated = runsInATransaction(method);
-                int transactionStarts = method.getMethodCallsFromSelf().stream()
-                        .filter(CodeRulesTests::opensATransaction)
-                        .mapToInt(JavaMethodCall::getLineNumber)
-                        .min()
-                        .orElse(Integer.MAX_VALUE);
-                if (!annotated && transactionStarts == Integer.MAX_VALUE) {
-                    return;
-                }
-                for (JavaMethodCall call : method.getMethodCallsFromSelf()) {
-                    if (!annotated && (!call.isDeclaredInLambda() || call.getLineNumber() < transactionStarts)) {
-                        continue;
-                    }
+                for (JavaMethodCall call : callsInATransaction(method, runsInATransaction(method))) {
                     if (remote(call)) {
                         events.add(SimpleConditionEvent.violated(call, call.getDescription()
                                 + " is a remote call inside a transaction"));
-                    } else if (call.getTarget().resolveMember().filter(REMOTE_CALLERS::contains).isPresent()) {
+                    } else if (makesARemoteCall(call)) {
                         events.add(SimpleConditionEvent.violated(call, call.getDescription()
                                 + ", which makes a remote call, inside a transaction"));
                     }
                 }
             }
         };
+    }
+
+    private static boolean makesARemoteCall(JavaMethodCall call) {
+        return call.getTarget().resolveMember().filter(REMOTE_CALLERS::contains).isPresent();
+    }
+
+    /** All calls of a method that is @Transactional, or the ones in its TransactionTemplate callbacks. */
+    private static List<JavaMethodCall> callsInATransaction(JavaMethod method, boolean annotated) {
+        int transactionStarts = method.getMethodCallsFromSelf().stream()
+                .filter(CodeRulesTests::opensATransaction)
+                .mapToInt(JavaMethodCall::getLineNumber)
+                .min()
+                .orElse(Integer.MAX_VALUE);
+        return inOrder(method).stream()
+                .filter(call -> annotated || (call.isDeclaredInLambda() && call.getLineNumber() >= transactionStarts))
+                .toList();
+    }
+
+    private static List<JavaMethodCall> inOrder(JavaMethod method) {
+        return method.getMethodCallsFromSelf().stream()
+                .sorted(Comparator.comparingInt(JavaMethodCall::getLineNumber).thenComparing(JavaMethodCall::getDescription))
+                .toList();
+    }
+
+    /** One transaction that waits for a remote call: where it starts, and the methods on the way to the call. */
+    private record Wait(JavaMethodCall first, String client, List<JavaMethod> way) {
+
+        String transaction() {
+            return "<" + way.get(0).getOwner().getName() + "." + way.get(0).getName() + "()>";
+        }
+
+        String steps() {
+            return way.stream()
+                    .map(step -> step.getOwner().getSimpleName() + "." + step.getName() + "()")
+                    .distinct() // a generic interface's method runs through one the compiler adds, with the same name
+                    .collect(Collectors.joining(" > "));
+        }
+    }
+
+    /**
+     * What transactionsDontWaitOnRemoteCalls leaves out: a call behind an interface or an abstract class, by Feign,
+     * OkHttp, mail or Spring AI, or in a transaction that a superclass or @ApplicationModuleListener starts. One
+     * violation per method that makes the call, however many transactions lead to it, since that is what to decide on.
+     */
+    private static ArchCondition<JavaMethod> notReachARemoteSystemInsideATransaction() {
+        return new ArchCondition<>("not reach a remote system inside a transaction") {
+            private final Map<String, List<Wait>> waits = new TreeMap<>();
+
+            @Override
+            public void init(Collection<JavaMethod> methods) {
+                waits.clear();
+            }
+
+            @Override
+            public void check(JavaMethod method, ConditionEvents events) {
+                Set<JavaMethodCall> reported = callsInATransaction(method, runsInATransaction(method)).stream()
+                        .filter(call -> remote(call) || makesARemoteCall(call))
+                        .collect(Collectors.toSet());
+                List<JavaMethodCall> calls = callsInATransaction(method, startsATransaction(method)).stream()
+                        .filter(call -> !reported.contains(call))
+                        .toList();
+                remoteCallsReachedFrom(method, calls)
+                        .forEach((caller, wait) -> waits.computeIfAbsent(caller, first -> new ArrayList<>()).add(wait));
+            }
+
+            @Override
+            public void finish(ConditionEvents events) {
+                waits.forEach((caller, found) -> {
+                    List<Wait> shortestFirst = found.stream()
+                            .sorted(Comparator.comparingInt((Wait wait) -> wait.way().size()).thenComparing(Wait::transaction))
+                            .toList();
+                    Wait example = shortestFirst.get(0);
+                    List<String> names = shortestFirst.stream().map(Wait::transaction).distinct().toList();
+                    events.add(SimpleConditionEvent.violated(example.first(), "Method <" + caller + "()> calls "
+                            + example.client() + " inside " + names.size() + (names.size() == 1 ? " transaction: " : " transactions: ")
+                            + names.stream().limit(MOST_TRANSACTIONS_NAMED).collect(Collectors.joining(", "))
+                            + (names.size() > MOST_TRANSACTIONS_NAMED ? ", and more" : "") + ". One way there, from "
+                            + example.first().getSourceCodeLocation() + ": " + example.steps()));
+                });
+            }
+        };
+    }
+
+    /** By the method that makes it, each remote call that these calls of a method lead to, on the shortest way there. */
+    private static Map<String, Wait> remoteCallsReachedFrom(JavaMethod transaction, List<JavaMethodCall> calls) {
+        Map<String, Wait> reached = new TreeMap<>();
+        for (JavaMethodCall first : calls) {
+            Set<JavaMethod> seen = new HashSet<>(Set.of(transaction));
+            Queue<Map.Entry<JavaMethodCall, List<JavaMethod>>> next = new ArrayDeque<>();
+            next.add(Map.entry(first, List.of(transaction)));
+            while (!next.isEmpty()) {
+                JavaMethodCall call = next.element().getKey();
+                List<JavaMethod> way = next.remove().getValue();
+                if (waitsForAnotherSystem(call)) {
+                    JavaMethod caller = way.get(way.size() - 1);
+                    String client = call.getTargetOwner().getSimpleName() + "." + call.getName() + "()";
+                    reached.merge(caller.getOwner().getName() + "." + caller.getName(), new Wait(first, client, way),
+                            (known, other) -> other.way().size() < known.way().size() ? other : known);
+                    continue;
+                }
+                methodsThatMayRun(call).filter(seen::add).forEach(method -> {
+                    List<JavaMethod> further = Stream.concat(way.stream(), Stream.of(method)).toList();
+                    inOrder(method).forEach(inside -> next.add(Map.entry(inside, further)));
+                });
+            }
+        }
+        return reached;
+    }
+
+    /**
+     * This project's methods behind a call: the one it names, and for an interface or superclass the ones of every class
+     * below it. An @Async one runs in the background, and Spring also reads that from the interface method.
+     */
+    private static Stream<JavaMethod> methodsThatMayRun(JavaMethodCall call) {
+        JavaClass owner = call.getTargetOwner();
+        if (!inThisProject(owner)) {
+            return Stream.empty();
+        }
+        return Stream.concat(Stream.of(owner), owner.getAllSubclasses().stream()).flatMap(type -> {
+            List<JavaMethod> declared = type.getAllMethods().stream()
+                    .filter(method -> method.getName().equals(call.getName())
+                            && method.getRawParameterTypes().equals(call.getTarget().getRawParameterTypes()))
+                    .toList();
+            if (async(type) || declared.stream().anyMatch(method -> async(method) || async(method.getOwner()))) {
+                return Stream.empty();
+            }
+            List<JavaMethod> own = declared.stream().filter(method -> method.getOwner().equals(type)).toList();
+            return (own.isEmpty() ? declared : own).stream();
+        });
+    }
+
+    private static boolean async(HasAnnotations<?> declared) {
+        return declared.isMetaAnnotatedWith("org.springframework.scheduling.annotation.Async");
+    }
+
+    /** The client packages also hold requests, builders and exceptions, which send nothing. */
+    private static boolean waitsForAnotherSystem(JavaMethodCall call) {
+        JavaClass owner = call.getTargetOwner();
+        if (Set.of("builder", "create", "close").contains(call.getName()) || owner.getSimpleName().endsWith("Builder")
+                || owner.isAssignableTo(Throwable.class)
+                || (owner.getPackageName().equals("java.net.http") && !call.getName().equals("send"))) {
+            return false;
+        }
+        return remote(call)
+                || owner.isMetaAnnotatedWith("org.springframework.cloud.openfeign.FeignClient")
+                || WAITING_CLIENTS.entrySet().stream().anyMatch(client -> owner.isAssignableTo(client.getKey())
+                        && client.getValue().matcher(call.getName()).matches());
     }
 
     /**
@@ -1859,13 +2023,28 @@ class CodeRulesTests {
 
     /** Whether @Transactional, on the method or else on its class, starts or joins a transaction for its body. */
     private static boolean runsInATransaction(JavaMethod method) {
+        return runsInATransaction(method, List.of(method.getOwner()));
+    }
+
+    /** The same, also for @Transactional on a superclass, and for the transaction of an @ApplicationModuleListener. */
+    private static boolean startsATransaction(JavaMethod method) {
+        return runsInATransaction(method, method.getOwner().getClassHierarchy())
+                || method.tryGetAnnotationOfType("org.springframework.modulith.events.ApplicationModuleListener")
+                        .filter(CodeRulesTests::asksForATransaction)
+                        .isPresent();
+    }
+
+    private static boolean asksForATransaction(JavaAnnotation<?> annotation) {
+        return propagation(annotation).filter(NO_TRANSACTION::contains).isEmpty();
+    }
+
+    private static boolean runsInATransaction(JavaMethod method, List<JavaClass> types) {
         return TRANSACTIONAL.stream().anyMatch(type -> {
             Optional<? extends JavaAnnotation<?>> declared =
                     method.isAnnotatedWith(type) || !method.getModifiers().contains(JavaModifier.PUBLIC)
                             ? method.tryGetAnnotationOfType(type)
-                            : method.getOwner().tryGetAnnotationOfType(type);
-            return declared.filter(annotation -> propagation(annotation).filter(NO_TRANSACTION::contains).isEmpty())
-                    .isPresent();
+                            : types.stream().flatMap(owner -> owner.tryGetAnnotationOfType(type).stream()).findFirst();
+            return declared.filter(CodeRulesTests::asksForATransaction).isPresent();
         });
     }
 
@@ -2032,7 +2211,7 @@ class CodeRulesTests {
     }
 
     private static String propagationAttribute(JavaAnnotation<?> annotation) {
-        return annotation.getRawType().getName().equals(TRANSACTIONAL.get(0)) ? "propagation" : "value";
+        return annotation.getRawType().getName().equals(TRANSACTIONAL.get(1)) ? "value" : "propagation";
     }
 
     private static Optional<Object> readOnlyFlag(JavaAnnotation<?> annotation) {

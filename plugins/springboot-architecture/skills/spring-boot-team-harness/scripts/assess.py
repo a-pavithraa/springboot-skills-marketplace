@@ -253,6 +253,7 @@ PROBLEMS = {
     "timeComesFromAClock": "Code reads the current time directly, so tests can't set it",
     "httpClientsComeFromTheBuilder": "An HTTP client is built without timeouts or tracing",
     "transactionsDontWaitOnRemoteCalls": "A transaction stays open while it calls a remote service",
+    "transactionsDontReachRemoteCalls": "A transaction may stay open while another system answers",
     "toOneAssociationsAreLazy": "A to-one association loads eagerly, one extra query per row",
     "enumColumnsAreStoredByName": "An enum column stores the constant's position, not its name",
     "servicesDontUseHttpTypes": "A service takes or returns HTTP types",
@@ -443,8 +444,10 @@ def constant(source: str, name: str) -> str:
     return value.group(1).strip('"') if value else name
 
 
+# The harness rule that only warns: a call it names may never happen.
+REMOTE_CALLS = "CodeRulesTests.transactionsDontReachRemoteCalls"
 # Read from the code, and wrong at runtime, so the agent must check them like the correctness rules.
-RUNTIME_SIGNALS = ("failed-events-never-retried", "background-work-before-commit")
+RUNTIME_SIGNALS = ("failed-events-never-retried", "background-work-before-commit", REMOTE_CALLS)
 
 
 def rule_catalog() -> dict[str, dict]:
@@ -759,6 +762,29 @@ def comment_signals(project: Path, base: str, candidates: list | None = None) ->
         if seen[finding["id"]] > 1:
             finding["id"] = finding_id(finding["id"], str(seen[finding["id"]]))
     return findings, dict(density)
+
+
+REMOTE_CALL = re.compile(r"  Method <(.+?)\(\)> calls (\S+) inside (\d+) transactions?: <(.+?)>.*"
+                         r"One way there, from \((\w+\.java):(\d+)\): (.+)")
+
+
+def remote_call_findings(target: Path, base: str) -> list[dict]:
+    """What the rule that only warns found in the clone's build: one finding per method that makes a remote call, at the
+    transaction with the shortest way there. Its id leaves the transactions out, which change more often."""
+    found = {}
+    for report in sorted((build_folder(target) / "harness-warnings").rglob(f"{REMOTE_CALLS}.txt")):
+        for line in report.read_text(encoding="utf-8").splitlines():
+            named = REMOTE_CALL.fullmatch(line)
+            if not named:
+                continue
+            caller, client, count, transaction, file, number, way = named.groups()
+            package = first_class(f"<{transaction}>", base).rsplit(".", 1)[0]
+            others = f", and {int(count) - 1} more transactions wait for it" if int(count) > 1 else ""
+            finding = signal(REMOTE_CALLS, module_of_class(transaction, base),
+                             f"src/main/java/{package.replace('.', '/')}/{file}", int(number), "")
+            found[caller] = {**finding, "id": finding_id(REMOTE_CALLS, caller), "area": "correctness",
+                             "detail": f"{finding['detail']}{way} > {client}{others}"}
+    return list(found.values())
 
 
 def signal(rule: str, module: str, path: str, line: int, text: str) -> dict:
@@ -1098,7 +1124,7 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     log.parent.mkdir(parents=True, exist_ok=True)  # baseline.py writes build.log only when the build fails
     log.with_name("build-setup.log").write_text(masked(build_setup), encoding="utf-8")
     problems = build_setup_findings(build_setup, target, base)
-    return (gate_findings(target, base, output) + bugs + problems,
+    return (gate_findings(target, base, output) + bugs + problems + remote_call_findings(target, base),
             build_setup_note(build_setup, code, problems, missing), warning)
 
 

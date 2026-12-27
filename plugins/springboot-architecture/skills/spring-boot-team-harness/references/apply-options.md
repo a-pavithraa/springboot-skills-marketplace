@@ -34,7 +34,7 @@ A first install leaves NullAway out unless `--nullaway` or `null-safety` in `--a
 
 ## Choosing a rule's level
 
-`src/test/resources/harness-rules.properties` holds the team's exceptions, one a line, in the module that has the harness. The first `baseline.py` run creates it when it finds a trade-off to ask about: H2 in the tests, tests without the migrations, a schema of their own for the tests, or email addresses in the logs, each at `warn` without a reason. It writes the line on email addresses wherever `LogLeakCheck` is installed, since only the whole test suite shows whether one is logged. A line the team wrote stays as it is, and a later run changes none. A rule the file doesn't name is `new-only`.
+`src/test/resources/harness-rules.properties` holds the team's exceptions, one a line, in the module that has the harness. The first `baseline.py` run creates it when it finds a trade-off to ask about: H2 in the tests, tests without the migrations, a schema of their own for the tests, or email addresses in the logs, each at `warn` without a reason. It writes the line on email addresses wherever `LogLeakCheck` is installed, since only the whole test suite shows whether one is logged. A line the team wrote stays as it is, and a later run changes none. A rule the file doesn't name is `new-only`, but for the ones named below.
 
 ```properties
 # <rule>=<level> <reason>
@@ -52,6 +52,7 @@ LogLeakCheck.email-address=warn
 - The rule is the test class and method a failure names. `LogLeakCheck` has one per kind: `email-address`, `credential`, `bearer-token`, `jwt`.
 - `warn` without a reason is an open question, and every run prints what the rule found. With a reason it prints one line. Ask the user for the reason; don't make one up. Keep credentials and tokens at `error`.
 - Log leaks, the two test-lock rules and `parallelSettingsLiveInOneFile` have no record, so they are `error` unless set to `warn`, and `new-only` is refused.
+- `CodeRulesTests.transactionsDontReachRemoteCalls` can't tell whether a call really happens, so it is `warn` unless set to `error`. It has no record either.
 - A line that isn't in this form, or a rule named twice, fails `BuildSetupTests.teamChoicesAreReadable`. A rule nothing here checks prints a warning.
 - `baseline.py` records nothing for a rule at `error` or `warn`. NullAway has no level.
 - The assessment ignores the file: it reports what every rule finds.

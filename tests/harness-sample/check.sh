@@ -562,6 +562,278 @@ else pass "CodeRulesTests: a remote call in a lambda above the TransactionTempla
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
+# Remote calls that the rule above can't be sure of: only reported, one warning per method that makes the call.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>|' pom.xml
+stub() { mkdir -p "src/main/java/$(dirname "$1")"; { printf 'package %s;\n\n' "$(dirname "$1" | tr / .)"; cat; } > "src/main/java/$1.java"; }
+stub org/springframework/cloud/openfeign/FeignClient <<'JAVA'
+@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+public @interface FeignClient {}
+JAVA
+stub okhttp3/Call <<'JAVA'
+public interface Call {
+    void execute();
+
+    void enqueue(Runnable callback);
+}
+JAVA
+stub org/springframework/mail/MailSender <<'JAVA'
+public interface MailSender {
+    void send(String message);
+}
+JAVA
+stub org/springframework/ai/model/Model <<'JAVA'
+public interface Model {
+    String call(String prompt);
+
+    String getDefaultOptions();
+}
+JAVA
+stub org/springframework/modulith/events/ApplicationModuleListener <<'JAVA'
+import org.springframework.transaction.annotation.Propagation;
+
+@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+public @interface ApplicationModuleListener {
+    Propagation propagation() default Propagation.REQUIRES_NEW;
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Freight.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.ai.model.Model;
+import org.springframework.cloud.openfeign.FeignClient;
+import org.springframework.mail.MailSender;
+import org.springframework.modulith.events.ApplicationModuleListener;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+
+public class Freight {
+    @Transactional
+    public void throughAnInterface(Carrier carrier) {
+        carrier.pickUp();
+    }
+
+    @Transactional
+    public void throughAGenericInterface(Step<String> step) {
+        step.run("pickup");
+    }
+
+    @Transactional
+    public void throughAnAbstractClass(Courier courier) {
+        courier.collect();
+    }
+
+    @Transactional
+    public void throughAnInheritedMethod(Depot depot) {
+        depot.load();
+    }
+
+    @Transactional
+    public void throughOneOfTwoImplementations(Memo memo) {
+        memo.file();
+    }
+
+    @Transactional
+    public void throughFeign(Tariffs tariffs) {
+        tariffs.current();
+    }
+
+    @Transactional
+    public void throughOkHttp(okhttp3.Call call) {
+        call.execute();
+    }
+
+    @Transactional
+    public void throughMail(MailSender mail) {
+        mail.send("picked up");
+    }
+
+    @Transactional
+    public void throughAModel(Model model) {
+        model.call("Where is it?");
+    }
+
+    @ApplicationModuleListener
+    public void inAModuleListener(String event) {
+        new Dispatched().send();
+    }
+
+    @Transactional
+    public void alreadyFailing() {
+        new Dispatched().send();
+    }
+
+    @ApplicationModuleListener(propagation = Propagation.NOT_SUPPORTED)
+    public void inAListenerWithoutATransaction(String event) {
+        new Dispatched().send();
+    }
+
+    @Transactional
+    public void inTheBackground(Notice notice, Reminder reminder, okhttp3.Call call) {
+        notice.send();
+        reminder.remind();
+        call.enqueue(() -> {});
+    }
+
+    @Transactional
+    public String withoutSending(RestClientResponseException answer, Model model) {
+        java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://carrier.example.com")).build();
+        return answer.getResponseBodyAsString() + model.getDefaultOptions();
+    }
+
+    @Transactional
+    public void inThisApplication(Memo memo) {
+        memo.keep();
+    }
+
+    @Transactional
+    public void throughAnOverride(Quiet quiet) {
+        quiet.load();
+    }
+
+    interface Carrier {
+        void pickUp();
+    }
+
+    interface Step<T> {
+        void run(T input);
+    }
+
+    abstract static class Courier {
+        abstract void collect();
+    }
+
+    interface Notice {
+        void send();
+    }
+
+    interface Reminder {
+        @Async
+        void remind();
+    }
+
+    interface Depot {
+        void load();
+    }
+
+    interface Memo {
+        void keep();
+
+        void file();
+    }
+
+    @FeignClient
+    interface Tariffs {
+        String current();
+    }
+
+    static class Dispatched {
+        void send() {
+            RestClient.create().post().uri("https://carrier.example.com").retrieve();
+        }
+    }
+
+    static class CarrierClient extends Courier implements Carrier, Step<String> {
+        @Override
+        public void pickUp() {
+            new Dispatched().send();
+        }
+
+        @Override
+        public void run(String input) {
+            RestClient.create().get().uri("https://carrier.example.com").retrieve();
+        }
+
+        @Override
+        void collect() {
+            new Dispatched().send();
+        }
+    }
+
+    static class LateNotice implements Notice {
+        @Async
+        @Override
+        public void send() {
+            RestClient.create().put().uri("https://carrier.example.com").retrieve();
+        }
+    }
+
+    static class MailedReminder implements Reminder {
+        @Override
+        public void remind() {
+            RestClient.create().put().uri("https://carrier.example.com").retrieve();
+        }
+    }
+
+    static class Loader {
+        public void load() {
+            RestClient.create().get().uri("https://carrier.example.com").retrieve();
+        }
+    }
+
+    static class CarrierDepot extends Loader implements Depot {}
+
+    static class Quiet extends Loader {
+        @Override
+        public void load() {}
+    }
+
+    static class LocalMemo implements Memo {
+        @Override
+        public void keep() {}
+
+        @Override
+        public void file() {}
+    }
+
+    static class RemoteMemo implements Memo {
+        @Override
+        public void keep() {}
+
+        @Override
+        public void file() {
+            new Dispatched().send();
+        }
+    }
+
+    @Transactional
+    abstract static class Desk {}
+
+    static class ReturnsDesk extends Desk {
+        public void fromASuperclass() {
+            new Dispatched().send();
+        }
+    }
+}
+JAVA
+reached() { "$MVN" -B test '-Dtest=CodeRulesTests#transactionsDontReachRemoteCalls' -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; }
+waits=target/harness-warnings/CodeRulesTests.transactionsDontReachRemoteCalls.txt
+if reached; then pass "CodeRulesTests: a remote call a transaction may reach doesn't fail the build"
+else fail "CodeRulesTests: a remote call a transaction may reach failed the build"; tail -40 out.log; fi
+for through in throughAnInterface throughAGenericInterface throughAnAbstractClass throughAnInheritedMethod \
+    throughOneOfTwoImplementations throughFeign throughOkHttp throughMail throughAModel inAModuleListener fromASuperclass; do
+  if grep -qF ".$through()>" $waits; then pass "CodeRulesTests: a remote call a transaction may reach is reported, $through"
+  else fail "CodeRulesTests: a remote call a transaction may reach was not reported, $through"; fi
+done
+for allowed in alreadyFailing inAListenerWithoutATransaction inTheBackground withoutSending inThisApplication throughAnOverride; do
+  if grep -qF ".$allowed()" $waits; then fail "CodeRulesTests: reported as a remote call a transaction may reach, $allowed"
+  else pass "CodeRulesTests: not reported as a remote call a transaction may reach, $allowed"; fi
+done
+if [ "$(grep -c '^  Method ' $waits)" -eq 7 ] && grep -q 'Dispatched.send()> calls .* inside 5 transactions: ' $waits; then
+  pass "CodeRulesTests: one warning for a remote call that five transactions may reach"
+else fail "CodeRulesTests: expected 7 warnings, one of them for 5 transactions"; cat $waits; fi
+mkdir -p src/test/resources
+echo "CodeRulesTests.transactionsDontReachRemoteCalls=error" > src/test/resources/harness-rules.properties
+if reached; then fail "rule levels: error on a rule that only reports was ignored"
+elif grep -q "was violated (7 times)" out.log; then pass "rule levels: a rule that only reports fails at error"
+else fail "rule levels: a rule that only reports failed at error for another reason"; tail -40 out.log; fi
+echo "CodeRulesTests.transactionsDontReachRemoteCalls=new-only" > src/test/resources/harness-rules.properties
+if ! reached && grep -q "so new-only can't work" out.log; then pass "rule levels: new-only is refused for a rule that only reports"
+else fail "rule levels: new-only was accepted for a rule that only reports"; tail -40 out.log; fi
+reset
+
 # One build with a mistake for each rule learnt from a real codebase's fix history; every rule's test must fail.
 replicas_pom() {
   perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-jdbc</artifactId></dependency>\n    <dependency><groupId>jakarta.validation</groupId><artifactId>jakarta.validation-api</artifactId></dependency>\n    <dependency><groupId>jakarta.transaction</groupId><artifactId>jakarta.transaction-api</artifactId></dependency>\n    <dependency><groupId>net.javacrumbs.shedlock</groupId><artifactId>shedlock-spring</artifactId><version>6.9.0</version></dependency>|' pom.xml
