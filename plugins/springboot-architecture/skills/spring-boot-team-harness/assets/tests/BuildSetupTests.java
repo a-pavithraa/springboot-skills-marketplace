@@ -205,7 +205,7 @@ class BuildSetupTests {
                 .toList();
         boolean pooled = false;
         boolean virtual = false;
-        boolean virtualInEveryProfile = false;
+        boolean poolIgnored = false;
         for (Path file : configFiles()) {
             if (!file.startsWith(Path.of("src/main/resources"))) {
                 continue;
@@ -214,23 +214,27 @@ class BuildSetupTests {
                 if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
                     continue;
                 }
+                boolean pooledHere = false;
+                boolean virtualHere = false;
                 for (String key : enumerable.getPropertyNames()) {
                     String canonical = key.toLowerCase().replaceAll("[-_]", "");
                     String value = String.valueOf(enumerable.getProperty(key));
-                    pooled |= canonical.equals("spring.task.scheduling.pool.size")
+                    pooledHere |= canonical.equals("spring.task.scheduling.pool.size")
                             && chosen(value, size -> size.matches("\\d+") && Integer.parseInt(size) > 1);
-                    if (canonical.equals("spring.threads.virtual.enabled") && chosen(value, "true"::equalsIgnoreCase)
-                            && Runtime.version().feature() >= 21) {
-                        virtual = true;
-                        virtualInEveryProfile |= file.getFileName().toString().startsWith("application.")
-                                && !enumerable.containsProperty("spring.config.activate.on-profile");
-                    }
+                    virtualHere |= canonical.equals("spring.threads.virtual.enabled")
+                            && chosen(value, "true"::equalsIgnoreCase)
+                            && Runtime.version().feature() >= 21;
                 }
+                boolean everyProfile = file.getFileName().toString().startsWith("application.")
+                        && !enumerable.containsProperty("spring.config.activate.on-profile");
+                // One profile's virtual threads don't undo the pool the others use.
+                poolIgnored |= virtualHere && (everyProfile || pooledHere);
+                pooled |= pooledHere;
+                virtual |= virtualHere;
             }
         }
         List<String> fixedDelay = jobs.stream().filter(Job::fixedDelay).map(Job::name).toList();
-        // A profile's virtual threads don't undo the pool the other profiles use.
-        boolean poolIgnored = virtualInEveryProfile || (virtual && !pooled);
+        poolIgnored |= virtual && !pooled;
         boolean share = poolIgnored ? fixedDelay.size() > 1 : jobs.size() > 1 && !pooled;
         List<Problem> problems = !share || runsItsOwnScheduler()
                 ? List.of()

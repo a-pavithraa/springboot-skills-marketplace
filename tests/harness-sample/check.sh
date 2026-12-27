@@ -163,12 +163,12 @@ public class Shipping {
     }
 
     public void announce(TransactionTemplate transactions, java.util.Optional<Dispatch> dispatch) {
-        transactions.executeWithoutResult(status -> {});
-        dispatch.ifPresent(Dispatch::send);
+        transactions.execute(status -> dispatch).ifPresent(Dispatch::send);
     }
 
     public void collect(TransactionTemplate transactions) {
-        transactions.executeWithoutResult(this::ask);
+        transactions.executeWithoutResult(
+                this::ask);
     }
 
     private void ask(org.springframework.transaction.TransactionStatus status) {
@@ -3032,12 +3032,14 @@ if build_setup; then pass "BuildSetupTests: a pool size, and virtual threads in 
 else fail "BuildSetupTests: a pool size was rejected because one profile has virtual threads"; tail -40 out.log; fi
 reset
 # With virtual threads on, Boot's scheduler ignores the pool size, and its fixedDelay jobs share one thread.
+for config in application.properties application-prod.properties; do
 jobs '@Scheduled(fixedDelay = 60000)'
 perl -pi -e 's/fixedRate = 60000/fixedDelay = 30000/' src/main/java/com/acme/shop/orders/Jobs.java
-printf 'spring.threads.virtual.enabled=true\nspring.task.scheduling.pool.size=2\n' >> src/main/resources/application.properties
-expect_failure "BuildSetupTests: virtual threads with two fixedDelay jobs and a pool size" \
+printf 'spring.threads.virtual.enabled=true\nspring.task.scheduling.pool.size=2\n' >> "src/main/resources/$config"
+expect_failure "BuildSetupTests: virtual threads with two fixedDelay jobs and a pool size, $config" \
   'virtual threads on, Boot runs the fixedDelay jobs \(Jobs.prices\(\), Jobs.stock\(\)\) on one thread' \
   test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
+done
 jobs '// @Scheduled(cron = "0 0 * * * *")'
 if build_setup; then pass "BuildSetupTests: a @Scheduled in a comment is not a job"
 else fail "BuildSetupTests: a @Scheduled in a comment counted as a job"; tail -40 out.log; fi
