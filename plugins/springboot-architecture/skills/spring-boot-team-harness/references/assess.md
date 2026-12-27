@@ -12,7 +12,7 @@ It writes `report.json` to a temp folder (`--out` to choose) and no page. When t
 
 | Option | Use it |
 |---|---|
-| `--measure-contexts` | For the real number of Spring contexts and containers, not an estimate. Runs the project's own suite and needs Docker if the tests do |
+| `--measure-contexts` | For the real number of Spring contexts and containers, not an estimate. Runs the project's own suite, with the integration tests Failsafe runs, and names the test classes the run left out. Needs Docker if the tests do |
 | `--random-order [SEED]` | To find tests that depend on their order. Runs the whole suite twice more |
 | `--against <report.json>` | To say what changed since an earlier assessment: what was fixed, accepted, loosened, new, or not checked this time. The brief and the page then show it. Tell the team "fixed" only for what it lists as fixed |
 | `--no-build` | For the signals alone, when the project can't build here. Leave out `--measure-contexts` too, or the tests still run |

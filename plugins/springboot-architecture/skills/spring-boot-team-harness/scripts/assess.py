@@ -168,7 +168,7 @@ FIXED_RULES = {
                               "random one, so it needs what another test left behind, or leaves something another "
                               "needs. Make it set up and clean up its own state; rerun with the same seed to see it "
                               "fail. Tests can't run side by side until none does."),
-    "async-code-without-test-reference": ("Background work no test refers to", "Code that runs later, on another "
+    "async-code-without-test-reference": ("Background work with no direct test reference", "Code that runs later, on another "
                                           "thread or a schedule, and no test names its class. A test may still prove "
                                           "its outcome without naming it: look for one that waits for the effect "
                                           "before writing a new one."),
@@ -1380,6 +1380,46 @@ def uses_containers(target: Path) -> bool:
                and source.suffix in (".java", ".kt", ".properties", ".yml", ".yaml"))
 
 
+def suite_command(target: Path) -> list[str]:
+    """The build command that runs every test: Failsafe's run only from verify. A failed test doesn't stop it, so the
+    classes and modules after it are counted too."""
+    if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
+        return [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue"]
+    failsafe = any("<artifactId>maven-failsafe-plugin</artifactId>" in BUILD_COMMENT[".xml"].sub(
+        "", pom.read_text(encoding="utf-8", errors="replace"))
+        for pom in target.rglob("pom.xml") if "target" not in pom.relative_to(target).parts)
+    return [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "verify" if failsafe else "test",
+            "-Dmaven.test.failure.ignore=true", "-Djacoco.haltOnFailure=false", "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true",
+            "-Dformatter.skip=true"]
+
+
+def left_out(target: Path) -> list[str]:
+    """The test classes the last run left no report for: a Maven profile, a Gradle task of their own or a name the
+    build doesn't match kept them out."""
+    ran = {xml.stem.removeprefix("TEST-").split("$")[0] for folder in report_folders(target)
+           for xml in folder.glob("TEST-*.xml")}
+    ran |= {case.get("classname", "").split("$")[0] for case in test_cases(target)}
+    missing = []
+    for source in sorted((target / "src").glob("*/java/**/*.java")):
+        sources = target / "src" / source.relative_to(target / "src").parts[0] / "java"
+        code = JAVA_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
+        if (sources.parent.name != "main" and ".".join(source.relative_to(sources).with_suffix("").parts) not in ran
+                and TEST_METHOD.search(code) and re.search(rf"(?<!abstract )\bclass {source.stem}\b", code)
+                and not re.search(r"^@(?:[\w.]+\.)?Disabled\b", code, re.M)):
+            missing.append(source.relative_to(target).as_posix())
+    return missing
+
+
+def failed_part(target: Path, finished: bool) -> str | None:
+    """What failed in the last run, named so the reader knows which numbers are short."""
+    parts = [name for name, folder in (("the unit tests", "surefire-reports"), ("the integration tests", "failsafe-reports"))
+             if failed_tests(target, [target / "target" / folder])]
+    if not parts and failed_tests(target):
+        return "the tests"  # Gradle's, whose exit code is a failed test's too
+    parts += [] if finished else ["the build"]
+    return " and ".join(filter(None, (", ".join(parts[:-1]), *parts[-1:]))) or None
+
+
 def measure_contexts(target: Path) -> dict:
     """The whole test suite with Spring's cache statistics on, and what they say. Needs Docker for container tests."""
     if uses_containers(target) and (not shutil.which("docker") or run(["docker", "info"], target).returncode != 0):
@@ -1393,39 +1433,39 @@ def measure_contexts(target: Path) -> dict:
         wrapper.chmod(0o755)
     started = time.monotonic()
     env = {**os.environ, "LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_TEST_CONTEXT_CACHE": "DEBUG"}
-    gradle = any((target / name).exists() for name in ("build.gradle", "build.gradle.kts"))
-    if gradle:
-        done = run([str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue"],
-                   target, env)
+    done = run(suite_command(target), target, env)
+    if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
         results = target / "build" / "test-results"
         sources = [source for task in sorted(results.iterdir()) if task.is_dir()
                    for source in gradle_test_output(task, task.name)] if results.is_dir() else []
     else:
-        done = run([str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test",
-                    "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"], target, env)
         sources = maven_test_output(target, done.stdout + done.stderr)
     seconds = round(time.monotonic() - started, 1)
     times = test_times(target)
     if not times:
         return {"not_run": "the test run left no test reports" + ("" if done.returncode == 0 else ", and it failed")}
-    measured = context_statistics(sources, finished=done.returncode == 0) or {
-        "status": "complete" if done.returncode == 0 else "partial", "contexts": [], "load_seconds": 0,
+    failed = failed_part(target, done.returncode == 0)
+    measured = context_statistics(sources, finished=not failed) or {
+        "status": "partial" if failed else "complete", "contexts": [], "load_seconds": 0,
         "containers_started": 0, "container_seconds": 0, "peak_size": 0, "max_size": 0, "cache_misses": 0, "hits": 0,
         "caches": 0, "note": "No context or container start was logged."}
-    return {**measured, **times, "run_seconds": seconds}
+    return {**measured, **times, "run_seconds": seconds, "failed_part": failed, "left_out": left_out(target)}
 
 
 RANDOM_ORDER = ("junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$Random",
                 "junit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer$Random")
 
 
-def test_cases(target: Path) -> list[ElementTree.Element]:
-    """Every <testcase> of the last run's JUnit XML reports, Maven's or Gradle's."""
-    folders = [target / "target" / "surefire-reports", target / "target" / "failsafe-reports"]
+def report_folders(target: Path) -> list[Path]:
     results = target / "build" / "test-results"
-    folders += [task for task in results.iterdir() if task.is_dir()] if results.is_dir() else []
+    return [target / "target" / "surefire-reports", target / "target" / "failsafe-reports",
+            *([task for task in results.iterdir() if task.is_dir()] if results.is_dir() else [])]
+
+
+def test_cases(target: Path, folders: list[Path] | None = None) -> list[ElementTree.Element]:
+    """Every <testcase> of the last run's JUnit XML reports, Maven's or Gradle's."""
     cases = []
-    for xml in (xml for folder in folders for xml in folder.glob("TEST-*.xml")):
+    for xml in (xml for folder in folders or report_folders(target) for xml in folder.glob("TEST-*.xml")):
         try:
             cases += ElementTree.parse(xml).iter("testcase")
         except ElementTree.ParseError:
@@ -1433,10 +1473,22 @@ def test_cases(target: Path) -> list[ElementTree.Element]:
     return cases
 
 
-def failed_tests(target: Path) -> set[str]:
+def test_name(case: ElementTree.Element) -> str:
+    return f"{case.get('classname')}." + re.sub(r"[\[(].*$", "", case.get("name", ""))
+
+
+def failed_tests(target: Path, folders: list[Path] | None = None) -> set[str]:
     """Each test method with a failure or an error in the last run's JUnit XML reports."""
-    return {f"{case.get('classname')}." + re.sub(r"[\[(].*$", "", case.get("name", "")) for case in test_cases(target)
+    return {test_name(case) for case in test_cases(target, folders)
             if case.find("failure") is not None or case.find("error") is not None}
+
+
+def passed_tests(target: Path) -> set[str]:
+    """Each test method that ran and passed, every time: one with a skipped case, or that passed only on a retry, shows
+    nothing."""
+    cases = test_cases(target)
+    return {test_name(case) for case in cases} - {test_name(case) for case in cases for mark in case if mark.tag in (
+        "failure", "error", "skipped", "flakyFailure", "flakyError")}
 
 
 def test_times(target: Path) -> dict:
@@ -1484,11 +1536,7 @@ def random_order(target: Path, base: str, seed: int) -> tuple[dict, list[dict]]:
     second. Needs Docker for container tests."""
     if not shutil.which("docker") or run(["docker", "info"], target).returncode != 0:
         return {"not_run": "Docker isn't running, and the suite's container tests need it"}, []
-    gradle = any((target / name).exists() for name in ("build.gradle", "build.gradle.kts"))
-    command = ([str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue"]
-               if gradle else
-               [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test", "-Dmaven.test.failure.ignore=true",
-                "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"])
+    command = suite_command(target)
     runs = []
     for randomly in (False, True):
         for reports in (target / "target" / "surefire-reports", target / "target" / "failsafe-reports",
@@ -1496,11 +1544,20 @@ def random_order(target: Path, base: str, seed: int) -> tuple[dict, list[dict]]:
             shutil.rmtree(reports, ignore_errors=True)
         if randomly:
             order_randomly(target, seed)
-        run(command, target)
-        runs.append(failed_tests(target))
-    default, shuffled = runs
+        done = run(command, target)
+        # Gradle's exit code is a failed test's too; Maven ignores those here, so its own means the build broke.
+        if done.returncode != 0 and "-Dmaven.test.failure.ignore=true" in command:
+            return {"not_run": "the build failed before it could run every test"}, []
+        runs.append((failed_tests(target), passed_tests(target)))
+    (default, passed), (shuffled, passed_again) = runs
     findings = order_findings(target, base, seed, default, shuffled)
-    return {"seed": seed, "failed_in_both": len(default & shuffled), "only_in_random_order": len(findings)}, findings
+
+    def ids(tests: set[str]) -> list[str]:
+        """The ids these tests' findings have, or would have: what tells a later --check that one ran."""
+        return [finding["id"] for finding in order_findings(target, base, seed, set(), tests)]
+
+    return {"seed": seed, "failed_in_both": len(default & shuffled), "only_in_random_order": len(findings),
+            "failed": ids(default | shuffled), "passed": ids(passed & passed_again)}, findings
 
 
 def baseline_failure(output: str) -> str:
@@ -1526,9 +1583,11 @@ ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|shou
                      r"\.check\s*\(")
 EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
+# Between a method's parentheses, with an annotation's own: @Header(KafkaHeaders.RECEIVED_KEY) String key.
+PARAMETERS = r"[^()]*(?:\([^()]*\)[^()]*)*"
 # The return type starts and ends with a character that is no space, or a long blank line takes seconds.
 METHOD = re.compile(r"^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|default)\s+)*"
-                    r"(?:<[^>]+>\s+)?[\w.](?:[\w.<>\[\], ?]*[\w>\]])?\s+(\w+)\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
+                    r"(?:<[^>]+>\s+)?[\w.](?:[\w.<>\[\], ?]*[\w>\]])?\s+(\w+)\s*\(" + PARAMETERS + r"\)\s*(?:throws [\w., ]+)?\s*\{", re.M)
 SWALLOWED = re.compile(r"catch\s*\([^)]*\)\s*\{\s*(?://[^\n]*\s*)*\}")
 ANY_EXCEPTION = re.compile(r"assertThrows\(\s*(Exception|Throwable|RuntimeException)\.class|"
                            r"isInstanceOf\(\s*(Exception|Throwable|RuntimeException)\.class")
@@ -1737,6 +1796,14 @@ ASYNC_WORK = re.compile(r"^[ \t]*@(Async|EventListener|TransactionalEventListene
                         r"KafkaListener|RabbitListener|JmsListener|SqsListener)\b", re.M)
 
 
+def parameter_types(code: str) -> str:
+    """The parameter types of the method whose parentheses the code starts with, as in (OrderPlaced, String)."""
+    listed = re.sub(r"@[\w.]+(?:\s*\([^()]*\))?|\bfinal\b", " ", re.match(rf"\s*\(({PARAMETERS})\)", code).group(1))
+    while listed != (listed := re.sub(r"<[^<>]*>", "", listed)):
+        pass
+    return "(" + ", ".join(" ".join(parameter.split()[:-1]) for parameter in listed.split(",") if parameter.strip()) + ")"
+
+
 def async_signals(project: Path, base: str) -> list[dict]:
     """A finding for each method that runs later (on another thread, a schedule or a broker's delivery) in a class no
     test refers to once comments, strings and imports are left out. It starts a review: a workflow test can prove the
@@ -1758,11 +1825,15 @@ def async_signals(project: Path, base: str) -> list[dict]:
         for match in ASYNC_WORK.finditer(code):
             method = METHOD.search(code, match.start())
             if method:
-                runs.setdefault((method.start(1), method.group(1)), []).append("@" + match.group(1))
-        for (at, name), annotations in runs.items():
+                runs.setdefault((method.start(1), method.group(1), parameter_types(code[method.end(1):])), []).append("@" + match.group(1))
+        names = Counter(name for _, name, _ in runs)
+        for (at, name, types), annotations in runs.items():
             found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
-                           f"{source.stem}.{name}() runs {annotations[0]}")
-            # The id stays the first annotation's, so conclusions written when each had a row still find it.
+                           f"{source.stem}.{name}{types} runs {annotations[0]}")
+            # The id stays the first annotation's, and names the types only to tell overloads apart, so conclusions and
+            # comparisons with an older report still find it.
+            if names[name] == 1:
+                found["id"] = finding_id(found["rule"], relative, f"{source.stem}.{name}() runs {annotations[0]}")
             findings.append({**found, "detail": " and ".join((found["detail"], *annotations[1:])), "area": "tests"})
     return findings
 
@@ -2169,8 +2240,13 @@ def measured_text(measured: dict | None) -> str:
         clauses.append(f"the harness's own rule tests are {measured['harness_seconds']:.1f} s of that")
     if measured.get("run_seconds"):
         clauses.append(f"the whole run took {measured['run_seconds']:.0f} s with the compile")
-    failed = ", from a test run that failed, so a lower bound" if measured["status"] == "partial" else ""
-    return f" Measured with --measure-contexts: {'; '.join(clauses)}{failed}. {measured['note']}"
+    failed = (f", from a run in which {measured.get('failed_part') or 'the build'} failed, so a lower bound"
+              if measured["status"] == "partial" else "")
+    missing = [Path(path).stem for path in measured.get("left_out", [])]
+    short = (f" The run left out {len(missing)} test class{'es' if len(missing) != 1 else ''} ({', '.join(missing[:3])}"
+             f"{', …' if len(missing) > 3 else ''}), so {'their' if len(missing) != 1 else 'its'} contexts and time are "
+             "not in these numbers." if missing else "")
+    return f" Measured with --measure-contexts: {'; '.join(clauses)}{failed}.{short} {measured['note']}"
 
 
 def order_text(ordered: dict | None) -> str:
@@ -2225,9 +2301,14 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             continue
         if item["rule"] == "test-depends-on-order" and not all(was_checked(report, finding) for finding in gone):
             seeds = {seed for finding in gone for seed in re.findall(r"\(seed (\d+)\)", finding["detail"])}
+            failed = (report.get("test_contexts", {}).get("random_order") or {}).get("failed", [])
             passed = False
-            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: the tests didn't run in that order; check again with "
-                         f"--random-order {' or '.join(sorted(seeds))}")
+            lines += [f"FAIL {item_id} {item['rule']}: it fails in the default order now: {finding['detail'].split(' fails in ')[0]}"
+                      for finding in gone if finding["id"] in failed]
+            if any(finding["id"] not in failed and not was_checked(report, finding) for finding in gone):
+                lines.append(
+                    f"INCONCLUSIVE {item_id} {item['rule']}: nothing shows the tests ran and passed in that order; check again "
+                    f"with --random-order {' or '.join(sorted(seeds))}")
             continue
         silenced = [finding for finding in gone if switched_off(finding, report, previous)]
         passed &= not silenced
@@ -2335,10 +2416,10 @@ def was_checked(report: dict, finding: dict) -> bool:
         finished = gate in HARNESS_TESTS or not report.get("build_note")
         return finished and bool({gate, rule} & set(report.get("gates_run", known)))
     if rule == "test-depends-on-order":
-        # Another order proves nothing about a test that failed in this one.
+        # Another order proves nothing about a test that failed in this one, nor does a run it failed, skipped or left out.
         seed = re.search(r"\(seed (\d+)\)", finding["detail"])
         ordered = report.get("test_contexts", {}).get("random_order") or {}
-        return "not_run" not in ordered and bool(seed) and ordered.get("seed") == int(seed[1])
+        return bool(seed) and ordered.get("seed") == int(seed[1]) and finding["id"] in ordered.get("passed", [])
     return rule in report.get("signals", known)
 
 

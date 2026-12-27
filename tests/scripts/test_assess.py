@@ -329,7 +329,7 @@ class SignalTests(unittest.TestCase):
 
     def test_background_work_no_test_refers_to_is_a_signal(self):
         write(self.root, self.LISTENER)
-        self.assertEqual(self.background_findings(), ["StockListener.on() runs @TransactionalEventListener"])
+        self.assertEqual(self.background_findings(), ["StockListener.on(OrderPlaced) runs @TransactionalEventListener"])
         write(self.root, {"src/test/java/com/acme/shop/orders/NamesItTests.java": """            package com.acme.shop.orders;
 
             import com.acme.shop.orders.StockListener;
@@ -365,6 +365,37 @@ class SignalTests(unittest.TestCase):
         path = "src/main/java/com/acme/shop/orders/Republisher.java"
         self.assertEqual(assess.finding_id("async-code-without-test-reference", path, "Republisher.republish() runs @Async"),
                          assess.async_signals(self.root, BASE)[0]["id"], "conclusions that name it still find it")
+
+    def test_two_overloads_are_two_findings_and_keep_their_ids(self):
+        listener = """\
+            class StockListener {
+                @EventListener
+                void on(OrderPlaced event) {}
+
+                @KafkaListener
+                void on(final @Payload(required = false) Map<String, List<Orders.Cancelled>> events,
+                        @Header(KafkaHeaders.RECEIVED_KEY) String key) {}
+
+                @Scheduled(cron = "0 0 * * * *")
+                void sweep() {}
+            }
+            """
+        path = "src/main/java/com/acme/shop/orders/StockListener.java"
+        write(self.root, {path: listener})
+        before = [finding["id"] for finding in assess.async_signals(self.root, BASE)]
+        self.assertEqual(["StockListener.on(OrderPlaced) runs @EventListener",
+                          "StockListener.on(Map, String) runs @KafkaListener",
+                          "StockListener.sweep() runs @Scheduled"], self.background_findings())
+        self.assertEqual(3, len(set(before)))
+        write(self.root, {path: "\n\n" + listener})
+        self.assertEqual(before, [finding["id"] for finding in assess.async_signals(self.root, BASE)])
+
+    def test_a_listener_without_overloads_keeps_the_id_of_older_reports(self):
+        write(self.root, self.LISTENER)
+        path = "src/main/java/com/acme/shop/orders/StockListener.java"
+        self.assertEqual(assess.finding_id("async-code-without-test-reference", path,
+                                           "StockListener.on() runs @TransactionalEventListener"),
+                         assess.async_signals(self.root, BASE)[0]["id"])
 
     def test_cover_is_the_action_for_background_work_without_a_test_reference(self):
         write(self.root, self.LISTENER)
@@ -1656,6 +1687,61 @@ class ContextStatisticsTests(unittest.TestCase):
             write(root, {"src/test/java/com/acme/DbTests.java": "import org.testcontainers.containers.X;"})
             self.assertIn("Docker", assess.measure_contexts(root)["not_run"])
 
+    FAILSAFE = "<project><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId></plugin></plugins></build></project>"
+
+    def measured(self, files: dict[str, str], returncode: int = 0, output: str = "") -> tuple[dict, list[str]]:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        write(root, {"mvnw": "", **files})
+        done = subprocess.CompletedProcess([], returncode, output, "")
+        with mock.patch.object(assess, "run", return_value=done) as ran:
+            return assess.measure_contexts(root), ran.call_args.args[0]
+
+    def test_integration_tests_that_failsafe_runs_are_measured(self):
+        unit = {"target/surefire-reports/TEST-com.acme.PlainTests.xml":
+                '<testsuite><testcase classname="com.acme.PlainTests" name="a" time="0.5"/></testsuite>'}
+        both = {**unit, "target/failsafe-reports/TEST-com.acme.OrderIT.xml":
+                '<testsuite><testcase classname="com.acme.OrderIT" name="a" time="3"/></testsuite>'}
+        for name, files, goal in (("declared", {"pom.xml": self.FAILSAFE, **both}, "verify"),
+                                  ("in a module", {"pom.xml": "<project/>", "shop/pom.xml": self.FAILSAFE, **both}, "verify"),
+                                  ("commented out", {"pom.xml": f"<project><!-- {self.FAILSAFE} --></project>", **unit}, "test"),
+                                  ("absent", {"pom.xml": "<project/>", **unit}, "test")):
+            with self.subTest(name):
+                measured, command = self.measured(files, output=cache_line("aa", 0, 1))
+                self.assertEqual(goal, command[2])
+                self.assertEqual("complete", measured["status"])
+        measured, _ = self.measured({"pom.xml": self.FAILSAFE, **both})
+        self.assertEqual(2, measured["tests"])
+
+    def test_a_failed_run_names_the_phase_that_failed(self):
+        failed = '<testsuite><testcase classname="com.acme.{0}" name="a" time="1"><failure message="x"/></testcase></testsuite>'
+        surefire = {"target/surefire-reports/TEST-com.acme.PlainTests.xml": failed.format("PlainTests")}
+        failsafe = {"target/failsafe-reports/TEST-com.acme.OrderIT.xml": failed.format("OrderIT")}
+        for files, returncode, expected in ((surefire, 0, "the unit tests"), (failsafe, 0, "the integration tests"),
+                                            ({**surefire, **failsafe}, 1, "the unit tests, the integration tests and the build"),
+                                            ({name: text.replace('<failure message="x"/>', "") for name, text in surefire.items()},
+                                             1, "the build")):
+            with self.subTest(expected):
+                measured, _ = self.measured({"pom.xml": self.FAILSAFE, **files}, returncode, cache_line("aa", 0, 1))
+                self.assertEqual("partial", measured["status"])
+                self.assertIn(f"from a run in which {expected} failed, so a lower bound", assess.measured_text(measured))
+
+    def test_test_classes_the_run_left_out_are_named(self):
+        measured, _ = self.measured({
+            "pom.xml": "<project/>",
+            "src/test/java/com/acme/PlainTests.java": "class PlainTests {\n    @Test\n    void a() {}\n}\n",
+            "src/test/java/com/acme/OuterTests.java": "class OuterTests {\n    @Nested\n    class Inner {\n        @Test\n        void a() {}\n    }\n}\n",
+            "src/test/java/com/acme/BaseTests.java": "abstract class BaseTests {\n    @Test\n    void a() {}\n}\n",
+            "src/test/java/com/acme/NotesTests.java": "class NotesTests {\n    /*\n    @Test\n    */\n}\n",
+            "src/test/java/com/acme/OrderIT.java": "class OrderIT {\n    @ParameterizedTest\n    void a() {}\n}\n",
+            "src/test/java/com/acme/OffTests.java": "@org.junit.jupiter.api.Disabled\nclass OffTests {\n    @Test\n    void a() {}\n}\n",
+            "target/surefire-reports/TEST-com.acme.PlainTests.xml":
+                '<testsuite><testcase classname="com.acme.PlainTests" name="a" time="1"/>'
+                '<testcase classname="com.acme.OuterTests$Inner" name="a" time="1"/></testsuite>'})
+        self.assertEqual(["src/test/java/com/acme/OrderIT.java"], measured["left_out"])
+        self.assertIn("The run left out 1 test class (OrderIT), so its contexts and time are not in these numbers.",
+                      assess.measured_text(measured))
+
     def test_starts_are_counted_without_cache_statistics(self):
         measured = assess.context_statistics([("console", "Started OrderTests in 2.34 seconds (process running for 3)\n"
                                                           "Container postgres:18 started in PT3.5S")])
@@ -1749,6 +1835,49 @@ class RandomOrderTests(unittest.TestCase):
         self.assertEqual(assess.action_of(findings[0]), "fix")
         self.assertEqual(assess.work_items(findings)[0]["action"], "fix")
 
+    def test_an_order_dependent_test_is_fixed_only_when_it_ran_and_passed_in_both_orders(self):
+        write(self.root, {"pom.xml": "<project/>", "mvnw": "",
+                          "src/test/java/com/acme/shop/orders/OrderTests.java": "class OrderTests {}\n"})
+        passes, fails, skipped, retried = "", "<failure message='x'/>", "<skipped/>", "<flakyFailure message='x'/>"
+
+        def assessed(*outcomes: str | None) -> dict:
+            left = list(outcomes)
+
+            def build(command, cwd, env=None):
+                outcome = left.pop(0) if command[0] != "docker" else None
+                if outcome is not None:
+                    self.report("target/surefire-reports",
+                                f'<testcase classname="com.acme.shop.orders.OrderTests" name="reads">{outcome}</testcase>')
+                return subprocess.CompletedProcess([], 0, "", "")
+
+            with mock.patch.object(assess.shutil, "which", return_value="docker"), mock.patch.object(assess, "run", build):
+                ordered, findings = assess.random_order(self.root, BASE, 7)
+            return {"findings": findings, "work_items": assess.work_items(findings), "build_note": "", "detectors": [],
+                    "commit": "abc1234",
+                    "signals": ["test-depends-on-order"], "modules": [{"module": "orders", "tests": 1}],
+                    "test_contexts": {"random_order": ordered}}
+
+        before = assessed(passes, fails)
+        item = before["work_items"][0]["id"]
+        for outcomes, start in (((passes, passes), "ok "), ((fails, fails), "FAIL"), ((fails, passes), "FAIL"),
+                                ((passes, fails), "FAIL"), ((skipped, skipped), "INCONCLUSIVE"),
+                                ((passes, skipped), "INCONCLUSIVE"),
+                                ((passes, retried), "INCONCLUSIVE"), ((None, None), "INCONCLUSIVE")):
+            with self.subTest(outcomes=outcomes):
+                now = assessed(*outcomes)
+                fixed, lines = assess.check(now, before, [item])
+                self.assertEqual(start == "ok ", fixed)
+                self.assertTrue(lines[0].startswith(start), lines)
+                self.assertEqual(1 if fixed else 0, sum(row["count"] for row in assess.progress(now, before)["fixed"]))
+
+    def test_a_build_that_breaks_before_every_test_ran_is_no_random_order_result(self):
+        write(self.root, {"pom.xml": "<project/>", "mvnw": ""})
+        broken = subprocess.CompletedProcess([], 1, "", "")
+        with mock.patch.object(assess.shutil, "which", return_value="docker"), \
+                mock.patch.object(assess, "run", side_effect=[subprocess.CompletedProcess([], 0, "", ""), broken]):
+            ordered, findings = assess.random_order(self.root, BASE, 7)
+        self.assertEqual(([], " The random-order run didn't happen: the build failed before it could run every test."),
+                         (findings, assess.order_text(ordered)))
 
     def test_the_page_says_what_the_random_order_run_found(self):
         self.assertEqual(assess.order_text({"seed": 42, "failed_in_both": 1, "only_in_random_order": 2}),
@@ -1899,7 +2028,9 @@ class ProgressTests(unittest.TestCase):
     def test_a_test_that_needs_an_order_is_fixed_only_in_the_same_order(self):
         failing = {**finding("test-depends-on-order", "orders", 1, "signal"), "detail": "A.java:1: A.b() fails in random order (seed 7), passes"}
         before = self.report([failing], test_contexts={"random_order": {"seed": 7}})
-        for ordered, expected in (({"seed": 7}, "fixed"), ({"seed": 8}, "unchecked"), ({"not_run": "x", "seed": 7}, "unchecked"), (None, "unchecked")):
+        passed = [failing["id"]]
+        for ordered, expected in (({"seed": 7, "passed": passed}, "fixed"), ({"seed": 8, "passed": passed}, "unchecked"),
+                                  ({"seed": 7}, "unchecked"), ({"not_run": "x"}, "unchecked"), (None, "unchecked")):
             with self.subTest(ordered):
                 self.assertEqual({expected: 1}, self.counts(self.report([], test_contexts={"random_order": ordered}), before))
 
@@ -1947,7 +2078,8 @@ class ProgressTests(unittest.TestCase):
         passed, lines = assess.check(self.report([]), before, [item])
         self.assertFalse(passed)
         self.assertIn("--random-order 7", lines[0])
-        self.assertTrue(assess.check(self.report([], test_contexts={"random_order": {"seed": 7}}), before, [item])[0])
+        ordered = {"seed": 7, "passed": [failing["id"]]}
+        self.assertTrue(assess.check(self.report([], test_contexts={"random_order": ordered}), before, [item])[0])
 
     def test_the_teams_own_setting_for_marked_code_only_is_read(self):
         root = Path(tempfile.mkdtemp())
