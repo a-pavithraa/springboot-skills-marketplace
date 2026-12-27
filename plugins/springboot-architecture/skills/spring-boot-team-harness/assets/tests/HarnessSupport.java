@@ -18,10 +18,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -38,20 +38,17 @@ final class HarnessSupport {
     private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
 
     /** A class in a repository's jar: com/acme/shop-commons/1.0/shop-commons-1.0.jar!/com/acme/shop/commons/Regions.class. */
-    private static final Pattern IN_A_LIBRARY = Pattern.compile(
-            ".*/([^/]+)/[^/]+/(?:[0-9a-f]{20,40}/)?\\1-[^/]+\\.jar!/(?<folder>.*)/[^/]*");
+    private static final Pattern IN_A_LIBRARY =
+            Pattern.compile(".*/([^/]+)/(?!target/)[^/]+/(?:[0-9a-f]{20,40}/)?\\1-[^/]+\\.jar!/.*");
 
-    private static final List<Path> BESIDE_THIS_MODULE = besideThisModule();
+    /** Built on its own, one module of a larger Maven build reads the others from the repository, like a library. */
+    private static final boolean PART_OF_A_LARGER_BUILD = Stream.iterate(
+                    Path.of("").toAbsolutePath().getParent(), Objects::nonNull, Path::getParent)
+            .anyMatch(folder -> Files.exists(folder.resolve("pom.xml")));
 
-    /**
-     * Leaves out a library whose package is below ours: another team fixes it. A module that sits beside this one can be
-     * read from the repository too, when only this one is built, and it is ours.
-     */
-    private static final ImportOption OURS = location -> {
-        Matcher library = IN_A_LIBRARY.matcher(location.asURI().toString());
-        return !library.matches() || BESIDE_THIS_MODULE.stream().anyMatch(module -> Stream.of("java", "kotlin")
-                .anyMatch(language -> Files.isDirectory(module.resolve("src/main/" + language + "/" + library.group("folder")))));
-    };
+    /** Leaves out a library whose package is below ours: another team fixes it. */
+    private static final ImportOption OURS = location ->
+            PART_OF_A_LARGER_BUILD || !IN_A_LIBRARY.matcher(location.asURI().toString()).matches();
 
     /** Leaves out generated classes. */
     static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
@@ -175,14 +172,6 @@ final class HarnessSupport {
             String name = type.getName();
             return !generated.contains(name.contains("$") ? name.substring(0, name.indexOf('$')) : name);
         });
-    }
-
-    private static List<Path> besideThisModule() {
-        try (Stream<Path> folders = Files.list(Path.of("").toAbsolutePath().getParent())) {
-            return folders.toList();
-        } catch (IOException e) {
-            return List.of(); // a folder above that can't be read holds no module of this build
-        }
     }
 
     private static Stream<Path> javaFiles(Path root) {

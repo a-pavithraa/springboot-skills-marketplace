@@ -294,9 +294,11 @@ class UnusedCodeTests {
                         .anyMatch(call -> call.getTarget().getName().equals("copyProperties"));
     }
 
-    /** Part of a set that Lombok or a template writes as a whole: a class's builder, or the method that hands it out. */
+    /** One of the set Lombok writes as a whole: the method that hands out a class's builder, its setters and its build(). */
     private static boolean ofABuilder(JavaClass type, JavaMethod method) {
-        return handsOutABuilder(method) || type.getEnclosingClass().stream()
+        return handsOutABuilder(method) || type.getEnclosingClass()
+                .filter(built -> List.of(type, built).contains(method.getRawReturnType()))
+                .stream()
                 .flatMap(built -> built.getMethods().stream())
                 .anyMatch(other -> handsOutABuilder(other) && other.getRawReturnType().equals(type));
     }

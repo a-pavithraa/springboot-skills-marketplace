@@ -2935,32 +2935,79 @@ expect_passes test -Dproject.build.sourceEncoding=ISO-8859-1 -Dtest=UnusedCodeTe
   "UnusedCodeTests: a setter only a test calls is allowed, since binding calls it" 'is called only from tests' \
   "UnusedCodeTests and BuildSetupTests: Latin-1 properties and Java files" 'MalformedInputException'
 
-# A builder's methods come as a set, and Lombok writes them all: which of them production calls says nothing.
-printf 'package com.acme.shop.catalog;\n\npublic class Voucher {\n    private final String code;\n\n    private Voucher(String code) {\n        this.code = code;\n    }\n\n    public static VoucherBuilder builder() {\n        return new VoucherBuilder();\n    }\n\n    public String getCode() {\n        return code;\n    }\n\n    public static class VoucherBuilder {\n        private String code = "";\n\n        public VoucherBuilder code(String code) {\n            this.code = code;\n            return this;\n        }\n\n        public Voucher build() {\n            return new Voucher(code);\n        }\n    }\n}\n' \
-  > src/main/java/com/acme/shop/catalog/Voucher.java
-printf 'package com.acme.shop;\n\nclass VoucherTests {\n    @org.junit.jupiter.api.Test\n    void builds() {\n        com.acme.shop.catalog.Voucher.builder().code("a").build();\n    }\n}\n' > src/test/java/com/acme/shop/VoucherTests.java
-expect_passes test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false -- \
-  "UnusedCodeTests: a builder only tests use is allowed" 'is called only from tests'
+# A builder's methods come as a set, and Lombok writes them all: which of them production calls says nothing. A method
+# someone added to the builder, or to the class it builds, still counts.
+mkdir -p src/main/java/lombok
+printf 'package lombok;\n\n@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.CLASS)\npublic @interface Generated {}\n' > src/main/java/lombok/Generated.java
+cat > src/main/java/com/acme/shop/catalog/Voucher.java <<'JAVA'
+package com.acme.shop.catalog;
 
-# A library that shares the base package is another team's to fix. A module beside this one, installed before it, isn't.
-beside="../$(basename "$WORK")-commons"
-with_library() {
-  mkdir -p target/library/com/acme/shop/commons
-  printf 'package com.acme.shop.commons;\n\npublic class Regions {\n    public java.util.Optional<String> home = java.util.Optional.empty();\n}\n' \
-    > target/library/com/acme/shop/commons/Regions.java
-  javac -d target/library target/library/com/acme/shop/commons/Regions.java
-  jar cf target/shop-commons.jar -C target/library com/acme/shop/commons/Regions.class
-  "$MVN" -B -q install:install-file -Dfile=target/shop-commons.jar -DgroupId=com.acme -DartifactId=shop-commons -Dversion=1.0 -Dpackaging=jar
-  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>com.acme</groupId><artifactId>shop-commons</artifactId><version>1.0</version></dependency>|' pom.xml
+public class Voucher {
+    private final String code;
+
+    private Voucher(String code) {
+        this.code = code;
+    }
+
+    public static VoucherBuilder builder() {
+        return new VoucherBuilder();
+    }
+
+    @lombok.Generated
+    public Voucher withCode(String code) {
+        return new Voucher(code);
+    }
+
+    public String shown() {
+        return code;
+    }
+
+    public static class VoucherBuilder {
+        private String code = "";
+
+        public VoucherBuilder code(String code) {
+            this.code = code;
+            return this;
+        }
+
+        public Voucher build() {
+            return new Voucher(code);
+        }
+
+        public void forget() {
+            code = "";
+        }
+    }
 }
-with_library
-expect_passes test -Dtest=DesignRulesTests -Dsurefire.failIfNoSpecifiedTests=false -- \
-  "DesignRulesTests: a library with the project's base package is left out" 'commons\.Regions'
-with_library
-mkdir -p "$beside/src/main/java/com/acme/shop/commons"
-expect_failure "DesignRulesTests: an installed module from the folder beside this one is checked" 'commons\.Regions' \
-  test -Dtest=DesignRulesTests -Dsurefire.failIfNoSpecifiedTests=false
-rm -rf "$beside" ~/.m2/repository/com/acme/shop-commons
+JAVA
+printf 'package com.acme.shop;\n\nimport com.acme.shop.catalog.Voucher;\n\nclass VoucherTests {\n    @org.junit.jupiter.api.Test\n    void builds() {\n        Voucher.VoucherBuilder builder = Voucher.builder().code("a");\n        builder.build().withCode("b").shown();\n        builder.forget();\n    }\n}\n' > src/test/java/com/acme/shop/VoucherTests.java
+"$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if [ "$(grep -oE 'catalog\.Voucher[$A-Za-z]*\.\w+\([^)]*\)> is called only from tests' out.log | sort -u | tr '\n' ' ')" \
+    = 'catalog.Voucher$VoucherBuilder.forget()> is called only from tests catalog.Voucher.shown()> is called only from tests ' ]
+then pass "UnusedCodeTests: a builder only tests use is allowed, a method added to it isn't"
+else fail "UnusedCodeTests: a builder's methods were not told from others"; grep "only from tests" out.log || tail -40 out.log; fi
+reset
+
+# A library that shares the base package is another team's to fix. In a module of a larger Maven build the same jar can be
+# another module of it, installed before this one, and stays in.
+OWN=$(mktemp -d)
+cp -r . "$OWN/shop"
+if (
+  cd "$OWN/shop" \
+    && mkdir -p target/library/com/acme/shop/commons \
+    && printf 'package com.acme.shop.commons;\n\npublic class Regions {\n    public java.util.Optional<String> home = java.util.Optional.empty();\n}\n' \
+      > target/library/com/acme/shop/commons/Regions.java \
+    && javac -d target/library target/library/com/acme/shop/commons/Regions.java \
+    && jar cf target/commons.jar -C target/library com/acme/shop/commons/Regions.class \
+    && "$MVN" -B -q install:install-file -Dfile=target/commons.jar -DgroupId=com.acme -DartifactId=harness-sample-commons -Dversion=1.0 -Dpackaging=jar \
+    && perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>com.acme</groupId><artifactId>harness-sample-commons</artifactId><version>1.0</version></dependency>|' pom.xml \
+    && "$MVN" -B test -Dtest=DesignRulesTests -Dsurefire.failIfNoSpecifiedTests=false \
+    && echo '<project/>' > ../pom.xml \
+    && ! "$MVN" -B test -Dtest=DesignRulesTests -Dsurefire.failIfNoSpecifiedTests=false > ../larger.log 2>&1 \
+    && grep -q 'commons\.Regions' ../larger.log
+) > own.log 2>&1; then pass "rules: a library with the project's base package is left out, a module of a larger build isn't"
+else fail "rules: a library was judged, or a module of a larger build left out"; tail -40 own.log; fi
+rm -rf "$OWN" own.log ~/.m2/repository/com/acme/harness-sample-commons
 
 # Features wired up halfway, each beside one that only looks like it.
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>|' pom.xml
