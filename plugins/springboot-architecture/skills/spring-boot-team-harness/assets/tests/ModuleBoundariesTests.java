@@ -92,9 +92,10 @@ class ModuleBoundariesTests {
 
     private static final String CYCLE = "Cycle detected:";
 
-    private static final String BREAK_A_CYCLE = "\nLet one of these modules keep its dependency on the other, and turn the "
-            + "other way into an event. An event breaks the cycle only when its type is declared in the module the other "
-            + "one keeps depending on, whichever of them publishes it: the publisher can implement it as an interface";
+    private static final String BREAK_A_CYCLE = "\nPick one dependency in the cycle to remove. An event can replace a call "
+            + "that needs no answer. Its listener depends on the module that declares it, so declare it in a module that "
+            + "doesn't lead back to the listener's, or in the listener's own, as an interface the publisher's record "
+            + "implements";
 
     private static final Set<String> LAYER_NAMES = Set.of("service", "services", "dto", "dtos", "model", "models",
             "domain", "repository", "repositories", "controller", "controllers", "web", "impl", "internal", "util",

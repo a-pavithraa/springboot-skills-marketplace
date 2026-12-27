@@ -2807,7 +2807,7 @@ stock_listener() {  # the event's import, the event
 stock_listener 'import com.acme.shop.orders.OrderPlaced;\n' OrderPlaced
 printf 'package com.acme.shop.orders;\n\npublic record OrderPlaced(String sku) {}\n' > src/main/java/com/acme/shop/orders/OrderPlaced.java
 expect_failure "ModuleBoundariesTests: an event that closes a cycle, and who should declare it" \
-  "An event breaks the cycle only when its type is declared in the module" \
+  "Pick one dependency in the cycle to remove" \
   test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
 stock_listener '' StockTaken
 printf 'package com.acme.shop.catalog;\n\npublic interface StockTaken {\n    String sku();\n}\n' > src/main/java/com/acme/shop/catalog/StockTaken.java
