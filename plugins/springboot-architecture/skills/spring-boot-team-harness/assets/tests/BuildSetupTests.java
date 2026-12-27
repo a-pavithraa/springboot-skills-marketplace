@@ -82,6 +82,12 @@ class BuildSetupTests {
     private static final List<String> OWN_SCHEDULERS = List.of(
             "org.springframework.scheduling.TaskScheduler", "java.util.concurrent.ScheduledExecutorService");
 
+    /** A config file, with its profile. */
+    private static final Pattern CONFIG_FILE = Pattern.compile("application-?(.*)\\.(?:properties|ya?ml)");
+
+    private static final Pattern DEVELOPMENT =
+            Pattern.compile("(?i)(?<![a-z0-9])(?:dev|local|test|e2e|ci(?![a-z]))");
+
     /** A whole-value placeholder, with its default if it has one. */
     private static final Pattern PLACEHOLDER = Pattern.compile("^\\$\\{[^:}]+(?::(.*))?}$");
 
@@ -165,24 +171,18 @@ class BuildSetupTests {
             return List.of();
         }
         List<Problem> problems = new ArrayList<>();
-        for (Path file : configFiles()) {
-            for (PropertySource<?> source : load(file)) {
-                if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
-                    continue;
-                }
-                for (String key : enumerable.getPropertyNames()) {
-                    String canonical = key.toLowerCase().replaceAll("[-_]", "");
-                    String value = String.valueOf(enumerable.getProperty(key)).trim().toLowerCase();
-                    boolean hibernate = (canonical.equals("spring.jpa.hibernate.ddlauto")
-                                    || canonical.equals("spring.jpa.properties.hibernate.hbm2ddl.auto"))
-                            && SCHEMA_FROM_HIBERNATE.contains(value);
-                    boolean generated = canonical.equals("spring.jpa.generateddl") && value.equals("true");
-                    if (hibernate || generated) {
-                        problems.add(new Problem(file, key + "=" + value + "|schema-from-hibernate",
-                                file + ": " + key + "=" + value + " lets Hibernate change the schema, so it "
-                                        + "drifts from the migrations. Write a migration, and set ddl-auto to validate or "
-                                        + "none"));
-                    }
+        for (Config config : configs()) {
+            for (Setting setting : config.settings()) {
+                boolean hibernate = Set.of("spring.jpa.hibernate.ddlauto", "spring.jpa.properties.hibernate.hbm2ddl.auto")
+                                .contains(setting.name())
+                        && setting.decides(SCHEMA_FROM_HIBERNATE::contains);
+                boolean generated = setting.name().equals("spring.jpa.generateddl") && setting.decides("true"::equals);
+                if (hibernate || generated) {
+                    String written = setting.key() + "=" + setting.value().toLowerCase();
+                    problems.add(new Problem(config.file(), written + "|schema-from-hibernate",
+                            config.file() + ": " + written + " lets Hibernate change the schema, so it "
+                                    + "drifts from the migrations. Write a migration, and set ddl-auto to validate or "
+                                    + "none"));
                 }
             }
         }
@@ -210,32 +210,18 @@ class BuildSetupTests {
         boolean pooled = false;
         boolean virtual = false;
         boolean poolIgnored = false;
-        for (Path file : configFiles()) {
-            if (!file.startsWith(Path.of("src/main/resources"))) {
-                continue;
-            }
-            for (PropertySource<?> source : load(file)) {
-                if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
-                    continue;
-                }
-                boolean pooledHere = false;
-                boolean virtualHere = false;
-                for (String key : enumerable.getPropertyNames()) {
-                    String canonical = key.toLowerCase().replaceAll("[-_]", "");
-                    String value = String.valueOf(enumerable.getProperty(key));
-                    pooledHere |= canonical.equals("spring.task.scheduling.pool.size")
-                            && chosen(value, size -> size.matches("\\d+") && Integer.parseInt(size) > 1);
-                    virtualHere |= canonical.equals("spring.threads.virtual.enabled")
-                            && chosen(value, "true"::equalsIgnoreCase)
-                            && Runtime.version().feature() >= 21;
-                }
-                boolean everyProfile = file.getFileName().toString().startsWith("application.")
-                        && !enumerable.containsProperty("spring.config.activate.on-profile");
-                // One profile's virtual threads don't undo the pool the others use.
-                poolIgnored |= virtualHere && (everyProfile || pooledHere);
-                pooled |= pooledHere;
-                virtual |= virtualHere;
-            }
+        for (Config config : productionConfigs()) {
+            boolean pooledHere = config.settings().stream()
+                    .anyMatch(setting -> setting.name().equals("spring.task.scheduling.pool.size")
+                            && setting.allows(size -> size.matches("\\d+") && Integer.parseInt(size) > 1));
+            boolean virtualHere = Runtime.version().feature() >= 21
+                    && config.settings().stream()
+                            .anyMatch(setting -> setting.name().equals("spring.threads.virtual.enabled")
+                                    && setting.allows("true"::equals));
+            // One profile's virtual threads don't undo the pool the others use.
+            poolIgnored |= virtualHere && (config.profile().isEmpty() || pooledHere);
+            pooled |= pooledHere;
+            virtual |= virtualHere;
         }
         List<String> fixedDelay = jobs.stream().filter(Job::fixedDelay).map(Job::name).toList();
         poolIgnored |= virtual && !pooled;
@@ -250,7 +236,8 @@ class BuildSetupTests {
                         : "src/main/java has " + jobs.size() + " @Scheduled jobs ("
                                 + jobs.stream().map(Job::name).collect(Collectors.joining(", "))
                                 + "), and Boot runs them all on one scheduler thread, so one slow job delays the rest. Set "
-                                + "spring.task.scheduling.pool.size to the number of jobs that may run at once"
+                                + "spring.task.scheduling.pool.size (a dev or test profile's doesn't count) to the number of "
+                                + "jobs that may run at once"
                                 + (fixedDelay.size() > 1 || Runtime.version().feature() < 21
                                         ? "" : ", or spring.threads.virtual.enabled=true")));
         assertThat(RuleChoices.unrecorded("BuildSetupTests.scheduledJobsDontShareOneThread", problems)).isEmpty();
@@ -265,7 +252,7 @@ class BuildSetupTests {
         boolean registry = EVENT_REGISTRIES.stream()
                 .anyMatch(name -> ClassUtils.isPresent(name, BuildSetupTests.class.getClassLoader()));
         boolean purged = !registry
-                || completionMode().filter(mode -> chosen(mode, "delete"::equalsIgnoreCase)).isPresent()
+                || completedPublicationsAreDeleted()
                 || MAIN.stream()
                         .flatMap(type -> type.getMethodCallsFromSelf().stream())
                         .anyMatch(call -> call.getTargetOwner().isAssignableTo(COMPLETED_PUBLICATIONS)
@@ -274,27 +261,24 @@ class BuildSetupTests {
                 "spring.modulith.events.completion-mode|publications-kept",
                 "Spring Modulith stores every event publication and keeps the completed ones, so the "
                         + "event_publication table grows with every event the app publishes. Set "
-                        + "spring.modulith.events.completion-mode=delete, or delete old ones on a schedule with "
+                        + "spring.modulith.events.completion-mode=delete (a dev or test profile's doesn't count), or "
+                        + "delete old ones on a schedule with "
                         + "CompletedEventPublications.deletePublicationsOlderThan(...)"));
         assertThat(RuleChoices.unrecorded("BuildSetupTests.completedEventPublicationsAreRemoved", problems)).isEmpty();
     }
 
-    private static Optional<String> completionMode() throws IOException {
-        for (Path file : configFiles()) {
-            if (!file.startsWith(Path.of("src/main/resources"))) {
-                continue;
-            }
-            for (PropertySource<?> source : load(file)) {
-                if (source instanceof EnumerablePropertySource<?> enumerable) {
-                    for (String key : enumerable.getPropertyNames()) {
-                        if (key.toLowerCase().replaceAll("[-_]", "").equals("spring.modulith.events.completionmode")) {
-                            return Optional.of(String.valueOf(enumerable.getProperty(key)).strip());
-                        }
-                    }
+    /** A profile's own mode wins over the base one. */
+    private static boolean completedPublicationsAreDeleted() throws IOException {
+        List<Boolean> base = new ArrayList<>();
+        List<Boolean> profiles = new ArrayList<>();
+        for (Config config : productionConfigs()) {
+            for (Setting setting : config.settings()) {
+                if (setting.name().equals("spring.modulith.events.completionmode")) {
+                    (config.profile().isEmpty() ? base : profiles).add(setting.allows("delete"::equals));
                 }
             }
         }
-        return Optional.empty();
+        return profiles.isEmpty() ? base.contains(true) : !profiles.contains(false);
     }
 
     private record Job(JavaMethod method, JavaAnnotation<?> scheduled) {
@@ -338,18 +322,6 @@ class BuildSetupTests {
                                 .filter(method -> method.isAnnotatedWith("org.springframework.context.annotation.Bean"))
                                 .anyMatch(method -> OWN_SCHEDULERS.stream()
                                         .anyMatch(method.getRawReturnType()::isAssignableTo)));
-    }
-
-    /**
-     * A literal that passes, or a placeholder whose default passes. A placeholder with no default stops the app from
-     * starting until it is set, so someone chose the value.
-     */
-    private static boolean chosen(String value, Predicate<String> enough) {
-        Matcher placeholder = PLACEHOLDER.matcher(value.strip());
-        if (placeholder.matches()) {
-            return placeholder.group(1) == null || enough.test(placeholder.group(1).strip());
-        }
-        return enough.test(value.strip());
     }
 
     @Test
@@ -458,25 +430,19 @@ class BuildSetupTests {
     @Test
     void testsRunTheMigrations() throws IOException {
         List<Problem> problems = new ArrayList<>();
-        for (Path file : hasMigrations() ? configFiles() : List.<Path>of()) {
-            if (!file.startsWith(Path.of("src/test/resources"))) {
+        for (Config config : hasMigrations() ? configs() : List.<Config>of()) {
+            if (!config.file().startsWith(Path.of("src/test/resources"))) {
                 continue;
             }
-            for (PropertySource<?> source : load(file)) {
-                if (!(source instanceof EnumerablePropertySource<?> enumerable)) {
-                    continue;
-                }
-                for (String key : enumerable.getPropertyNames()) {
-                    String canonical = key.toLowerCase().replaceAll("[-_]", "");
-                    String value = String.valueOf(enumerable.getProperty(key)).trim().toLowerCase();
-                    if ((canonical.equals("spring.flyway.enabled") || canonical.equals("spring.liquibase.enabled"))
-                            && value.equals("false")) {
-                        problems.add(new Problem(file, key + "|migrations-off",
-                                file + ": " + key + "=false runs the tests with no migrations while "
-                                        + "production runs them, so the schema the tests pass with is not production's. "
-                                        + "Remove it and let the migrations run on the test database, in a container: "
-                                        + "TestcontainersConfiguration with @ServiceConnection (writing-springboot-tests)"));
-                    }
+            for (Setting setting : config.settings()) {
+                if (Set.of("spring.flyway.enabled", "spring.liquibase.enabled").contains(setting.name())
+                        && setting.decides("false"::equals)) {
+                    problems.add(new Problem(config.file(), setting.key() + "|migrations-off",
+                            config.file() + ": " + setting.key() + "=" + setting.value() + " runs the tests with no "
+                                    + "migrations while production runs them, so the schema the tests pass with is not "
+                                    + "production's. "
+                                    + "Remove it and let the migrations run on the test database, in a container: "
+                                    + "TestcontainersConfiguration with @ServiceConnection (writing-springboot-tests)"));
                 }
             }
         }
@@ -646,25 +612,82 @@ class BuildSetupTests {
         }
     }
 
-    private static List<Path> configFiles() throws IOException {
-        List<Path> files = new ArrayList<>();
+    /** One document of an application*.properties or .yml file, and the profile it needs, empty for every profile. */
+    private record Config(Path file, String profile, List<Setting> settings) {
+
+        /** Whether every alternative of an on-profile expression, or the one profile named, is for development or tests. */
+        boolean developmentOnly() {
+            return Arrays.stream(profile.replaceAll("!\\s*(\\([^)]*\\)|[\\w.-]+)", "").split("[|,]"))
+                    .allMatch(choice -> DEVELOPMENT.matcher(choice).find());
+        }
+    }
+
+    /** A setting as the file writes it, with its key's relaxed name. */
+    private record Setting(String key, String value) {
+
+        String name() {
+            return key.toLowerCase().replaceAll("[-_]", "");
+        }
+
+        /** Whether the literal, or the placeholder's default, is one of these. */
+        boolean decides(Predicate<String> these) {
+            return decided().filter(these).isPresent();
+        }
+
+        /** Also true for a placeholder with no default: the app doesn't start until it is set, so someone chose it. */
+        boolean allows(Predicate<String> these) {
+            return decided().filter(these.negate()).isEmpty();
+        }
+
+        private Optional<String> decided() {
+            Matcher placeholder = PLACEHOLDER.matcher(value);
+            return Optional.ofNullable(placeholder.matches() ? placeholder.group(1) : value)
+                    .map(decided -> decided.strip().toLowerCase());
+        }
+    }
+
+    /** The settings production may run with: in src/main, and not only for a development or test profile. */
+    private static List<Config> productionConfigs() throws IOException {
+        return configs().stream()
+                .filter(config -> config.file().startsWith(Path.of("src/main/resources")) && !config.developmentOnly())
+                .toList();
+    }
+
+    private static List<Config> configs() throws IOException {
+        List<Config> configs = new ArrayList<>();
         for (Path resources : List.of(Path.of("src/main/resources"), Path.of("src/test/resources"))) {
             if (!Files.isDirectory(resources)) {
                 continue;
             }
             try (Stream<Path> found = Files.list(resources)) {
-                found.filter(path -> path.getFileName().toString().matches("application.*\\.(properties|ya?ml)"))
-                        .forEach(files::add);
+                for (Path file : found.filter(path -> CONFIG_FILE.matcher(path.getFileName().toString()).matches())
+                        .toList()) {
+                    configs.addAll(load(file));
+                }
             }
         }
-        return files;
+        return configs;
     }
 
-    private static List<PropertySource<?>> load(Path file) throws IOException {
+    private static List<Config> load(Path file) throws IOException {
         String name = file.getFileName().toString();
         PropertySourceLoader loader =
                 name.endsWith(".properties") ? new PropertiesPropertySourceLoader() : new YamlPropertySourceLoader();
-        return loader.load(name, new FileSystemResource(file));
+        List<Config> configs = new ArrayList<>();
+        for (PropertySource<?> source : loader.load(name, new FileSystemResource(file))) {
+            if (source instanceof EnumerablePropertySource<?> enumerable) {
+                List<Setting> settings = Arrays.stream(enumerable.getPropertyNames())
+                        .map(key -> new Setting(key, String.valueOf(enumerable.getProperty(key)).strip()))
+                        .toList();
+                String onProfile = settings.stream()
+                        .filter(setting -> setting.name().startsWith("spring.config.activate.onprofile"))
+                        .map(Setting::value)
+                        .collect(Collectors.joining(","));
+                configs.add(new Config(file, onProfile.isEmpty()
+                        ? CONFIG_FILE.matcher(name).replaceFirst("$1") : onProfile, settings));
+            }
+        }
+        return configs;
     }
 
     private static String read(Path path) {
