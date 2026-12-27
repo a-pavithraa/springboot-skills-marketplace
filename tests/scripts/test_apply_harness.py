@@ -1712,12 +1712,14 @@ class ApplyHarnessTests(unittest.TestCase):
                 self.assertEqual(before, (root / "pom.xml").read_text(encoding="utf-8"), "nothing was changed")
         self.assertEqual(0, self.run_script(root, "--no-modules").returncode)
         self.assertEqual(0, self.run_script(self.project(bom.format("1.4.2"))).returncode)
+        raised = bom.replace("modulith.version>", "spring-modulith.version>").format("${spring-modulith.version}")
+        self.assertEqual(0, self.run_script(self.project(raised)).returncode, "the harness raises this property itself")
         gradle = self.project(STANDARD, {
             "build.gradle": 'plugins { id "org.springframework.boot" version "3.3.1" }\n'
                             'dependencies { implementation platform("org.springframework.modulith:spring-modulith-bom:1.2.1") }\n',
             "settings.gradle": "", "gradlew": ""})
         (gradle / "pom.xml").unlink()
-        self.assertIn("Spring Modulith 1.2.1", self.run_script(gradle).stderr)
+        self.assertEqual(0, self.run_script(gradle).returncode, "the harness's newer test platform wins")
 
     def test_unmanaged_versions_follow_the_boot_line(self):
         root = self.project(STANDARD)

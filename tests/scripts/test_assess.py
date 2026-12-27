@@ -364,6 +364,9 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(1, len(self.background_findings()), "another module's test can prove another listener")
         write(self.root, {path.format("orders"): scenario.replace("Scenario scenario", "Publisher scenario")})
         self.assertEqual(1, len(self.background_findings()), "naming the event without waiting for its effect proves nothing")
+        write(self.root, {path.format("orders"): scenario.replace("new OrderPlaced", "new Restocked")
+                          + "class Other { OrderPlaced unrelated; }"})
+        self.assertEqual(1, len(self.background_findings()), "the test publishes another event")
         write(self.root, {path.format("orders"): scenario})
         self.assertEqual([], self.background_findings())
 
@@ -375,7 +378,8 @@ class SignalTests(unittest.TestCase):
                 write(root, {"src/main/java/com/acme/shop/App.java": f"package com.acme.shop;\n\n{name}\nclass App {{}}\n"})
                 self.assertEqual("com.acme.shop", assess.base_package(root))
                 self.assertEqual(("com.acme.shop", "App"), assess.find_application(root))
-        write(root, {"src/main/java/com/acme/shop/App.java": "package com.acme.shop;\n\n@Modulithic\nclass App {}\n"})
+        write(root, {"src/main/java/com/acme/shop/App.java": "package com.acme.shop;\n\n/**\n * Found by @Modulith.\n */\n"
+                                                             "// see @SpringBootApplication\n@Modulithic\nclass App {}\n"})
         self.assertRaises(SystemExit, assess.base_package, root)
 
     def test_a_method_with_two_background_annotations_is_one_signal(self):
@@ -871,10 +875,15 @@ class SignalTests(unittest.TestCase):
                 }
 
                 @Test
-                void onlyPublishes(Scenario scenario) { scenario.publish(event); }
+                void waitsForAnEvent(Scenario scenario) {
+                    scenario.publish(event).andWaitForEventOfType(Done.class).toArrive();
+                }
+
+                @Test
+                void neverRuns(Scenario scenario) { scenario.publish(event).andWaitForEventOfType(Done.class); }
             }
             """})
-        self.assertEqual(["OrderTests.onlyPublishes()"], self.unasserted())
+        self.assertEqual(["OrderTests.neverRuns()"], self.unasserted())
 
     def test_an_assertion_belongs_to_the_test_that_makes_it(self):
         write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java": """\

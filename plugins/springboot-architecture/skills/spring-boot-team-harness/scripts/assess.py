@@ -1572,9 +1572,11 @@ def nullaway_preview(target: Path) -> dict | None:
         return None
 
 
+# The event a test publishes: OrderPlaced in publish(new Orders.OrderPlaced(
+PUBLISHED = re.compile(r"\.publish\w*\s*\(\s*(?:\(\)\s*->\s*)?new\s+(?:\w+\.)*(\w+)")
 # An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too, as is a Modulith Scenario's wait.
 ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|should\w*|StepVerifier|await)\s*\(|"
-                     r"\.check\s*\(|\bassert\s+[^\s(]|\.and(?:WaitFor|Verify|Expect)\w*\s*\(")
+                     r"\.check\s*\(|\bassert\s+[^\s(]|\.(?:andWaitForStateChange|andVerify\w*|toArrive\w*)\s*\(")
 EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
 # Between a method's parentheses, with an annotation's own: @Header(KafkaHeaders.RECEIVED_KEY) String key.
@@ -1802,7 +1804,7 @@ def async_signals(project: Path, base: str) -> list[dict]:
     """A finding for each method that runs later (on another thread, a schedule or a broker's delivery) in a class no
     test refers to once comments, strings and imports are left out. It starts a review: a workflow test can prove the
     outcome without naming the class, and a test that names it can prove nothing. A Scenario test of the listener's
-    module that names its event counts: it publishes the event and waits for what the listener does."""
+    module that publishes its event counts: it waits for what the listener does."""
     tests = project / "src" / "test" / "java"
     words, published = set(), defaultdict(set)
     for source in (tests.rglob("*.java") if tests.is_dir() else []):
@@ -1810,7 +1812,7 @@ def async_signals(project: Path, base: str) -> list[dict]:
         named = set(re.findall(r"\w+", re.sub(r"^\s*import\s[^;]*;", " ", code, flags=re.M)))
         words |= named
         if "Scenario" in named:
-            published[module_of_path(source, project, base)] |= named
+            published[module_of_path(source, project, base)] |= set(PUBLISHED.findall(code))
     findings = []
     for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
         module = module_of_path(source, project, base)
@@ -1826,7 +1828,7 @@ def async_signals(project: Path, base: str) -> list[dict]:
                 runs.setdefault((method.start(1), method.group(1), parameter_types(code[method.end(1):])), []).append("@" + match.group(1))
         names = Counter(name for _, name, _ in runs)
         for (at, name, types), annotations in runs.items():
-            if (events := set(re.findall(r"\w+", types))) and events <= published[module]:
+            if types[1:-1].rpartition(".")[2] in published[module]:
                 continue
             found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
                            f"{source.stem}.{name}{types} runs {annotations[0]}")

@@ -604,14 +604,16 @@ def boot_version_of(declared: str, gradle: bool) -> str:
     return "" if "$" in version else version
 
 
-def modulith_version_of(declared: str, gradle: bool) -> str:
-    """The Spring Modulith version of the BOM the build imports, or "" when it can't be read from it."""
-    if gradle:
-        return gradle_value(declared, (r"spring-modulith-bom:([\d][\w.-]*)",), "")
-    pom = re.sub(r"<!--.*?-->", "", declared, flags=re.S)
-    version = pom_value(pom, r"<artifactId>spring-modulith-bom</artifactId>\s*<version>([^<]+)</version>", "").strip()
+def modulith_pin(poms: str) -> str:
+    """The Spring Modulith version these poms import where the harness can't raise it, or "". It raises the property
+    spring-modulith.version; on Gradle its own newer test platform wins."""
+    poms = re.sub(r"<!--.*?-->", "", poms, flags=re.S)
+    managed = next((block for block in re.findall(r"<dependency>(.*?)</dependency>", poms, re.S)
+                    if "<artifactId>spring-modulith-bom</artifactId>" in block), "")
+    version = pom_value(managed, r"<version>([^<]+)</version>", "").strip()
     if prop := re.fullmatch(r"\$\{([\w.-]+)\}", version):
-        version = pom_value(pom, rf"<{re.escape(prop[1])}>([^<$]+)</{re.escape(prop[1])}>", "")
+        version = "" if prop[1] == "spring-modulith.version" else pom_value(
+            poms, rf"<{re.escape(prop[1])}>([^<$]+)</{re.escape(prop[1])}>", "")
     return "" if "$" in version else version
 
 
@@ -685,8 +687,8 @@ def repository_root(project: Path) -> Path:
     return root if project.is_relative_to(root) else project
 
 
-# @Modulith is Spring Modulith's @SpringBootApplication.
-APPLICATION = re.compile(r"@(?:[\w.]+\.)?(?:SpringBootApplication|Modulith)\b")
+# @Modulith is Spring Modulith's @SpringBootApplication. A line that has a * or / before it is a comment.
+APPLICATION = re.compile(r"(?m)^[^*/\n]*@(?:[\w.]+\.)?(?:SpringBootApplication|Modulith)\b")
 
 
 def find_application(project: Path) -> tuple[str, str]:
@@ -1710,7 +1712,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if modules and not app_class:
         sys.exit("ERROR: no @SpringBootApplication or @Modulith class under src/main/java, and the module boundary test starts "
                  "from it. Add one, or rerun with --no-modules.")
-    older = modulith_version_of(declared if gradle else "\n".join(with_parents(project)), gradle) if modules else ""
+    older = modulith_pin("\n".join(with_parents(project))) if modules and not gradle else ""
     if older and version_key(older) < (1, 4):
         sys.exit(f"ERROR: the build uses Spring Modulith {older}, and the module boundary test needs 1.4 or later. Raise "
                  "spring-modulith-bom, or rerun with --no-modules.")
