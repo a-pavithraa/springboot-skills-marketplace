@@ -109,6 +109,17 @@ function playwright() {
     check(ticked !== await page.locator('#part-design').isChecked(), 'a part\'s name ticks its box');
     await page.locator('label[for="part-design"]').click();
   }
+  // A team's file can hold a level its rule doesn't offer: the tab still draws.
+  const odd = await browser.newPage();
+  odd.on('pageerror', e => errors.push(e.message));
+  await odd.route(url.split('#')[0], async route => {
+    const body = served ? await (await route.fetch()).text() : require('fs').readFileSync(path.resolve(target), 'utf8');
+    await route.fulfill({ contentType: 'text/html', body: body.replace(/("LogLeakCheck\.credential": \{"level": )"error"/, '$1"new-only"') });
+  });
+  await odd.goto(base + '#apply');
+  check(!(await odd.locator('#apply-command').count()) || (await odd.locator('#apply-command').textContent()).includes('apply_harness.py'),
+    'a level the rule does not offer leaves the command in place');
+  await odd.close();
   // How strict each rule is: a level changes what applying does, and the lines to save say so.
   if (await page.locator('tr[data-rule]').count()) {
     const impact = () => page.locator('#impact').innerText();

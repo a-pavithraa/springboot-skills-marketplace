@@ -1423,6 +1423,7 @@ class RuleRowsTests(unittest.TestCase):
         clock = setup.split(f'<tr data-rule="{self.CLOCK}">')[1].split("</tr>")[0]
         self.assertIn('<option value="error">Error</option><option value="new-only">New only</option><option value="warn" selected>Warn</option>', clock)
         self.assertIn("Q1 &lt;soon&gt;", clock)
+        self.assertEqual(1, setup.count("<th scope=col>Reason</th>"), "only the part with a reason has the column")
         leak = setup.split('<tr data-rule="LogLeakCheck.credential">')[1].split("</tr>")[0]
         self.assertIn("Not run", leak)
         self.assertNotIn("new-only", leak, "it keeps no record")
@@ -2300,7 +2301,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn(f'data-about="{cause}"', page)
             self.assertNotIn('<li id="f-a1"', page)
             self.assertIn('apply_harness.py', page)
-            self.assertIn("No agent has reviewed this yet", page)
+            self.assertNotIn('id="checked"', page, "no empty section")
             self.assertIn("Worst harm first, until the agent ranks them.", page)
             self.assertIn("<b>0 of 1</b>", page)
             unbuilt = assess.render({**report, "build_note": "no build wrapper", "build_warning": ""})
@@ -2396,7 +2397,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertNotIn(f'id="chk-{cause}"', page)
             self.assertIn('<p class="small">Shown above: <a href="#fix-card-1">Fix 1</a>.</p>', page)
             self.assertEqual(1, page.count('<details class="conclusion">'))
-            self.assertNotIn("<h2>Reviewer conclusions</h2>", page)
+            self.assertNotIn("<h2>What the agent concluded</h2>", page)
             self.assertIn('<details class="conclusion"><summary>Orders can&#x27;t be tested at a set time</summary>', page)
             self.assertIn('<code>src/A.java</code>', page)
             self.assertIn('"STARTERS": ["Where else is the clock read?"]', page)
@@ -2563,7 +2564,6 @@ class FoundProblemTests(unittest.TestCase):
         both = [{"title": title, "seen": "s", "why": "w", "evidence": evidence} for title, evidence in (
             ("About one", ["D-1", "src/A.java"]), ("About two", ["D-1", self.cause]))]
         page = self.page({**self.conclusions([self.problem("D-1")], ["D-1"]), "conclusions": both})
-        self.assertNotIn("No agent has reviewed this yet", page)
         top, below = page.split("<h2>What the agent concluded</h2>")
         self.assertIn("About one", top)
         self.assertIn("About two", below)
@@ -3024,11 +3024,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<h3 id="tests-wrong">Tests that may not catch a bug</h3>', page)
         self.assertNotIn('data-search="test-without-assertion">Show causes', page)
         # The units once: gates and signals add up to the findings, grouped into causes, none reviewed yet.
-        self.assertIn('<p class="status"><b>Not reviewed by an agent yet.</b> <a href="#causes?review=open">See the causes</a>. '
+        self.assertIn('<p class="status">Agent review: no cause checked. <a href="#causes?review=open">2 not checked yet</a>. '
                       '<span class="small">4 findings in 2 causes: 3 from the build&#x27;s rules, 1 read from the code.'
                       '</span></p>', page)
         self.assertNotIn('review=bug', page.split('<main')[0])
-        self.assertIn("<h3>No agent has reviewed this yet</h3>", page)
+        self.assertNotIn('id="checked"', page)
         self.assertIn('Part not assessed: observability', assess.render({**report, "boot_version": "3.5.0"}))
         # A second type reached into makes a second cause of the same rule: the two fold into one line.
         more = findings + [{**findings[0], "id": "m9", "detail": findings[0]["detail"].replace("Audit", "Billing")}]

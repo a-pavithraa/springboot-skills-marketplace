@@ -1171,7 +1171,7 @@ def level_table(rows: list[dict], catalog: dict, area: str) -> str:
         rank = {"error": 0, "new-only": 3, "warn": 4 if row["reason"] else 2}[row["level"]]
         return rank, -row["found"], row["rule"]
 
-    shown, reasons = "", any(row["reason"] for row in rows)
+    shown, reasons = "", any(row["reason"] for row in rows if rule_part(row["rule"]) == area)
     for row in sorted((row for row in rows if rule_part(row["rule"]) == area), key=attention):
         rule = html.escape(row["rule"])
         kind = row["rule"].partition(".")[2].replace("-", " ").replace("jwt", "JWT")
@@ -3251,14 +3251,13 @@ border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transfo
 details:is(.conclusion,.checked-item)>summary{position:relative;padding-left:24px}
 details:is(.conclusion,.checked-item)>summary::before{position:absolute;left:2px;top:.45em;margin:0}
 details:is(.levels,.conclusion,.checked-item)[open]>summary::before{transform:rotate(45deg)}
-.unreviewed{padding:16px 20px;margin:0 0 16px}.unreviewed h3{margin:0 0 4px}.unreviewed .cmd{margin:12px 0 0}
 .summary td.num .small{white-space:nowrap}
 .extras label{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px;cursor:pointer}
 .extras input{width:16px;height:16px;margin:3px 0 0}.extras li{margin:0 0 12px}.extras .small{display:block;max-width:80ch}
 .cmd.stays{position:sticky;bottom:12px;z-index:4;background:var(--paper);border-color:var(--line-strong);border-radius:12px;
 padding:10px 10px 10px 14px;box-shadow:0 6px 20px rgba(16,24,40,.12)}
 .cmd.stays>div{flex:1;min-width:0}.cmd.stays p{margin:0 0 2px;color:var(--ink);font-weight:550;max-width:none}
-.cmd.stays code{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+.cmd.stays code{display:block;white-space:nowrap;overflow-x:auto;scrollbar-width:thin;color:var(--muted)}
 #apply :is(input,select,summary,a){scroll-margin-bottom:110px}
 @media(max-width:900px){.cols{grid-template-columns:1fr}}
 @media(max-width:760px){.wrap{padding:0 16px} .read{grid-template-columns:1fr}
@@ -3338,14 +3337,14 @@ document.documentElement.classList.add('js');
   // What a level makes of what a rule found, in the words of the table.
   function does(rule, level) {
     const {found, ran, recorded, reason} = LEVELS[rule];
-    if (!found) return ran ? 'Passes' : rule.startsWith('LogLeakCheck.') ? 'Checked whenever your test suite runs, which this assessment doesn’t do' : 'Unknown: it didn’t run';
+    if (!found) return ran ? 'Passes' : rule.startsWith('LogLeakCheck.') ? 'Checked whenever your test suite runs; not measured here' : 'Unknown: it didn’t run';
     if (level === 'error') return 'Fails until ' + (found === 1 ? 'it is' : 'all ' + found + ' are') + ' fixed';
     if (level === 'warn') return reason && level === LEVELS[rule].level ? 'Accepted: one line in the build' : 'Reported, for the team to decide';
     // Counts can't tell an old violation from a new one in its place, so this promises nothing.
     return recorded === null ? 'Saves ' + found + ' in the baseline' : 'Fails on any that the baseline’s ' + recorded + ' don’t cover';
   }
   const installs = rule => LEVELS[rule].always || boxes.some(box => box.checked && box.value === LEVELS[rule].part);
-  const named = (select, level) => [...select.options].find(option => option.value === level).text;
+  const named = (select, level) => ([...select.options].find(option => option.value === level) || {text: level}).text;
   const label = area => area[0].toUpperCase() + area.slice(1).replace('-', ' ');
   function drawLevels() {
     const show = $('level-filter') ? $('level-filter').value : '';
@@ -3438,7 +3437,7 @@ document.documentElement.classList.add('js');
     $('apply-copy').disabled = !chosen.length;
     const toSave = $('choices') && !$('choices').hidden;
     $('apply-now').textContent = !chosen.length ? 'No part ticked' : chosen.length + ' of ' + boxes.length + ' parts'
-      + (APPLY.built === false ? '' : ' · ' + frozen + ' saved in the baseline · ' + (fix ? fix + ' to fix first' : 'nothing to fix first'))
+      + (APPLY.built === false ? '' : (APPLY.replace ? '' : ' · ' + frozen + ' saved in the baseline') + ' · ' + (fix ? fix + ' to fix first' : 'nothing to fix first'))
       + (toSave ? ' · save the lines above first' : '');
   }
   [...boxes, ...selects.values(), ...extras, ...document.querySelectorAll('#level-filter')].forEach(control =>
@@ -4707,15 +4706,13 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         + ((f", {read_bugs} of them" if read_bugs < bugs else ",") + " found during code review." if read_bugs else ".") if bugs else "",
         f'{others} other {"problem" if others == 1 else "problems"} <a href="#checked">found during code review</a>.'
         if others else ""))) + "</p>"
-    if checked_count:
-        status = (f'<p class="status">Agent review: {checked_count} of {len(grouped)} causes checked: '
-                  + " · ".join(f'<a href="#checked-{key}">{status_part(key, label)}</a>'
-                               for key, label in verdict_groups if checked_by[key])
-                  + (f'. <a href="#causes?review=open">{still_open} not checked yet</a>.' if still_open else ".")
-                  + f' <span class="small">{html.escape(found_line)}</span></p>')
-    else:
-        status = ('<p class="status"><b>Not reviewed by an agent yet.</b> <a href="#causes?review=open">See the causes</a>. '
-                  f'<span class="small">{html.escape(found_line)}</span></p>')
+    verdicts = " · ".join(f'<a href="#checked-{key}">{status_part(key, label)}</a>'
+                          for key, label in verdict_groups if checked_by[key])
+    status = (f'<p class="status">Agent review: '
+              + (f"{checked_count} of {len(grouped)} causes checked" if checked_count else "no cause checked")
+              + (f": {verdicts}" if verdicts else "")
+              + (f'. <a href="#causes?review=open">{still_open} not checked yet</a>.' if still_open else ".")
+              + f' <span class="small">{html.escape(found_line)}</span></p>')
     status = found_status + status
     since, progress_body = report.get("progress"), ""
     if since:
@@ -4854,7 +4851,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                       '<code>warn</code>, add your reason: without one it stays an open question.</p>'
                       '<div class="cmd"><code id="choice-lines"></code><button class="primary" type="button" '
                       'data-copy="choice-lines">Copy choices</button></div></div>'
-                      '<div class="cmd stays"><div><p class="small" id="apply-now"></p><code id="apply-command"></code></div>'
+                      '<div class="cmd stays"><div><p class="small" id="apply-now"></p><code id="apply-command" tabindex="0"></code></div>'
                       '<button class="primary" type="button" data-copy="apply-command" id="apply-copy">Copy command</button></div>')
     limits = ((f'<div class="limits"><h3>Not checked in this run</h3><ul>'
                + "".join(f"<li>{inline(line)}</li>" for line in skipped) + "</ul></div>" if skipped else "")
@@ -4862,15 +4859,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                  + "".join(f"<li>{inline(line)}</li>" for line in todo) + "</ol></div>" if todo else ""))
     blind_body = (f'{limits}<div class="read">{read}<div class="bars">{bar_html}</div></div>'
                   f'<table><tbody>{blind_rows}</tbody></table>{build_output}')
-    unreviewed = "" if checked_html or conclusions else (
-        '<div class="card unreviewed"><h3>No agent has reviewed this yet</h3><p>Below is only what the tools found. No cause '
-        'has been checked against the code, so some may not matter here. Ask your agent for its verdicts and reasons:</p>'
-        '<div class="cmd"><code id="ask-review">Read the code behind the causes in '
-        f'{html.escape(str(report.get("report_path", "report.json")))}, write conclusions.json with a verdict and a reason for '
-        'each, and render the page again.</code><button class="primary" type="button" data-copy="ask-review">Copy prompt</button>'
-        '</div></div>')
     heading = "<h2>What the agent concluded</h2>" if verdict or blocks else ""
-    start_body = (f'{unreviewed}{fixes}{progress_body}'
+    start_body = (f'{fixes}{progress_body}'
                   + (f'<div class="brief">{heading}{concluded}</div>' if conclusions else "")
                   + ('<h2 id="checked">What the agent checked</h2><p class="lead">Each cause the agent read the code '
                      'behind, in its words. Open one for what it read, what a run proved, and the command that hands it to '
