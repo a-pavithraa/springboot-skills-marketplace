@@ -2225,6 +2225,12 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             passed = False
             lines.append(f"INCONCLUSIVE {item_id} NullAway: the build now checks only @NullMarked code, and this isn't")
             continue
+        if item["rule"] == "test-depends-on-order" and not all(was_checked(report, finding) for finding in gone):
+            seeds = {seed for finding in gone for seed in re.findall(r"\(seed (\d+)\)", finding["detail"])}
+            passed = False
+            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: the tests didn't run in that order; check again with "
+                         f"--random-order {' or '.join(sorted(seeds))}")
+            continue
         silenced = [finding for finding in gone if switched_off(finding, report, previous)]
         passed &= not silenced
         lines += [f"FAIL {item_id} {item['rule']}: switched off in the code, not fixed: {finding['detail']}" for finding in silenced]
@@ -2271,7 +2277,8 @@ def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
     for source in filter(Path.is_file, (project / "src").rglob("*.java")):
         text = JAVA_COMMENT.sub(lambda part: "" if part[0].startswith("/") else part[0],
                                 source.read_text(encoding="utf-8", errors="replace"))
-        marks = Counter(name for listed in re.findall(r"@SuppressWarnings\s*\(([^)]*)\)", text)
+        # NullAway.Init switches off NullAway's check of uninitialized fields.
+        marks = Counter(name.removesuffix(".Init") for listed in re.findall(r"@SuppressWarnings\s*\(([^)]*)\)", text)
                         for name in re.findall(r'"([^"\n]+)"', listed))
         marks["NullAway"] += len(re.findall(r"@(?:[\w.]+\.)?NullUnmarked\b", text))
         if +marks:
@@ -2279,16 +2286,34 @@ def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
     return found
 
 
+def silenced_before(project: Path, previous: dict) -> dict[str, dict[str, int]]:
+    """The marks at an earlier report's commit. A report from before it listed them has them read there, when the
+    repository still has that commit."""
+    rev = previous.get("revision", "")
+    if "silenced" in previous or not rev or run(["git", "cat-file", "-e", rev + "^{commit}"], project).returncode != 0:
+        return previous.get("silenced", {})
+    with snapshot(project, rev) as then:
+        return silenced_checks(then)
+
+
 def null_marked(project: Path) -> list[str] | None:
     """The @NullMarked files when the project's build has NullAway check only those; None when it checks everything, as
     the assessment does where the build has no NullAway."""
     tool, build_file = build_of(project)
     script = project / GRADLE_SCRIPT
-    marked = (gradle_nullaway_mode(script.read_text(encoding="utf-8")) if script.is_file() else "all") if tool == "gradle" \
-        else nullaway_mode(build_file.read_text(encoding="utf-8"))
-    return None if marked == "all" else sorted(
+    if tool == "gradle":
+        declared = gradle_declared(project, build_file) + (script.read_text(encoding="utf-8") if script.is_file() else "")
+        mode = "all"
+    else:
+        declared = re.sub(r"<!--.*?-->", "", build_file.read_text(encoding="utf-8"), flags=re.S)
+        mode = nullaway_mode(build_file.read_text(encoding="utf-8"))
+    # The harness's setting or the team's own: -XepOpt:NullAway:OnlyNullMarked=true, or an option("...", "true").
+    if mode == "all" and not re.search(r"NullAway:OnlyNullMarked\W+true\b", declared):
+        return None
+    marked = sorted(
         source.relative_to(project).as_posix() for source in filter(Path.is_file, (project / "src").rglob("*.java"))
         if re.search(r"@(?:[\w.]+\.)?NullMarked\b", java_code(source.read_text(encoding="utf-8", errors="replace"))))
+    return None if any(path.endswith("/module-info.java") for path in marked) else marked
 
 
 def file_and_package(finding: dict) -> tuple[str, ...]:
@@ -4995,6 +5020,7 @@ def main():
               "signals": sorted(rule for rule in FIXED_RULES if rule not in ("NullAway", "ErrorProne", REMOTE_CALLS)
                                 and not rule.startswith("ModuleBoundariesTests."))}
     if previous:
+        previous["silenced"] = silenced_before(project, previous)
         report["progress"] = progress(report, previous, run(["git", "ls-tree", "-r", "--name-only", rev], project).stdout.splitlines())
 
     out.mkdir(parents=True, exist_ok=True)

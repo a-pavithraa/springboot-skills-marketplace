@@ -1939,6 +1939,40 @@ class ProgressTests(unittest.TestCase):
                 self.assertFalse(passed)
                 self.assertTrue(all(line.startswith(said) for line in lines), lines)
 
+    def test_an_order_dependent_test_is_confirmed_only_by_the_same_order(self):
+        failing = {**finding("test-depends-on-order", "orders", 1, "signal"), "detail": "A.java:1: A.b() fails in random order (seed 7), passes"}
+        before = self.report([failing], test_contexts={"random_order": {"seed": 7}})
+        item = before["work_items"][0]["id"]
+        passed, lines = assess.check(self.report([]), before, [item])
+        self.assertFalse(passed)
+        self.assertIn("--random-order 7", lines[0])
+        self.assertTrue(assess.check(self.report([], test_contexts={"random_order": {"seed": 7}}), before, [item])[0])
+
+    def test_the_teams_own_setting_for_marked_code_only_is_read(self):
+        root = Path(tempfile.mkdtemp())
+        option = "-Xplugin:ErrorProne -XepOpt:NullAway:OnlyNullMarked=true"
+        write(root, {"pom.xml": f"<project><arg>{option}</arg></project>", "src/main/java/com/acme/A.java": "@NullMarked class A {}\n"})
+        self.assertEqual(["src/main/java/com/acme/A.java"], assess.null_marked(root))
+        write(root, {"src/main/java/module-info.java": "@NullMarked module shop {}\n"})
+        self.assertIsNone(assess.null_marked(root), "a marked module covers everything in it")
+        write(root, {"pom.xml": f"<project><!-- {option} --></project>", "src/main/java/module-info.java": "module shop {}\n"})
+        self.assertIsNone(assess.null_marked(root))
+        gradle = Path(tempfile.mkdtemp())
+        write(gradle, {"build.gradle.kts": 'option("NullAway:OnlyNullMarked", "true")\n'})
+        self.assertEqual([], assess.null_marked(gradle))
+
+    def test_the_marks_of_an_older_report_are_read_from_its_commit(self):
+        root = Path(tempfile.mkdtemp())
+        path = "src/main/java/com/acme/shop/orders/Desk.java"
+        write(root, {path: "@SuppressWarnings(\"NullAway.Init\") class Desk {}\n"})
+        for command in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "old"]):
+            subprocess.run(["git", *command], cwd=root, check=True, capture_output=True)
+        rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+        self.assertEqual({path: {"NullAway": 1}}, assess.silenced_before(root, {"revision": rev}))
+        self.assertEqual({}, assess.silenced_before(root, {"revision": "0" * 40}))
+        self.assertEqual({}, assess.silenced_before(root, {}))
+        self.assertEqual({"A": {}}, assess.silenced_before(root, {"revision": rev, "silenced": {"A": {}}}))
+
     def test_the_same_problem_in_another_class_of_that_name_is_new_when_the_first_class_is_still_there(self):
         def reads(package: str) -> dict:
             return {**finding(self.CLOCK, package, 1), "detail": f"Method <com.acme.shop.{package}.Desk.now()> calls method <java.time.Instant.now()>"}

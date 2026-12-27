@@ -27,7 +27,7 @@ With `--against <report.json>`, `progress` in `report.json` compares the two. Th
 | fixed or removed | gone, its check ran again, and the code has no new `@NullUnmarked` or `@SuppressWarnings` against it. A check turned off in the build file isn't noticed |
 | accepted in the code | gone because the code now has `@NullUnmarked` or a `@SuppressWarnings` that names the check |
 | saved in the baseline | the project's records hold more older problems than before, so the build lets more through. They are still there, and counted there too |
-| not checked this time | gone, but its check didn't run: a failed or skipped build, a build without NullAway, another random order, no `--judge jev`, or NullAway now checks only `@NullMarked` code |
+| not checked this time | gone, but its check didn't run: a failed or skipped build, a build whose Java is too old for NullAway, another random order, no `--judge jev`, or NullAway now checks only `@NullMarked` code |
 | new | not there before, though its check ran |
 | not known to be checked before | not there before, but nobody looked, or the earlier report doesn't say: a rule from a newer harness, or an earlier build that failed |
 | loosened | the team set a weaker level, or the rule is no longer in the build. Adopting the harness loosens nothing |
