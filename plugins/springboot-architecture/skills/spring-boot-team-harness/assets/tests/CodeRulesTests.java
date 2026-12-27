@@ -142,6 +142,14 @@ class CodeRulesTests {
     private static final List<String> REMOTE_CLIENT_PACKAGES = List.of(
             "org.springframework.web.client", "org.springframework.web.reactive.function.client", "java.net.http");
 
+    /**
+     * Calls on types in those packages that never wait for the network. The JDK's client can: closing it waits for
+     * running requests, a WebSocket's builder connects, and an answer's body may still be on its way.
+     */
+    private static final Pattern SENDS_NOTHING = Pattern.compile(
+            "java\\.net\\.http\\.(HttpRequest.*|HttpClient\\$Builder\\..*|HttpClient\\.new\\w+|HttpResponse(?!\\.body$).*)"
+                    + "|(?!java\\.net\\.http\\.).*(Builder\\.\\w+|\\.(builder|create|close))");
+
     /** Calls on other libraries' clients that wait for an answer: the client, and the names of its methods. */
     private static final Map<String, Pattern> WAITING_CLIENTS = Map.of(
             "okhttp3.Call", Pattern.compile("execute"),
@@ -2020,7 +2028,7 @@ class CodeRulesTests {
 
     private static boolean waitsForAnotherSystem(JavaMethodCall call) {
         JavaClass owner = call.getTargetOwner();
-        return (remote(call) && !call.getName().equals("sendAsync"))
+        return (remote(call) && !(owner.getPackageName().equals("java.net.http") && call.getName().equals("sendAsync")))
                 || owner.isMetaAnnotatedWith("org.springframework.cloud.openfeign.FeignClient")
                 || WAITING_CLIENTS.entrySet().stream().anyMatch(client -> owner.isAssignableTo(client.getKey())
                         && client.getValue().matcher(call.getName()).matches());
@@ -2082,13 +2090,10 @@ class CodeRulesTests {
                         .isPresent();
     }
 
-    /** The clients' packages also hold requests, builders and exceptions, and making or closing a client sends nothing. */
     private static boolean maySend(JavaMethodCall call) {
         JavaClass owner = call.getTargetOwner();
-        return !Set.of("builder", "create", "close").contains(call.getName())
-                && !owner.getSimpleName().endsWith("Builder")
-                && !owner.isAssignableTo(Throwable.class)
-                && (!owner.getPackageName().equals("java.net.http") || call.getName().startsWith("send"));
+        return !owner.isAssignableTo(Throwable.class)
+                && !SENDS_NOTHING.matcher(owner.getName() + "." + call.getName()).matches();
     }
 
     private static Set<JavaMethod> remoteCallers() {

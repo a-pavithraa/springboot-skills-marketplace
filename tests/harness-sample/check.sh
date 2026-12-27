@@ -191,8 +191,11 @@ JAVA
 cat > src/main/java/com/acme/shop/orders/Tracking.java <<'JAVA'
 package com.acme.shop.orders;
 
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -224,6 +227,14 @@ public class Tracking {
 
     public void open(Parcels parcels) {
         parcels.create();
+    }
+
+    public InputStream read(HttpResponse<InputStream> answer) {
+        return answer.body();
+    }
+
+    public WebSocket listen(WebSocket.Builder builder, WebSocket.Listener listener) {
+        return builder.buildAsync(URI.create("wss://carrier.example.com"), listener).join();
     }
 
     public String explain(RestClientResponseException answer) {
@@ -573,7 +584,7 @@ if grep -qE "Tracking\.(follow|locate)\(" out.log; then fail "CodeRulesTests: a 
 else pass "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method passes, on a @Transactional class too"; fi
 if grep -qF "Tracking.explain(" out.log; then fail "CodeRulesTests: building a request or reading an exception in a transaction was rejected"
 else pass "CodeRulesTests: building a request and reading an exception in a transaction pass"; fi
-for inside in confirm stop open; do
+for inside in confirm stop open read listen; do
   if grep -qF "Tracking.$inside(" out.log; then pass "CodeRulesTests: Tracking.$inside makes a remote call inside a transaction"
   else fail "CodeRulesTests: Tracking.$inside's remote call was not reported"; fi
 done
