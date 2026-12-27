@@ -16,7 +16,7 @@ It checks out the last commit in a temporary git clone, not a worktree, so a bui
 | `recorded` | how many older problems the commit's records hold; `null` without a record, which isn't the same as 0 |
 | `ran`, `found` | whether this run checked the rule, and what it found; `found` is `null` when it didn't run or failed without saying why, never 0. After an interrupted build, a rule can have findings and `ran: false`. A `LogLeakCheck` rule never runs here: only the whole test suite shows a leak |
 
-What a rule finds doesn't depend on the team's level or record. `choice_mistakes` names the lines of the file that stop every rule in the build, and `own_rule_tests` the project's own ArchUnit tests, which the report doesn't cover. `--brief` prints the team's choices and all three lists; the page has the lists under Limits.
+What a rule finds doesn't depend on the team's level or record. `choice_mistakes` names the lines of the file that stop every rule in the build, `own_rule_tests` the project's own ArchUnit tests, which the report doesn't cover, and `folders_not_gated` the test folders, such as `src/integrationTest`, that the build compiles for a task of their own: the test signals read them, the gates don't. `--brief` prints the team's choices and all four lists; the page has the lists under Limits.
 
 ### Since an earlier report
 

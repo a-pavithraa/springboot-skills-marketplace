@@ -844,6 +844,12 @@ class SignalTests(unittest.TestCase):
                 }
 
                 @Test
+                void addsNone() {
+                    long before = orders.count();
+                    assertThat(orders.count()).isEqualTo(before);
+                }
+
+                @Test
                 void findsItsOwnOrder() {
                     assertThat(orders.findById(id)).isPresent();
                     assertThat(jdbc.sql("select count(*) from orders where id = ?").param(id).query(Integer.class).single()).isEqualTo(1);
@@ -980,6 +986,8 @@ class SignalTests(unittest.TestCase):
         helpers = "void checked(int a) { assertTrue(ok); }\nvoid checked() { checked(1); }"
         for more, body, flagged in (
                 ("void loggedIn() { log(); }", "loggedIn();", True), ("", "super.loggedIn();", False),
+                ("void loggedIn() { super.loggedIn(); }", "loggedIn();", False), ("void clean() { super.clean(); }", "clean();", True),
+                ("", "mvc.perform(get(url)).andExpectAll(status().isOk());", False),
                 ("void both() { assertTrue(ok); }\nvoid both(int a) { run(a); }", "both(1);", True),
                 (helpers, "checked();", False), (helpers, "checked(1);", False),
                 ("void showsTotal(String t) { assertTrue(ok); }", "page.open(); menu.showsTotal(t);", False),
@@ -1087,6 +1095,33 @@ class SignalTests(unittest.TestCase):
                           ("test-without-assertion", "OrderTests.togglesTheFlag()")])
         self.assertEqual({finding["area"] for finding in findings}, {"tests"})
         self.assertEqual(findings[0]["detail"].split(":")[1], "4")
+
+    def test_tests_are_read_from_every_folder_that_has_them(self):
+        write(self.root, {
+            "src/main/java/com/acme/shop/orders/Nightly.java": "class Nightly {\n    @Scheduled(cron = \"0\")\n    void run() {}\n}\n",
+            "src/main/java/com/acme/shop/orders/Hourly.java": "class Hourly {\n    @Scheduled(cron = \"0\")\n    void run() {}\n}\n",
+            "src/main/java/com/acme/shop/orders/Weekly.java": "class Weekly {\n    @Scheduled(cron = \"0\")\n    void run() {}\n}\n",
+            "src/integrationTest/java/com/acme/shop/orders/NightlyIT.java":
+                "@SpringBootTest\nclass NightlyIT {\n    Nightly nightly;\n\n    @Test\n    void runs() {\n        nightly.run();\n    }\n}\n",
+            "src/it/kotlin/com/acme/shop/orders/HourlyIT.kt": "class HourlyIT {\n    @Test\n    fun runs() { Hourly().run() }\n}\n",
+            "src/generated/java/com/acme/shop/orders/Jobs.java": "class Jobs {\n    Weekly weekly;\n}\n"})
+        self.assertEqual(["Weekly.run() runs @Scheduled"], self.background_findings(), "generated code is no test")
+        self.assertEqual({"orders": 1}, assess.test_counts(self.root, BASE))
+        self.assertEqual(1, assess.test_contexts(self.root)["spring_test_classes"])
+        self.assertEqual([("test-without-assertion", "orders")],
+                         [(finding["rule"], finding["module"]) for finding in assess.test_signals(self.root, BASE)])
+
+    def test_the_folders_the_gates_never_see_are_the_ones_the_test_task_doesnt_compile(self):
+        test = "class {} {{\n    @Test\n    void runs() {{}}\n}}\n"
+        write(self.root, {f"src/{folder}/java/com/acme/shop/{name}.java": test.format(name) for folder, name in (
+            ("test", "OrderTests"), ("integrationTest", "OrderIT"), ("it", "StockIT"))})
+        write(self.root, {"src/testFixtures/java/com/acme/shop/Orders.java": "class Orders {}\n"})
+        self.assertEqual([], assess.folders_not_gated(self.root), "nothing is known where no class is found")
+        for name in ("OrderTests", "StockIT"):
+            write(self.root, {f"build/classes/java/test/com/acme/shop/{name}.class": ""})
+        self.assertEqual(["src/integrationTest"], assess.folders_not_gated(self.root))
+        self.assertIn("NOT COVERED: what the gates would say about the tests in src/integrationTest",
+                      assess.brief({**modules_report([], {}), "folders_not_gated": ["src/integrationTest"]}))
 
     def test_each_distinct_test_configuration_is_a_context(self):
         write(self.root, {
@@ -1982,7 +2017,7 @@ class CoverCheckTests(unittest.TestCase):
     def test_check_passes_a_guarded_cover_item_that_cites_an_indirect_test(self):
         conclusions = {"checked": [{"id": self.item, "verdict": "guarded",
                                     "why": "PlaceOrderApiTest.placesAnOrder waits for the reserved stock",
-                                    "where": "src/test/java/com/acme/shop/orders/PlaceOrderApiTest.java"}]}
+                                    "where": "src/integrationTest/java/com/acme/shop/orders/PlaceOrderApiTest.java"}]}
         passed, lines = assess.check(report_of(self.signals, {"orders": 2}), self.previous, [self.item], conclusions)
         self.assertTrue(passed, lines)
         self.assertTrue(any("guarded" in line for line in lines))
