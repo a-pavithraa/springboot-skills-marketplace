@@ -229,6 +229,22 @@ public class Tracking {
         parcels.create();
     }
 
+    public void hand(java.util.Optional<Dispatch> dispatch) {
+        dispatch.ifPresent(this::pass);
+    }
+
+    private void pass(Dispatch dispatch) {
+        dispatch.send();
+    }
+
+    public void fetch(java.util.Optional<Parcels> parcels) {
+        parcels.ifPresent(Parcels::create);
+    }
+
+    public java.util.Optional<String> body(java.util.Optional<HttpResponse<String>> answer) {
+        return answer.map(HttpResponse::body);
+    }
+
     public String read(HttpResponse<String> answer) {
         return answer.body() + answer.headers().firstValue("ETag");
     }
@@ -499,6 +515,18 @@ public class Ledger {
         post();
     }
 
+    public void closeAll(java.util.List<String> accounts) {
+        accounts.forEach(this::closeOne);
+    }
+
+    @Transactional
+    public void settleAll(java.util.List<String> accounts) {
+        accounts.forEach(this::closeOne);
+    }
+
+    @Transactional
+    public void closeOne(String account) {}
+
     public void carryOver(TransactionTemplate transactions) {
         transactions.executeWithoutResult(status -> post());
     }
@@ -586,16 +614,20 @@ if grep "Shipping.resend(" out.log | grep -qF "RestClient"; then fail "CodeRules
 else pass "CodeRulesTests: a remote call before the TransactionTemplate passes"; fi
 if grep -qE "Tracking\.(follow|locate)\(" out.log; then fail "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method was rejected"
 else pass "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method passes, on a @Transactional class too"; fi
-for quiet in explain read prepare; do
+for quiet in explain read prepare body; do
   if grep -qF "Tracking.$quiet(" out.log; then fail "CodeRulesTests: Tracking.$quiet sends nothing and was rejected"
   else pass "CodeRulesTests: Tracking.$quiet sends nothing and passes"; fi
 done
-for inside in confirm stop open listen; do
+for inside in confirm stop open listen hand fetch; do
   if grep -qF "Tracking.$inside(" out.log; then pass "CodeRulesTests: Tracking.$inside makes a remote call inside a transaction"
   else fail "CodeRulesTests: Tracking.$inside's remote call was not reported"; fi
 done
 if grep -qF "Shipping.track(" out.log; then fail "CodeRulesTests: a remote call in a lambda above the TransactionTemplate was rejected"
 else pass "CodeRulesTests: a remote call in a lambda above the TransactionTemplate passes"; fi
+if grep -qF "Ledger.closeAll(java.util.List)> references method" out.log; then pass "CodeRulesTests: a self-call by a method reference skips the proxy"
+else fail "CodeRulesTests: a self-call by a method reference was not reported"; fi
+if grep -qF "Ledger.settleAll(" out.log; then fail "CodeRulesTests: a self-call by a method reference that joins the caller's transaction was rejected"
+else pass "CodeRulesTests: a self-call by a method reference that joins the caller's transaction passes"; fi
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
@@ -2959,7 +2991,15 @@ expect_failure "BuildSetupTests: a pool size that defaults to 1" 'Boot runs them
   test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
 jobs '@Scheduled(fixedDelay = 60000)'
 printf 'spring.threads.virtual.enabled=true\n' >> src/main/resources/application.properties
-expect_failure "BuildSetupTests: virtual threads with a fixedDelay job" "virtual threads don't help fixedDelay jobs \(Jobs.stock\(\)\)" \
+if build_setup; then pass "BuildSetupTests: virtual threads with one fixedDelay job"
+else fail "BuildSetupTests: virtual threads with one fixedDelay job were rejected"; tail -40 out.log; fi
+reset
+# With virtual threads on, Boot's scheduler ignores the pool size, and its fixedDelay jobs share one thread.
+jobs '@Scheduled(fixedDelay = 60000)'
+perl -pi -e 's/fixedRate = 60000/fixedDelay = 30000/' src/main/java/com/acme/shop/orders/Jobs.java
+printf 'spring.threads.virtual.enabled=true\nspring.task.scheduling.pool.size=2\n' >> src/main/resources/application.properties
+expect_failure "BuildSetupTests: virtual threads with two fixedDelay jobs and a pool size" \
+  'virtual threads on, Boot runs the fixedDelay jobs \(Jobs.prices\(\), Jobs.stock\(\)\) on one thread' \
   test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
 jobs '// @Scheduled(cron = "0 0 * * * *")'
 if build_setup; then pass "BuildSetupTests: a @Scheduled in a comment is not a job"
