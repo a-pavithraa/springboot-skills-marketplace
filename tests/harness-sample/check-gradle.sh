@@ -39,11 +39,16 @@ repositories {
     mavenCentral()
 }
 
+sourceSets { create("api") }
+
 dependencies {
+    implementation(sourceSets["api"].output)
     implementation("org.springframework.boot:spring-boot-starter")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
+
+tasks.withType<Test>().configureEach { failFast = true }
 KTS
   dependency() { perl -0pi -e "s|(dependencies \\{\\n)|\$1    $1(\"$2\")\\n|" "$BUILD"; }
 else
@@ -69,14 +74,23 @@ repositories {
     mavenCentral()
 }
 
+sourceSets { api }
+
 dependencies {
+    implementation sourceSets.api.output
     implementation 'org.springframework.boot:spring-boot-starter'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
+
+tasks.withType(Test).configureEach { failFast = true }
 GROOVY
   dependency() { perl -0pi -e "s|(dependencies \\{\\n)|\$1    $1 '$2'\\n|" "$BUILD"; }
 fi
+# Teams do what these builds do: a source set of their own, as for generated API classes, and a test run that stops at
+# the first failure.
+mkdir -p src/api/java/com/acme/api
+printf 'package com.acme.api;\n\npublic class Api {}\n' > src/api/java/com/acme/api/Api.java
 # The hooks and baseline.py call ./gradlew; this one runs the Gradle in use.
 printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$(command -v "$GRADLE")" > gradlew && chmod +x gradlew
 printf '.gradle/\nbuild/\n' > .gitignore
@@ -106,6 +120,12 @@ expect_failure() {
 
 if grep -q 'gradle/harness.gradle' "$BUILD"; then pass "$BUILD applies gradle/harness.gradle"; else fail "$BUILD does not apply the script"; fi
 if ./gradlew build > out.log 2>&1; then pass "clean project: build passes"; else fail "clean project: build failed"; tail -60 out.log; fi
+reset
+
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && ! grep -Eq "Not (recorded|checked)" baseline.log; then
+  pass "clean project: baseline.py runs every rule and asks for no fix"
+else fail "clean project: baseline.py failed or asked for a fix"; tail -30 baseline.log; fi
+rm -f baseline.log
 reset
 
 mkdir -p src/main/java/com/acme/shop/orders
@@ -146,6 +166,36 @@ if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { syste
 else echo "tasks.named('test') { systemProperty 'junit.jupiter.execution.parallel.enabled', 'true' }" >> "$BUILD"; fi
 expect_failure "BuildSetupTests: a parallel key in a Test task" \
   "$BUILD: test systemProperty junit.jupiter.execution.parallel.enabled wins over" test --tests '*.BuildSetupTests'
+
+# Two rules that can't be recorded fail on it while baseline.py records the others.
+if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { systemProperty("junit.jupiter.execution.parallel.enabled", "true") }' >> "$BUILD"
+else echo "tasks.named('test') { systemProperty 'junit.jupiter.execution.parallel.enabled', 'true' }" >> "$BUILD"; fi
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 \
+  && grep -q "Not recorded (fix these): BuildSetupTests.parallelSettingsLiveInOneFile, CodeRulesTests.springTestsHoldTheContextLock$" \
+    baseline.log; then
+  pass "baseline.py: runs every rule in a build that stops at the first failure"
+else fail "baseline.py: failFast ended the run"; tail -30 baseline.log; fi
+rm -f baseline.log
+reset
+
+perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
+echo "spring.aplication.name=typo" >> src/main/resources/application.properties
+if ./gradlew harnessCheck > out.log 2>&1; then fail "harnessCheck: passed two mistakes"
+elif grep -q 'was violated' out.log && grep -q 'spring\.aplication\.name' out.log; then
+  pass "harnessCheck: finds both mistakes in a build that stops at the first failure"
+else fail "harnessCheck: failFast hid a mistake"; tail -30 out.log; fi
+reset
+
+for name in First Second; do
+  printf 'package com.acme.shop;\n\nclass %sFailsTests {\n    @org.junit.jupiter.api.Test\n    void fails() {\n        throw new IllegalStateException();\n    }\n}\n' $name \
+    > src/test/java/com/acme/shop/${name}FailsTests.java
+done
+rm -rf build/test-results
+PYTHONPATH=$HARNESS python3 -c 'import assess, pathlib, subprocess; subprocess.run(assess.suite_command(pathlib.Path.cwd()))' > out.log 2>&1
+if [ "$(ls build/test-results/test/TEST-*FailsTests.xml | wc -l)" -eq 2 ]; then
+  pass "assess.py: measures the whole suite of a build that stops at the first failure"
+else fail "assess.py: the suite stopped at the first failure"; tail -20 out.log; fi
+reset
 
 # --parallel-tests: a Spring test without the lock fails, and a secret logged on a thread of its own names that
 # thread and the test running then.

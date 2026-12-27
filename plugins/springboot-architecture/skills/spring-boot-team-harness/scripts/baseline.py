@@ -471,8 +471,9 @@ def checked(project: Path, tests: Iterable[str], before: dict[Path, tuple[int, i
                  f"{len(missing)} of {len(declared)} rules")
         named = "" if len(missing) == len(declared) else f" ({', '.join(missing)})"
         sys.exit(failure(project, f"{which} didn't run{named}, so nothing shows what they would find. Something in the "
-                         "build skips them, such as skipTests, a test group or an exclude in the build file, or it "
-                         "writes no JUnit XML reports that name the test methods.", output))
+                         "build skips them, such as skipTests, a test group, an exclude or a stop at the first "
+                         "failed test in the build file, or it writes no JUnit XML reports that name the test "
+                         "methods.", output))
     if declared & skipped:
         print(f"Not checked (skipped in the test run): {', '.join(sorted(declared & skipped))}")
     return declared & ran
@@ -480,7 +481,8 @@ def checked(project: Path, tests: Iterable[str], before: dict[Path, tuple[int, i
 
 def steps(project: Path) -> dict[str, tuple[str, ...]]:
     """The build arguments for each step. gradle/harness.gradle turns -Pharness.record=true into the record flags,
-    since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date."""
+    since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date. A build
+    that stops at the first failure still runs every rule: the script switches failFast off, and Surefire has a property."""
     record_modules = () if (project / MODULITH_STORE).exists() else (
         "-Pharness.record=true" if gradle_build_file(project) else f"-D{RECORD_FLAG}",)
     if gradle_build_file(project):
@@ -491,7 +493,7 @@ def steps(project: Path) -> dict[str, tuple[str, ...]]:
     return {"compile": ("compile", *SKIP_FORMAT_CHECK),
             "rules": ("test", "-Dtest=" + ",".join(recording_tests(project)),
                       "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dharness.store.record=true",
-                      *ONE_AT_A_TIME, "-Dsurefire.failIfNoSpecifiedTests=false",
+                      *ONE_AT_A_TIME, "-Dsurefire.failIfNoSpecifiedTests=false", "-Dsurefire.skipAfterFailureCount=0",
                       *SKIP_FORMAT_CHECK),
             "modules": ("test", "-Dtest=ModuleBoundariesTests", "-Dsurefire.failIfNoSpecifiedTests=false",
                         *SKIP_FORMAT_CHECK, *record_modules)}
