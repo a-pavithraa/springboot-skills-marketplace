@@ -48,7 +48,7 @@ import textwrap
 import time
 import xml.etree.ElementTree as ElementTree
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -62,8 +62,8 @@ from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_
                            gradle_declared, installed_rule_areas, last_install_options, maven_boot_version, no_application,
                            nullaway_stays_out, rule_area, runs_nullaway)
 import jev  # noqa: E402
-from baseline import (ARCHUNIT_STORE, NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder, declared_rules, masked,  # noqa: E402
-                      nullaway_only, rule_names, rules_run, test_reports)
+from baseline import (ARCHUNIT_STORE, BOUNDARY_RULE, CHOICE, NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder,  # noqa: E402
+                      declared_rules, masked, nullaway_only, rule_names, rules_run, test_reports)
 
 AREAS = (*INSTALLABLE, "comments")
 # The harness's own tests, timed apart: a suite measured before it was installed didn't run them.
@@ -401,7 +401,7 @@ def read_archunit_store(store: Path) -> dict[str, list[str]]:
     if not index.is_file():
         return {}
     rules = {}
-    for line in index.read_text(encoding="utf-8").splitlines():
+    for line in index.read_text(encoding="utf-8", errors="replace").splitlines():
         if "=" not in line or line.lstrip().startswith("#"):
             continue
         description, file_id = line.rsplit("=", 1)
@@ -409,7 +409,7 @@ def read_archunit_store(store: Path) -> dict[str, list[str]]:
         description = re.sub(r"\\(.)", r"\1", description)
         violations, current = [], []
         path = store / file_id.strip()
-        for row in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+        for row in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []:
             if row.endswith("\\"):
                 current.append(row[:-1])
             else:
@@ -625,13 +625,13 @@ def build_setup_findings(log: str, clone: Path, base: str) -> list[dict]:
     return findings
 
 
-def build_setup_note(log: str, code: int, findings: list[dict], missing: set[str]) -> str:
+def build_setup_note(log: str, code: int, findings: list[dict], missing: set[str], failed: set[str] = frozenset()) -> str:
     """Why the BuildSetupTests and ConfigurationKeysTests run says nothing or not everything, given their rules that
-    the test reports don't name: their findings are then missing, not zero."""
+    the test reports don't name, and the ones they name as failed: their findings are then missing, not zero."""
     if code == 0:
         return (f"The build didn't run {', '.join(sorted(missing))}, so what they would find is missing: something in it "
                 "skips tests, such as skipTests in the build file." if missing else "")
-    failed = {f"{match[1] or match[4]}.{match[2] or match[5]}" for match in BUILD_SETUP_FAILURE.finditer(log)}
+    failed = failed | {f"{match[1] or match[4]}.{match[2] or match[5]}" for match in BUILD_SETUP_FAILURE.finditer(log)}
     unread = sorted(failed - {finding["rule"] for finding in findings})
     if failed and not unread and not missing:
         return ""
@@ -1026,6 +1026,92 @@ def gates_run(target: Path) -> list[str]:
     return sorted(tests | ({"NullAway", "ErrorProne"} if runs_nullaway(target, declared, tool == "gradle") else set()))
 
 
+def default_level(rule: str) -> str:
+    """The level of a rule the team's file doesn't name, as in RuleChoices.java."""
+    if rule == REMOTE_CALLS:
+        return "warn"
+    return "error" if rule.startswith("LogLeakCheck.") or rule.partition(".")[2] in NEVER_RECORDED else "new-only"
+
+
+def team_choices(project: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """The level and the reason the team gave each rule, and the lines of its file that stop every rule until they are
+    fixed, as RuleChoices.java reads them."""
+    file = project / RULE_CHOICES
+    text = file.read_text(encoding="utf-8-sig", errors="replace") if file.is_file() else ""
+    chosen, mistakes = {}, []
+    for number, line in enumerate(text.split("\n"), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        read = CHOICE.fullmatch(line)
+        # Without the line itself: it can be anything, a pasted key included.
+        wrong = ("write <rule>=<level> <reason>, with the level error, new-only or warn" if not read else
+                 f"{read[1]} keeps no record, so new-only can't work" if read[2] == "new-only" != default_level(read[1]) else
+                 f"{read[1]} is already set above" if read[1] in chosen else "")
+        if wrong:
+            mistakes.append(f"{Path(RULE_CHOICES).name}, line {number}: {wrong}")
+        else:
+            chosen[read[1]] = read[2], masked(line.partition("=")[2].partition(" ")[2].strip())
+    return chosen, mistakes
+
+
+def unread_choices(project: Path, chosen: Iterable[str], harnessed: bool) -> list[str]:
+    """The rules the team's file names that no test of the commit reads: misspelt, not installed, or in a test from
+    before levels existed. The build only warns about these. Before the harness is installed, the misspelt ones."""
+    if not harnessed:
+        known = {row["rule"] for row in rule_rows({}, {}, [], [])}
+        return sorted(rule for rule in chosen if rule not in known)
+    tests = "".join(source.read_text(encoding="utf-8", errors="replace") for source in (project / "src" / "test").rglob("*.java")
+                    if source.name != "RuleChoices.java")
+    return sorted(rule for rule in chosen if f'"{rule}"' not in tests)
+
+
+def recorded_counts(project: Path) -> dict[str, int]:
+    """How many older problems the commit's records hold per rule. A rule that is missing has no record: 0 is one whose
+    record is empty."""
+    names = rule_names([path for name in RULE_TESTS for path in (project / "src" / "test").rglob(name + ".java")])
+    counts = {}
+    for description, violations in read_archunit_store(project / ARCHUNIT_STORE).items():
+        test_class, rule = name_rule(description, names)
+        if test_class in RULE_TESTS:
+            counts[f"{test_class}.{rule}"] = counts.get(f"{test_class}.{rule}", 0) + len(violations)
+    for record in (project / HARNESS_STORE).glob("*.txt"):
+        counts[record.stem] = len(record.read_text(encoding="utf-8", errors="replace").splitlines())
+    boundaries = project / MODULITH_STORE
+    if boundaries.is_file():
+        counts[BOUNDARY_RULE] = len(boundaries.read_text(encoding="utf-8", errors="replace").splitlines())
+    return counts
+
+
+def own_rule_tests(project: Path) -> list[str]:
+    """The team's own ArchUnit tests, which this report says nothing about."""
+    ours = {source.stem for source in (SCRIPTS.parent / "assets" / "tests").glob("*.java")}
+    return sorted(source.stem for source in (project / "src" / "test").rglob("*")
+                  if source.suffix in (".java", ".kt") and source.is_file() and source.stem not in ours and re.search(r"^import (?:static )?com\.tngtech\.archunit\.", source.read_text(encoding="utf-8", errors="replace"), re.M))
+
+
+def rule_rows(chosen: dict[str, tuple[str, str]], recorded: dict[str, int], ran: list[str], findings: list[dict]) -> list[dict]:
+    """Each rule a team can set a level for: that level and its default, the team's reason, how many older problems the
+    commit records (None without a record), and what the rule found (None when it didn't run to its end and nothing is
+    known). The findings are what the rule sees with no choice and no record."""
+    leaks = re.findall(r'"(LogLeakCheck\.[\w-]+)"', (SCRIPTS.parent / "assets" / "observability" / "LogLeakCheck.java")
+                       .read_text(encoding="utf-8"))
+    rules = {*rule_catalog(), BOUNDARY_RULE, *leaks} - {*FIXED_RULES, "BuildSetupTests.teamChoicesAreReadable"}
+    found = Counter(BOUNDARY_RULE if finding["rule"].startswith("ModuleBoundariesTests.") else finding["rule"]
+                    for finding in findings)
+    rows = []
+    for rule in sorted(rules):
+        level, reason = chosen.get(rule, (default_level(rule), ""))
+        checked = rule in ran or rule == BOUNDARY_RULE and "ModuleBoundariesTests" in ran
+        rows.append({"rule": rule, "level": level, "default": default_level(rule), "reason": reason,
+                     "recorded": recorded.get(rule), "ran": checked, "found": found[rule] if checked or found[rule] else None})
+    return rows
+
+
+def not_covered(report: dict) -> str:
+    own = report.get("own_rule_tests", [])
+    return "the project's own rule tests: " + ", ".join(own) if own else ""
+
+
 def null_checks(target: Path) -> list[str]:
     """What turns NullAway on for the assessment: an install leaves it out unless asked, and the report shows what it
     would find. A build that runs it keeps its mode, and one whose Java is too old goes without."""
@@ -1115,18 +1201,21 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     ran, skipped = rules_run(target, before)
     build_rules = declared_rules(target, BUILD_TESTS)
     missing = build_rules - ran - skipped
-    # What these two classes find is read from this run, so it decides which of their rules ran.
-    listed = (rules_listed(target) - build_rules) | (build_rules & ran)
+    problems = build_setup_findings(build_setup, target, base)
+    failed = build_rules & {".".join(test.rsplit(".", 2)[1:]) for test in failed_tests(target)}
+    unread = failed - {finding["rule"] for finding in problems}
+    # What these two classes find is read from this run, so it decides which of their rules ran. One that failed without
+    # a finding didn't say what it found, which isn't nothing.
+    listed = (rules_listed(target) - build_rules) | ((build_rules & ran) - unread)
     (build_folder(target) / RULES_RAN).write_text("".join(rule + "\n" for rule in sorted(listed)), encoding="utf-8")
-    off = declared_rules(target, HARNESS_TESTS) - listed - missing
+    off = declared_rules(target, HARNESS_TESTS) - listed - missing - unread
     if off:
         warning = " ".join(filter(None, (warning, f"Not checked: {', '.join(sorted(off))}. The test run skipped it, or "
                                                   "the test class is older than this version of the harness.")))
     log.parent.mkdir(parents=True, exist_ok=True)  # baseline.py writes build.log only when the build fails
     log.with_name("build-setup.log").write_text(masked(build_setup), encoding="utf-8")
-    problems = build_setup_findings(build_setup, target, base)
     return (gate_findings(target, base, output) + bugs + problems + remote_call_findings(target, base),
-            build_setup_note(build_setup, code, problems, missing), warning)
+            build_setup_note(build_setup, code, problems, missing, failed), warning)
 
 
 def run_build_setup(target: Path) -> tuple[int, str]:
@@ -1921,6 +2010,16 @@ def brief(report: dict, limit: int = 60) -> str:
               if text]
     if module_api_note(report):
         lines.append(f"NOTE: {module_api_note(report)}")
+    for row in report.get("rules", []):
+        if row["level"] != row["default"] or row["reason"]:
+            lines.append(f"CHOICE: {row['rule']}={row['level']} (default {row['default']}): "
+                         f"{row['reason'] or 'no reason given'}")
+    if report.get("unread_choices"):
+        lines.append(f"NOT READ: harness-rules.properties sets {', '.join(report['unread_choices'])}, which no test "
+                     "reads, so the choice changes nothing")
+    lines += [f"MISTAKE: {mistake}. Every rule stops until it is fixed" for mistake in report.get("choice_mistakes", [])]
+    if not_covered(report):
+        lines.append(f"NOT COVERED: {not_covered(report)}")
     lines.append("Each line: cause id, gate or signal, count, rule, cause, modules; then one example. "
                  "assess.py --show FOLDER ID prints every finding of a cause, work item or rule.")
     later = settled_later(report)
@@ -4115,6 +4214,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'<a href="#blind">{f"{rest} more in Limits" if rest else "See Limits"}</a></p></div>')
 
     skipped, todo, other = plain_limits(report.get("build_warning", ""))
+    todo += [f"Fix {mistake}. Until then every rule stops." for mistake in report.get("choice_mistakes", [])]
     if module_api_note(report):
         todo.append(module_api_note(report))
     say = (f"Some checks didn't run, and the harness needs {len(todo)} setup "
@@ -4235,6 +4335,14 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     if report["build_note"]:
         blind.insert(0, ("The build", first_line))
     blind[:0] = [("Note", sentence) for sentence in other]
+    if report.get("rules"):
+        blind.append(("Log leaks", "Whether passwords, tokens or email addresses reach the logs. Only the whole test suite "
+                                   "with the harness's log check in it shows that."))
+    if report.get("unread_choices"):
+        blind.append(("Choices nothing reads", f"harness-rules.properties sets {', '.join(report['unread_choices'])}, but no "
+                      "test reads that: the name is wrong, or the test is missing or older than levels."))
+    if not_covered(report):
+        blind.append(("Your own rules", f"This report leaves out {not_covered(report)}."))
     blind.append(("Behaviour", "How the code behaves when it runs, its configuration per environment, and whether the "
                                "tests would catch a bug. Mutation testing answers the last one; this assessment ran no "
                                "tests for it."))
@@ -4426,7 +4534,11 @@ def main():
                      "*.java")), "tests": test_counts(source, base),
                  "module_api_declared": module_api_declared(source),
                  "harnessed": installed_rule_areas(source / "src" / "test" / "java" / Path(*base.split("."))) is not None,
-                 "observability_installed": (source / "docs" / "observability.md").exists()}
+                 "observability_installed": (source / "docs" / "observability.md").exists(),
+                 "own_rule_tests": own_rule_tests(source)}
+        chosen, mistakes = team_choices(source)
+        unread = unread_choices(source, chosen, facts["harnessed"])
+        recorded = recorded_counts(source)
         # Read before the gates change the checkout: the build, its lock and this machine's JDK decide it, with or
         # without --no-build, as they do for the installer.
         left_out = (nullaway_stays_out(source, last_install_options(source))
@@ -4477,7 +4589,10 @@ def main():
               "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
               "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],
               "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
-              "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview}
+              "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview,
+              "rules": rule_rows({rule: chosen[rule] for rule in chosen if rule not in unread}, recorded, ran, findings),
+              "choice_mistakes": mistakes, "unread_choices": unread,
+              "own_rule_tests": facts["own_rule_tests"]}
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

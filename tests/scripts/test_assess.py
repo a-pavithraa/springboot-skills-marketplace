@@ -226,6 +226,8 @@ class GateFindingTests(unittest.TestCase):
         self.assertIn("ConfigurationKeysTests.a didn't run", assess.build_setup_note(
             self.MAVEN_BUILD_SETUP, 1, assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE),
             {"ConfigurationKeysTests.a"}), "one class failed as it should, the other never ran")
+        self.assertIn("BuildSetupTests.b failed without saying", assess.build_setup_note(
+            "a build whose log hides why a test failed\n", 1, [], set(), {"BuildSetupTests.b"}))
 
     def test_ids_are_stable_and_distinct(self):
         again = assess.gate_findings(self.root, BASE, self.output)
@@ -1303,6 +1305,111 @@ class BuildSetupRunTests(unittest.TestCase):
         self.assertIn("-XepDisableAllChecks", seen[0], "Error Prone's other checks stop the compile otherwise")
         self.assertIn("-Dtest=BuildSetupTests,ConfigurationKeysTests", commands[0])
         self.assertEqual(pom, (root / "pom.xml").read_text(encoding="utf-8"), "the pom is put back")
+
+
+class RuleRowsTests(unittest.TestCase):
+    """Per rule: the level that applies and who set it, what the commit records, whether it ran, and what it found."""
+
+    CLOCK, H2, LOCKS = ("CodeRulesTests.timeComesFromAClock", "BuildSetupTests.testsRunOnTheProductionDatabase",
+                        "CodeRulesTests.springTestsHoldTheContextLock")
+    EDGES = "ModuleBoundariesTests.modulesRespectTheirBoundaries"
+
+    def project(self, files: dict[str, str]) -> Path:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(assess.remove, root)
+        write(root, files)
+        return root
+
+    def test_the_teams_choices_are_read_as_the_build_reads_them(self):
+        root = self.project({assess.RULE_CHOICES: f"""\
+            \ufeff# ours
+            {self.H2}=warn H2 keeps the suite fast
+            {self.CLOCK}=error
+            {self.CLOCK}=warn
+            {self.LOCKS}=new-only
+            {assess.REMOTE_CALLS}=new-only
+            CodeRulesTests.x : warn
+            """})
+        chosen, mistakes = assess.team_choices(root)
+        self.assertEqual({self.H2: ("warn", "H2 keeps the suite fast"), self.CLOCK: ("error", "")}, chosen)
+        self.assertEqual([4, 5, 6, 7], [int(re.search(r"line (\d+)", mistake)[1]) for mistake in mistakes])
+        self.assertIn("already set above", mistakes[0])
+        self.assertIn("keeps no record", mistakes[1])
+        self.assertNotIn("CodeRulesTests.x", mistakes[3], "an unreadable line can be anything, a pasted key included")
+        self.assertEqual(({}, []), assess.team_choices(self.project({"pom.xml": ""})))
+
+    def test_records_are_counted_per_rule_and_an_empty_one_is_not_a_missing_one(self):
+        root = self.project({
+            "src/test/java/com/acme/shop/CodeRulesTests.java": """\
+                class CodeRulesTests {
+                    @Test
+                    void timeComesFromAClock() {
+                        noClasses().because("a test can't set the time").check(MAIN);
+                    }
+                }
+                """,
+            f"{assess.ARCHUNIT_STORE}/stored.rules": "no\\ classes,\\ because\\ a\\ test\\ can't\\ set\\ the\\ time=one\n"
+                                                     "our\\ own\\ rule=two\n",
+            f"{assess.ARCHUNIT_STORE}/one": "a\nb\n", f"{assess.ARCHUNIT_STORE}/two": "c\n",
+            f"{assess.HARNESS_STORE}/{self.H2}.txt": "", assess.MODULITH_STORE: "cycle|a,b\n"})
+        self.assertEqual({self.CLOCK: 2, self.H2: 0, self.EDGES: 1}, assess.recorded_counts(root))
+
+    def test_a_rule_that_did_not_run_has_no_count(self):
+        found = [finding(self.CLOCK, "orders", 1), finding(self.CLOCK, "billing", 2),
+                 finding("ModuleBoundariesTests.cycle", "orders", 3)]
+        rows = {row["rule"]: row for row in assess.rule_rows(
+            {self.H2: ("warn", "fast")}, {self.CLOCK: 1}, [self.CLOCK, "ModuleBoundariesTests"], found)}
+        self.assertEqual({"rule": self.CLOCK, "level": "new-only", "default": "new-only", "reason": "", "recorded": 1,
+                          "ran": True, "found": 2}, rows[self.CLOCK])
+        self.assertEqual({"rule": self.H2, "level": "warn", "default": "new-only", "reason": "fast", "recorded": None,
+                          "ran": False, "found": None}, rows[self.H2])
+        self.assertEqual(1, rows[self.EDGES]["found"])
+        self.assertEqual("error", rows[self.LOCKS]["default"])
+        self.assertEqual("warn", rows[assess.REMOTE_CALLS]["default"])
+        self.assertEqual((False, None, "error"), tuple(rows["LogLeakCheck.credential"][key] for key in ("ran", "found", "level")))
+
+    def test_every_rule_a_team_can_choose_a_level_for_has_a_row(self):
+        known = (Path(__file__).parent / "fixtures/rule-ids.txt").read_text(encoding="utf-8").split()
+        self.assertEqual(known, [row["rule"] for row in assess.rule_rows({}, {}, [], [])])
+
+    def test_what_an_interrupted_run_found_is_kept(self):
+        rows = assess.rule_rows({}, {}, [], [finding(self.CLOCK, "orders", 1)])
+        self.assertEqual([(self.CLOCK, False, 1)], [(row["rule"], row["ran"], row["found"]) for row in rows if row["found"]])
+
+    def test_a_choice_no_test_reads_is_named(self):
+        root = self.project({"src/test/java/com/acme/shop/CodeRulesTests.java": f'chosen("{self.CLOCK}", rule)\n',
+                             "src/test/java/com/acme/shop/RuleChoices.java": f'Set.of("{self.LOCKS}")\n'})
+        self.assertEqual([self.LOCKS], assess.unread_choices(root, [self.CLOCK, self.LOCKS], True))
+        self.assertEqual(["CodeRulesTests.typo"], assess.unread_choices(self.project({"pom.xml": ""}), [self.CLOCK, "CodeRulesTests.typo"], False),
+                         "written before the install, which then reads them")
+
+    def test_a_record_or_rule_test_in_another_encoding_does_not_stop_the_assessment(self):
+        root = self.project({"src/test/java/com/acme/shop/CodeRulesTests.java": "", assess.ARCHUNIT_STORE + "/stored.rules": "",
+                             f"{assess.HARNESS_STORE}/{self.H2}.txt": ""})
+        for path in [path for path in root.rglob("*") if path.is_file()]:
+            path.write_bytes("caf\xe9=caf\xe9\n".encode("cp1252"))
+        self.assertEqual({self.H2: 1}, assess.recorded_counts(root))
+
+    def test_the_brief_and_limits_name_the_choices_their_mistakes_and_the_rules_not_covered(self):
+        report = {**modules_report([], {}), "rules": assess.rule_rows({self.H2: ("warn", "fast <suite>")}, {}, [], []),
+                  "choice_mistakes": ["harness-rules.properties, line 4: no"], "own_rule_tests": ["PricingArchRuleTests"],
+                  "unread_choices": ["CodeRulesTests.typo"]}
+        brief = assess.brief(report)
+        self.assertIn(f"CHOICE: {self.H2}=warn (default new-only): fast <suite>", brief)
+        self.assertIn("MISTAKE: harness-rules.properties, line 4: no", brief)
+        self.assertIn("NOT READ: harness-rules.properties sets CodeRulesTests.typo", brief)
+        self.assertIn("NOT COVERED: the project's own rule tests: PricingArchRuleTests", brief)
+        limits = assess.render(report).split('id="blind"')[1]
+        for shown in ("harness-rules.properties, line 4: no", "PricingArchRuleTests", "whole test suite", "CodeRulesTests.typo"):
+            self.assertIn(shown, limits)
+        self.assertNotIn("CHOICE", assess.brief(modules_report([], {})), "a report from before the fields")
+
+    def test_the_teams_own_rule_tests_are_the_ones_that_use_archunit_and_are_not_the_harnesss(self):
+        uses = "import com.tngtech.archunit.lang.ArchRule;\n"
+        root = self.project({f"src/test/java/com/acme/shop/{name}.java": text for name, text in {
+            "PricingArchRuleTests": uses, "CodeRulesTests": uses, "HarnessSupport": uses, "OrderTests": "class OrderTests {}\n"}.items()})
+        write(root, {"src/test/kotlin/com/acme/shop/TaxRules.kt": uses.replace(";", "")})
+        self.assertEqual(["PricingArchRuleTests", "TaxRules"], assess.own_rule_tests(root))
 
 
 class RemoteCallFindingsTests(unittest.TestCase):
