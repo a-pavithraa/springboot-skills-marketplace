@@ -27,7 +27,7 @@ NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 
 
 # What a first install leaves out until asked.
-FULL = ("--guardrails", "--nullaway", "all")
+FULL = ("--guardrails", "--modules", "--nullaway", "all")
 
 
 def fake_jdk(version: str) -> str:
@@ -443,7 +443,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_templates_are_rendered_with_the_application_package(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--modules")
         boundaries = (root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").read_text(encoding="utf-8")
         self.assertIn("package com.acme.orders;", boundaries)
         self.assertIn("ApplicationModules.of(com.acme.orders.OrdersApplication.class)", boundaries)
@@ -458,7 +458,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_project_skills_go_to_both_claude_and_codex_folders(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--modules")
         for skills_dir in (".claude/skills", ".agents/skills"):
             skill = (root / skills_dir / "add-module/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("src/test/java/com/acme/orders/<module>", skill)
@@ -895,6 +895,93 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("spring:\n  config:\n    import: optional:classpath:application-observability-defaults.yml\n"
                       "  application:\n", config)
 
+    def test_a_first_install_checks_modules_only_where_the_project_declares_them(self):
+        def dependency(name: str) -> str:
+            return (f"<dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-{name}"
+                    "</artifactId></dependency>")
+
+        def using(xml: str) -> str:
+            return STANDARD.replace("<dependencies>\n", "<dependencies>\n    " + xml + "\n", 1)
+        java, kotlin, test = "src/main/java/com/acme/orders/", "src/main/kotlin/com/acme/orders/", "src/test/java/com/acme/orders/"
+        for name, build, sources, declared in (
+                ("nothing", STANDARD, {}, False),
+                ("the event log", using(dependency("events-api") + dependency("starter-jpa")), {java + "service/On.java":
+                 "class On {\n    @ApplicationModuleListener\n    void on(String event) {}\n}\n"}, False),
+                ("comments and texts", using(f"<!-- {dependency('starter-core')} -->"), {java + "service/On.java":
+                 "/*\n   @ApplicationModule\n*/\nclass On { String text = \"@NamedInterface\"; } // @Modulith\n"}, False),
+                ("managed only", STANDARD.replace("<dependencies>\n", "<dependencyManagement><dependencies>"
+                 f"{dependency('starter-core')}</dependencies></dependencyManagement>\n  <dependencies>\n", 1), {}, False),
+                ("a dependency", using(dependency("starter-core")), {}, True),
+                ("a package", STANDARD, {java + "billing/package-info.java":
+                 "@org.springframework.modulith.ApplicationModule\npackage com.acme.orders.billing;\n"}, True),
+                ("a test", STANDARD, {test + "ModularityTests.java":
+                 "class ModularityTests {\n    void verify() {\n        ApplicationModules\n            .of(OrdersApplication.class).verify();\n    }\n}\n"}, True),
+                ("Kotlin", STANDARD, {kotlin + "billing/Billing.kt": "@ApplicationModule\nclass Billing\n"}, True)):
+            with self.subTest(name):
+                root = self.project(build, sources)
+                first = self.run_script(root)
+                self.assertEqual(0, first.returncode, first.stderr)
+                gate = root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java"
+                self.assertEqual(declared, gate.exists())
+                self.assertEqual(not declared, "module boundaries aren't checked: nothing in the project declares modules" in first.stdout)
+                self.run_script(root)
+                self.assertEqual(declared, gate.exists(), "a rerun keeps the choice and doesn't read back what the harness added")
+
+    def test_named_modules_reach_the_test_and_stay_on_a_rerun(self):
+        java = "src/main/java/com/acme/orders/"
+        root = self.project(STANDARD, {java + f"{name}/A.java": "class A {}\n" for name in (
+            "modules/billing/internal", "modules/shipping", "common", "web")} | {java + "modules/empty/notes.txt": ""})
+        gate = root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java"
+        unknown = self.run_script(root, "--modules", "modules.billing,modules.nowhere,modules.empty")
+        self.assertEqual(1, unknown.returncode)
+        self.assertIn("no package modules.nowhere, modules.empty with classes", unknown.stderr)
+        self.assertIn("It has common, modules, web.", unknown.stderr)
+        self.assertFalse(gate.exists())
+        self.assertEqual(2, self.run_script(root, "--modules", "orders;drop").returncode)
+
+        named = self.run_script(root, "--modules", "web,modules.billing")
+        self.assertEqual(0, named.returncode, named.stderr)
+        self.assertIn("not checked as modules: common, modules, modules.shipping", named.stdout)
+        text = gate.read_text(encoding="utf-8")
+        self.assertIn('> MODULES = List.of("web", "modules.billing");', text)
+        self.assertIn('NOT_MODULES = List.of("common", "modules", "modules.shipping");', text)
+        self.assertIn("The modules, under `com.acme.orders`, are `web`, `modules.billing`", (root / "AGENTS.md").read_text(encoding="utf-8"))
+
+        (root / java / "modules/returns").mkdir()
+        (root / java / "modules/returns/A.java").write_text("class A {}\n", encoding="utf-8")
+        gate.write_text(text.replace('List.of("web", "modules.billing")', 'List\n            .of(\n            "web",\n            "modules.billing")'), encoding="utf-8")
+        again = self.run_script(root)
+        self.assertEqual(0, again.returncode, again.stderr)
+        self.assertIn("ModuleBoundariesTests.java (up to date)", again.stdout, "as a formatter leaves it")
+        self.assertNotIn("modules.returns", gate.read_text(encoding="utf-8"), "a new package beside a module is checked as one")
+        (root / "src/test/resources/modulith_store").write_text("cycle|a,b\n", encoding="utf-8")
+        self.assertNotIn("other modules than before", self.run_script(root).stdout)
+        self.assertIn("other modules than before", self.run_script(root, "--modules", "modules.billing,modules.returns").stdout)
+        self.assertIn('> MODULES = List.of("modules.billing", "modules.returns");', gate.read_text(encoding="utf-8"))
+        skill = (root / ".claude/skills/add-module/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("com.acme.orders.modules.<module>.internal", skill)
+        readable = gate.read_text(encoding="utf-8")
+        gate.write_text(readable.replace('List.of("modules.billing"', 'Arrays.asList("modules.billing"'), encoding="utf-8")
+        unreadable = self.run_script(root)
+        self.assertEqual(1, unreadable.returncode)
+        self.assertIn("can't read which packages", unreadable.stderr)
+        gate.write_text(readable, encoding="utf-8")
+        self.run_script(root, "--modules")
+        self.assertIn("> MODULES = List.of();", gate.read_text(encoding="utf-8"))
+
+    def test_an_install_that_checked_undeclared_modules_keeps_checking_them(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--modules")
+        lock, gate = root / ".claude/harness.lock", root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java"
+        saved = json.loads(lock.read_text(encoding="utf-8"))
+        del saved["options"]
+        lock.write_text(json.dumps(saved), encoding="utf-8")
+        self.run_script(root)
+        self.assertTrue(gate.exists(), "a lock from before it kept the options")
+        lock.unlink()
+        self.run_script(root)
+        self.assertTrue(gate.exists(), "a lock that git ignores")
+
     def test_no_modules_leaves_out_modulith_for_layered_projects(self):
         root = self.project(STANDARD)
         self.assertEqual(self.run_script(root, "--no-modules").returncode, 0)
@@ -1286,7 +1373,7 @@ class ApplyHarnessTests(unittest.TestCase):
       <artifactId>flyway-core</artifactId>
     </dependency>
 """))
-        self.run_script(root)
+        self.run_script(root, "--modules")
         self.assertEqual({path.name for path in (root / ".claude/skills").iterdir()}, {"add-module", "add-rule"})
         self.assertIn("Never edit a migration that is on the main branch", (root / "AGENTS.md").read_text(encoding="utf-8"))
         for skill in ("fix-audit", "move-code"):
@@ -1636,7 +1723,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_boot3_leaves_out_what_needs_boot_4(self):
         root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>3.5.0</version>"))
-        self.assertEqual(self.run_script(root, "--boot3").returncode, 0)
+        self.assertEqual(self.run_script(root, "--boot3", "--modules").returncode, 0)
         tests = root / "src/test/java/com/acme/orders"
         self.assertNotIn("void jsonUsesJackson3()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
         self.assertIn("void timeComesFromAClock()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
@@ -1652,7 +1739,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_a_boot3_build_gets_boot3_mode_without_the_flag(self):
         root = self.project(STANDARD.replace("<version>4.1.1</version>", "<version>3.5.6</version>"))
-        self.assertEqual(self.run_script(root, "--boot3").returncode, 0)
+        self.assertEqual(self.run_script(root, "--boot3", "--modules").returncode, 0)
         # A plain rerun, as an agent adding one check would run it, keeps Boot 3's versions and rules.
         result = self.run_script(root, "--observability")
         self.assertEqual(result.returncode, 0)
@@ -1713,7 +1800,7 @@ class ApplyHarnessTests(unittest.TestCase):
             "<scope>import</scope></dependency></dependencies></dependencyManagement>\n<dependencies>\n", 1)
         self.assertIn("company-parent", company)
         root = self.project(company)
-        result = self.run_script(root)
+        result = self.run_script(root, "--modules")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Spring Modulith 1.4", result.stdout)
         self.assertIn("<spring-modulith.version>2.1.3</spring-modulith.version>",
@@ -1741,12 +1828,12 @@ class ApplyHarnessTests(unittest.TestCase):
             with self.subTest(version):
                 root = self.project(bom.format(version))
                 before = (root / "pom.xml").read_text(encoding="utf-8")
-                result = self.run_script(root)
+                result = self.run_script(root, "--modules")
                 self.assertEqual(1, result.returncode, result.stdout)
                 self.assertIn(f"Spring Modulith {used}", result.stderr)
                 self.assertEqual(before, (root / "pom.xml").read_text(encoding="utf-8"), "nothing was changed")
         self.assertEqual(0, self.run_script(root, "--no-modules").returncode)
-        self.assertEqual(0, self.run_script(self.project(bom.format("1.4.2"))).returncode)
+        self.assertEqual(0, self.run_script(self.project(bom.format("1.4.2")), "--modules").returncode)
         raised = bom.replace("modulith.version>", "spring-modulith.version>").format("${spring-modulith.version}")
         self.assertEqual(0, self.run_script(self.project(raised)).returncode, "the harness raises this property itself")
         gradle = self.project(STANDARD, {
@@ -1758,7 +1845,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_unmanaged_versions_follow_the_boot_line(self):
         root = self.project(STANDARD)
-        self.run_script(root, "--observability")
+        self.run_script(root, "--modules", "--observability")
         pom_text = (root / "pom.xml").read_text(encoding="utf-8")
         self.assertIn("<spring-modulith.version>2.1.3</spring-modulith.version>", pom_text)
         self.assertIn("<opentelemetry-logback-appender.version>2.28.1-alpha</opentelemetry-logback-appender.version>",
@@ -1851,7 +1938,7 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_module_markers_are_removed_when_modules_are_kept(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--modules")
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("ModuleBoundariesTests", agents)
         self.assertNotIn("modules:", agents)
@@ -2235,13 +2322,13 @@ class ApplyHarnessTests(unittest.TestCase):
 
     def test_a_rerun_keeps_updating_the_harness_boundary_test(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--modules")
         result = self.run_script(root)
         self.assertIn("kept     src/test/java/com/acme/orders/ModuleBoundariesTests.java (up to date)", result.stdout)
 
     def test_switching_to_no_modules_removes_the_module_files_nobody_edited(self):
         root = self.project(STANDARD)
-        self.run_script(root)
+        self.run_script(root, "--modules")
         boundaries = root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java"
         (root / ".agents/skills/add-module/SKILL.md").write_text("team notes\n", encoding="utf-8")
 
@@ -2785,7 +2872,7 @@ class MavenModulesTests(unittest.TestCase):
         self.install("portal")
         workflow = self.read(".github/workflows/verify.yml")
         self.assertIn("working-directory: portal", workflow)
-        self.assertIn("verify.yml builds portal, so CI doesn't run admin's rules", self.install("admin"))
+        self.assertIn("verify.yml builds portal, so CI doesn't run admin's rules", self.install("admin", "--modules"))
         self.assertEqual(workflow, self.read(".github/workflows/verify.yml"))
         self.assertNotIn("CI doesn't run", self.install("portal"))
         self.assertEqual(workflow, self.read(".github/workflows/verify.yml"))
@@ -2846,11 +2933,11 @@ class ApplyHarnessGradleTests(unittest.TestCase):
 
     def test_unmanaged_versions_follow_the_boot_line(self):
         root = self.project(GROOVY_BUILD)
-        self.assertEqual(self.run_script(root, "--observability").returncode, 0)
+        self.assertEqual(self.run_script(root, "--modules", "--observability").returncode, 0)
         self.assertIn("spring-modulith-bom:2.1.3", self.read(root, "gradle/harness.gradle"))
         self.assertIn("opentelemetry-logback-appender-1.0:2.28.1-alpha", self.read(root, "gradle/harness.gradle"))
         root = self.project(GROOVY_BUILD.replace("'4.1.1'", "'4.2.0'"))
-        self.assertEqual(self.run_script(root, "--observability").returncode, 0)
+        self.assertEqual(self.run_script(root, "--modules", "--observability").returncode, 0)
         self.assertIn("spring-modulith-bom:2.2.0", self.read(root, "gradle/harness.gradle"))
         self.assertIn("opentelemetry-logback-appender-1.0:2.34.0-alpha", self.read(root, "gradle/harness.gradle"))
 
@@ -2891,7 +2978,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
                    'archunit = { module = "com.tngtech.archunit:archunit-junit5", version = "1.5.1" }\n\n[plugins]\n'
                    'spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }\n')
         root = self.project(build, "build.gradle.kts", {"gradle/libs.versions.toml": catalog})
-        self.assertEqual(self.run_script(root, "--boot3").returncode, 0)
+        self.assertEqual(self.run_script(root, "--boot3", "--modules").returncode, 0)
         script = self.read(root, "gradle/harness.gradle")
         result = self.run_script(root)
         self.assertIn("Spring Boot 3.5.6: Spring Modulith 1.4", result.stdout)
@@ -3062,12 +3149,12 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         (root / "src/main/java/com/acme/orders/OrdersApplication.java").unlink()
         unnamed = self.run_script(root)
         self.assertNotEqual(unnamed.returncode, 0)
-        self.assertIn("pass --base-package with --no-modules", unnamed.stderr)
-        with_modules = self.run_script(root, "--base-package", "com.acme.orders")
+        self.assertIn("pass --base-package, with --no-modules if", unnamed.stderr)
+        with_modules = self.run_script(root, "--base-package", "com.acme.orders", "--modules")
         self.assertNotEqual(with_modules.returncode, 0)
         self.assertIn("rerun with --no-modules", with_modules.stderr)
         self.assertFalse((root / "gradle/harness.gradle").exists())
-        result = self.run_script(root, "--base-package", "com.acme.orders", "--no-modules", *FULL)
+        result = self.run_script(root, "--base-package", "com.acme.orders", "--guardrails", "--nullaway", "all")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
         self.assertIn("com.acme.orders", self.read(root, "gradle/harness.gradle"))

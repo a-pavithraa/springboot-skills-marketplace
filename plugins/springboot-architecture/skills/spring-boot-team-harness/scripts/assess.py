@@ -59,8 +59,8 @@ HARNESS_STORE = "src/test/resources/harness_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
-                           RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of, find_application,
-                           formatter, gradle_declared, gradle_formatter, gradle_nullaway_mode, GRADLE_SCRIPT, installed_rule_areas, last_install_options, maven_boot_version, no_application,
+                           RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of, checks_modules, find_application,
+                           formatter, gradle_declared, gradle_formatter, gradle_nullaway_mode, GRADLE_SCRIPT, installed_rule_areas, last_install_options, maven_boot_version, module_list, named_modules, no_application,
                            nullaway_mode, nullaway_stays_out, repository_root, rule_area, runs_nullaway)
 import jev  # noqa: E402
 from baseline import (ARCHUNIT_STORE, BOUNDARY_RULE, CHOICE, EMAIL_IN_LOGS, NEVER_RECORDED, RULE_CHOICES, RULES_RAN,  # noqa: E402
@@ -362,15 +362,29 @@ def base_package(project: Path) -> str:
     return find_application(project)[0] or sys.exit(no_application(project))
 
 
-CONTAINER_PACKAGES = {"modules", "module", "features", "domains", "domain", "components"}
+# The packages under the base package that are modules: named with --modules, or by an @ApplicationModule below another
+# package. main fills it from the assessed commit; empty, each package directly under the base package is one.
+NAMED_MODULES: list[str] = []
 
 
 def module_in(packages: list[str]) -> str:
-    """The module of a class from its packages under the base: the first one, or the one inside a container package
-    such as modules/, which only groups the real modules."""
+    """The module of a class from its packages under the base: the innermost named one, or else the first package."""
     if not packages:
         return "(root)"
-    return packages[1] if packages[0] in CONTAINER_PACKAGES and len(packages) > 1 else packages[0]
+    inside = [name for name in NAMED_MODULES if packages[:name.count(".") + 1] == name.split(".")]
+    return max(inside, key=len, default=packages[0])
+
+
+def module_names(project: Path, base: str, asked: bool | list[str] | None) -> list[str]:
+    """The modules the caller names, or else (unless the caller asks for all) the installed boundary test, or else @ApplicationModule in a package below
+    another one, which Spring Modulith finds with the explicitly-annotated strategy."""
+    if isinstance(asked, list):
+        return asked
+    installed = [] if asked else named_modules(project / "src/test/java" / Path(*base.split(".")) / "ModuleBoundariesTests.java")[0]
+    root = project / "src/main/java" / Path(*base.split("."))
+    declared = [".".join(info.parent.relative_to(root).parts) for info in sorted(root.rglob("package-info.java"))
+                if re.search(r"@(?:[\w.]+\.)?ApplicationModule\b", without_literals(info.read_text(encoding="utf-8", errors="replace")))]
+    return installed or [name for name in declared if "." in name]
 
 
 def module_of_class(name: str, base: str) -> str:
@@ -562,14 +576,10 @@ def first_class(text: str, base: str, bare: bool = False) -> str | None:
 
 
 def modulith_module(rest: str, base: str) -> str:
-    """The module a Spring Modulith violation is in, named as the rest of the report names it. Spring Modulith writes
-    modules.billing for a module under a container package; when it sees the container as one module, the calling
-    class says which real module it is."""
+    """The module a Spring Modulith violation is in, named as the rest of the report names it."""
     named = re.search(r"Module '([^']+)'", rest)
     if named:
-        module = module_in(named.group(1).split("."))
-        caller = first_class(rest, base) if module in CONTAINER_PACKAGES else None
-        return module_of_class(caller, base) if caller else module
+        return module_in(named.group(1).split("."))
     subject = first_class(rest, base, bare=True)
     return module_of_class(subject, base) if subject else module_in(rest.split("|")[0].split(",")[0].split("."))
 
@@ -950,45 +960,33 @@ def boot_version(project: Path) -> str:
     return boot_version_of(gradle_declared(project, gradle), True) if gradle else ""
 
 
-def container_package(project: Path, base: str) -> str:
-    """The package under the base that only groups the modules, such as modules, or "" when there is none."""
+PACKAGE_KINDS = {"controller": r"@(?:Rest)?Controller\b", "service": r"@Service\b", "repository": r"@Repository\b|\bextends \w*Repository<",
+                 "entity": r"@(?:Entity|Document|Table)\b", "configuration": r"@Configuration\b"}
+
+
+def package_facts(project: Path, base: str) -> list[str]:
+    """One line for each package under the base, largest first: its classes, what they are, the packages inside it and
+    how many of its classes import another one. Enough for an agent to tell layers from modules without the files."""
     root = project / "src" / "main" / "java" / Path(*base.split("."))
-    children = sorted(root.iterdir()) if root.is_dir() else []
-    return next((child.name for child in children if child.is_dir() and child.name in CONTAINER_PACKAGES
-                 and any(grand.is_dir() for grand in child.iterdir())), "")
+    totals, direct, kinds, inside, uses = Counter(), Counter(), defaultdict(Counter), defaultdict(Counter), defaultdict(Counter)
+    for source in sorted(root.rglob("*.java")):
+        parts = source.relative_to(root).parts[:-1]
+        name = parts[0] if parts else "(root)"
+        text = without_literals(source.read_text(encoding="utf-8", errors="replace"))
+        totals[name] += 1
+        direct[name] += len(parts) < 2
+        inside[name].update(parts[1:2])
+        kinds[name].update(kind for kind, pattern in PACKAGE_KINDS.items() if re.search(pattern, text))
+        imported = {found for found in re.findall(rf"^import (?:static )?{re.escape(base)}\.([a-z_]\w*)\.", text, re.M)}
+        uses[name].update(imported - {name})
 
-
-MODULE_DETECTION = """package {base};
-
-import java.util.Set;
-import java.util.stream.Stream;
-import org.springframework.modulith.core.ApplicationModuleDetectionStrategy;
-import org.springframework.modulith.core.JavaPackage;
-
-/** Written by assess.py into its clone only: each package under a container package is a module of its own. */
-public class AssessmentModuleDetection implements ApplicationModuleDetectionStrategy {{
-
-    private static final Set<String> CONTAINERS = Set.of({containers});
-
-    @Override
-    public Stream<JavaPackage> getModuleBasePackages(JavaPackage root) {{
-        return root.getDirectSubPackages().stream().flatMap(child ->
-                CONTAINERS.contains(child.getLocalName()) && !child.getDirectSubPackages().isEmpty()
-                        ? child.getDirectSubPackages().stream() : Stream.of(child));
-    }}
-}}
-"""
-
-
-def detect_modules_under(target: Path, base: str) -> str:
-    """Writes the detection strategy into the clone's test sources and returns its class name, for Spring Modulith's
-    spring.modulith.detection-strategy."""
-    folder = target / "src" / "test" / "java" / Path(*base.split("."))
-    folder.mkdir(parents=True, exist_ok=True)
-    containers = ", ".join(f'"{name}"' for name in sorted(CONTAINER_PACKAGES))
-    (folder / "AssessmentModuleDetection.java").write_text(
-        MODULE_DETECTION.format(base=base, containers=containers), encoding="utf-8")
-    return f"{base}.AssessmentModuleDetection"
+    def listed(counts: Counter) -> str:
+        return ", ".join(f"{name} {count}" for name, count in counts.most_common(12))
+    lines = [f"{name}: classes {count}" + (f", directly in it {direct[name]}" if inside[name] else "")
+             + (f" ({listed(kinds[name])})" if kinds[name] else "") + (f"; inside: {listed(inside[name])}" if inside[name] else "")
+             + (f"; uses {listed(uses[name])}" if uses[name] else "")
+             for name, count in sorted(totals.items(), key=lambda entry: (-entry[1], entry[0]))]
+    return lines[:40] + ([f"and {len(lines) - 40} smaller packages"] if len(lines) > 40 else [])
 
 
 def system_wrapper(target: Path) -> tuple[str, str]:
@@ -1250,10 +1248,24 @@ def null_checks(target: Path) -> list[str]:
                   or runs_nullaway(target, declared, tool == "gradle")) else ["--nullaway", "all"]
 
 
-def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, str]:
+MODULES_UNCHECKED = "Module boundaries weren't checked: "
+UNDECLARED = "nothing in the project declares modules"
+
+
+def modules_left_out(project: Path, base: str, asked: bool | list[str] | None) -> str:
+    """Why module boundaries aren't checked, or "" when they are: as asked, or else as the installer would decide it."""
+    if asked is not None:
+        return "" if asked else "left out with --no-modules"
+    installed = last_install_options(project).get("modules")
+    if installed is None:
+        return "" if checks_modules(project, base) else UNDECLARED
+    return "" if installed else "the installed harness leaves them out"
+
+
+def assess_gates(target: Path, base: str, log: Path, modules: bool | list[str] | None = None) -> tuple[list[dict], str, str]:
     """Applies the harness and runs baseline.py on target, a checkout of the assessed commit it may change, and reads
     what they recorded: the findings, why they are missing or incomplete, and a warning that doesn't make them less
-    complete. baseline.py saves the whole output of a failed build to log."""
+    complete. modules says whether to check module boundaries, or of which packages; None leaves it to the installer. baseline.py saves the whole output of a failed build to log."""
     wrappers = [target / wrapper for wrapper in ("mvnw", "gradlew") if (target / wrapper).exists()]
     warning = ""
     if not wrappers:
@@ -1285,16 +1297,12 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     for name in ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java") if every_rule else ():
         (test_dir / name).unlink(missing_ok=True)
     applied = run([sys.executable, str(SCRIPTS / "apply_harness.py"), str(target), *(["--boot3"] if boot3 else []),
-                   *null_checks(target), *every_rule], target)
+                   *null_checks(target), *every_rule,
+                   *([] if modules is None else ["--no-modules"] if modules is False else ["--modules"] if modules is True
+                     else ["--modules", ",".join(modules)])], target)
     if applied.returncode != 0:
         return [], "apply_harness.py failed:\n" + masked(applied.stdout + applied.stderr)[-2000:], warning
-    env, container = {**os.environ, "HARNESS_BUILD_LOG": str(log)}, container_package(target, base)
-    if container:
-        env["SPRING_MODULITH_DETECTION_STRATEGY"] = detect_modules_under(target, base)
-        warning = " ".join(filter(None, (warning, (
-            f"Spring Modulith checked each package under {container} as a module, in the clone only. Applied, "
-            f"the harness's ModuleBoundariesTests sees {container} as one module until the project sets "
-            "spring.modulith.detection-strategy."))))
+    env = {**os.environ, "HARNESS_BUILD_LOG": str(log)}
     # Records already in the commit tolerate their violations, and baseline.py adds only rules they don't list.
     for store in (ARCHUNIT_STORE, HARNESS_STORE):
         shutil.rmtree(target / store, ignore_errors=True)
@@ -2208,6 +2216,14 @@ def brief(report: dict, limit: int = 60) -> str:
     lines = [f"{report['project']} at {report['commit']}, base package {report['base_package']}: {count_line(report)}"]
     lines += [f"WARNING: {text.partition(chr(10))[0]}" for text in (report.get("build_warning"), report["build_note"])
               if text]
+    if report.get("packages"):
+        lines.append("PACKAGES: are these layers or modules? For layers, leave the module check out. For modules, ask the "
+                     "user, then assess again with --modules, naming the modules when the list also holds shared code or a "
+                     "package that only groups them: --modules orders,modules.billing. When it is mixed or unclear, ask."
+                     if without_modules(report) else
+                     "PACKAGES: each was checked as a module. If some are layers or shared code, or one only groups the "
+                     "modules, ask the user and assess again with --modules orders,modules.billing.")
+        lines += [f"  {line}" for line in report["packages"]]
     if module_api_note(report):
         lines.append(f"NOTE: {module_api_note(report)}")
     if report.get("progress"):
@@ -2348,6 +2364,11 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
                 and not {gate, item["rule"]} & set(report["gates_run"])):
             passed = False
             lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: this rule didn't run, so nothing shows it is fixed")
+            continue
+        if of_other_modules(report, previous, item):
+            passed = False
+            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: this run checked other modules; check again with --modules "
+                         + ",".join(previous.get("modules_named", [])))
             continue
         gone = [finding for finding in previous["findings"] if finding["id"] in set(item["findings"]) - present]
         if item["rule"] == "NullAway" and not report["build_note"] and not all(was_checked(report, finding) for finding in gone):
@@ -2547,6 +2568,12 @@ def file_and_package(finding: dict) -> tuple[str, ...]:
     return (path[1], path[1].rpartition("/")[0] + "/package-info.java") if path else ()
 
 
+def of_other_modules(report: dict, previous: dict, finding: dict) -> bool:
+    """Whether the two reports checked different modules, so that this boundary finding of one says nothing about the other."""
+    return (finding["rule"].startswith("ModuleBoundariesTests.")
+            and set(report.get("modules_named", [])) != set(previous.get("modules_named", [])))
+
+
 def was_checked(report: dict, finding: dict) -> bool:
     """Whether this report could have held the finding. A report from before a list existed vouches only for the rules
     it has findings under."""
@@ -2616,7 +2643,7 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             came[without_place(finding)].pop()
             moved += 1
         else:
-            gone["unchecked" if not was_checked(report, finding) else "accepted" if switched_off(finding, report, previous)
+            gone["unchecked" if not was_checked(report, finding) or of_other_modules(report, previous, finding) else "accepted" if switched_off(finding, report, previous)
                  else "unexplained" if name in kept else "fixed"].append(finding)
     fresh = [finding for left in came.values() for finding in left]
 
@@ -2653,8 +2680,8 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             "moved": moved, "fixed": per_rule(gone["fixed"]), "unchecked": per_rule(gone["unchecked"]),
             "unexplained": per_rule(gone["unexplained"]),
             "accepted": per_rule(gone["accepted"], "its check is switched off in the code"), "recorded": recorded,
-            "new": per_rule([finding for finding in fresh if was_checked(previous, finding)]),
-            "first_checked": per_rule([finding for finding in fresh if not was_checked(previous, finding)]),
+            "new": per_rule([finding for finding in fresh if was_checked(previous, finding) and not of_other_modules(report, previous, finding)]),
+            "first_checked": per_rule([finding for finding in fresh if not was_checked(previous, finding) or of_other_modules(report, previous, finding)]),
             "loosened": [{"rule": row["rule"], "before": old, "now": new, "reason": row["reason"]}
                          for row, old, new in levels if old and new and order.index(new) > order.index(old)],
             "fewer_tests": [{"module": row["module"], "before": row["tests"], "now": tests.get(row["module"], 0)}
@@ -3657,6 +3684,7 @@ document.documentElement.classList.add('js');
     if ($('fix-first')) $('fix-first').hidden = !chosen.length || !document.querySelector('#fix-first li:not([hidden])');
     $('apply-command').textContent = chosen.length
       ? APPLY.apply + ' --areas ' + chosen.join(',') + (APPLY.replace && left.length ? ' --replace-areas' : '')
+        + (APPLY.modules && chosen.includes('modules') ? ' ' + APPLY.modules : '')
         + extras.filter(box => box.checked && !box.disabled).map(box => ' ' + box.value).join('')
         + (parallel && parallel.dataset.on && !chosen.includes('tests') ? ' --no-parallel-tests' : '')
         + ' && ' + APPLY.baseline : '';
@@ -3930,7 +3958,7 @@ def plain_limits(warning: str) -> tuple[list[str], list[str], list[str]]:
         tool = re.match(r"No build wrapper in this commit; audited with the system (\w+)\.", sentence)
         boot = re.match(r"Spring Boot ([\d.]+): assessed without the parts that need Boot 4 \((.*)\), on Spring Modulith",
                         sentence)
-        modules = re.match(r"Spring Modulith checked each package under (\S+) as a module", sentence)
+        boundaries = re.match(rf"{MODULES_UNCHECKED}(.+)\.", sentence)
         old_java = re.match(r"Assessed without NullAway: (.+?), and it compiles", sentence)
         if tool:
             wrapper = "mvnw" if tool.group(1) == "mvn" else "gradlew"
@@ -3945,12 +3973,10 @@ def plain_limits(warning: str) -> tuple[list[str], list[str], list[str]]:
             skipped.append(f"NullAway: {old_java.group(1)}, and NullAway compiles only on JDK 21.0.8 or later, so "
                            "null-safety findings are missing here, not zero. Applied, the harness leaves it out too; "
                            "once the build runs on JDK 21.0.8 or later, apply with null-safety ticked.")
-        elif modules:
-            todo.append(f"Set spring.modulith.detection-strategy, so the module checks treat each package under "
-                        f"{modules.group(1)} as its own module. This run did that in a temporary copy; without it the "
-                        f"harness sees all of {modules.group(1)} as one module.")
-        elif not sentence or re.match(r"(Add (mvnw|gradlew)|Migrate to Boot 4) before applying the harness\.|"
-                                      r"Applied, the harness's ModuleBoundariesTests", sentence):
+        elif boundaries:
+            skipped.append(f"Module boundaries: {boundaries.group(1)}, so findings about them are missing here, not zero. If "
+                           "the project's packages are modules, assess again with `--modules`.")
+        elif not sentence or re.match(r"(Add (mvnw|gradlew)|Migrate to Boot 4) before applying the harness\.", sentence):
             continue
         else:
             other.append(sentence)
@@ -4203,6 +4229,10 @@ def installed_whatever_is_chosen(finding: dict) -> bool:
     return test_class == "ErrorProne" or always_installed(test_class, rule)
 
 
+def without_modules(report: dict) -> bool:
+    return MODULES_UNCHECKED in report.get("build_warning", "")
+
+
 def without_nullaway(report: dict) -> bool:
     """Whether the run left NullAway out, for a project on a Java older than Error Prone compiles on."""
     return "Assessed without NullAway:" in report.get("build_warning", "")
@@ -4215,7 +4245,10 @@ def effect(area: str, found: int, rules: int, assessed: bool = True, fix: int = 
                 if area == "observability" else
                 "Not assessed: NullAway compiles only on JDK 21.0.8 or later, which this build doesn't run on. Left "
                 "unticked; tick it only once the build runs on JDK 21.0.8 or later."
-                if area == "null-safety" and built else "Not assessed: the build didn't run.")
+                if area == "null-safety" and built else
+                "Not assessed: nothing in the project declares modules, or the check was left out. Tick it only if the "
+                "project's packages are modules, not layers."
+                if area == "modules" and built else "Not assessed: the build didn't run.")
     if area == "modules":
         return (f"Adds a test of the module boundaries (ModuleBoundariesTests) and Spring Modulith's test starter. "
                 f"Today's {violations(found)} saved as a baseline, so only a new one fails the build (the baseline is "
@@ -4633,6 +4666,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     skipped = {"observability"} if re.match(r"[0-3]\.", report.get("boot_version", "")) else set()
     if without_nullaway(report):
         skipped.add("null-safety")
+    if without_modules(report):
+        skipped.add("modules")
     dual_build = report.get("dual_build", False)
     area_data, area_rows, unassessed = {}, [], []
     def shown_under(area: str) -> str:
@@ -4660,7 +4695,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         # The observability pack changes what the app does at runtime, so the team opts into it. NullAway is ticked
         # only where it ran: asked for, the installer adds it even where the JDK can't compile with it.
         unticked = (area == "observability" and not report.get("observability_installed")
-                    or area == "null-safety" and without_nullaway(report))
+                    or area == "null-safety" and without_nullaway(report) or area == "modules" and without_modules(report))
         box = ("" if dual_build or area == "comments" else
                f'<input type="checkbox" class="area" value="{area}"'
                f'{"" if unticked else " checked"}'
@@ -4677,7 +4712,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed, len(fix), built))}</td></tr>')
     scripts = Path(report.get("assess_script", SCRIPTS / "assess.py")).parent
     project_path = report.get("project_path", ".")
-    apply_commands = {"apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
+    apply_commands = {"modules": report.get("modules_flag", ""), "apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
                       "baseline": f'python3 "{scripts / "baseline.py"}" "{project_path}"',
                       # On a harnessed project --areas adds to what is installed, so the ticks name the whole set.
                       "replace": bool(report.get("harnessed")), "built": built,
@@ -4871,10 +4906,12 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     todo += [f"Fix {mistake}. Until then every rule stops." for mistake in report.get("choice_mistakes", [])]
     if module_api_note(report):
         todo.append(module_api_note(report))
-    say = (f"Some checks didn't run, and the harness needs {len(todo)} setup "
-           f"{'step' if len(todo) == 1 else 'steps'} before you apply it." if skipped and todo else
+    unchecked_modules = "Module boundaries were not checked. " if without_modules(report) else ""
+    others = len(skipped) > bool(unchecked_modules)
+    say = unchecked_modules + (f"Some checks didn't run, and the harness needs {len(todo)} setup "
+           f"{'step' if len(todo) == 1 else 'steps'} before you apply it." if others and todo else
            f"The harness needs {len(todo)} setup {'step' if len(todo) == 1 else 'steps'} before you apply it."
-           if todo else "Some checks didn't run." if skipped else "")
+           if todo else "Some checks didn't run." if others else "")
     note = banner(first_line) if report["build_note"] else ""
     if say:
         note = (f'<div class="warn" role="note"><p><b>Before you rely on this or apply the harness:</b> {say} '
@@ -5160,6 +5197,13 @@ def main():
                         help="Also run the whole test suite twice, in the default order and in JUnit's random order "
                              "(this seed, or a new one), and report each test that fails only in the second; needs "
                              "Docker for container tests")
+    parser.add_argument("--modules", nargs="?", const=True, type=module_list, metavar="NAMES",
+                        help="Check the boundaries of the packages under the base package as modules, or only of NAMES, such "
+                             "as orders,modules.billing; default: as the installer would, which checks them where the "
+                             "project declares modules")
+    parser.add_argument("--no-modules", dest="modules", action="store_false", default=None, help="Leave them out")
+    parser.add_argument("--packages", action="store_true",
+                        help="Only print one line for each package under the base package, to tell layers from modules")
     parser.add_argument("--check", metavar="ITEMS",
                         help="Comma-separated cause or work item ids from --against: exit 1 unless each is fixed, with "
                              "no new finding under its rule or in its modules and no test method lost there")
@@ -5216,6 +5260,10 @@ def main():
         parser.error(f"--against {args.against} is not a report.json of an assessment")
     sys.stdout.reconfigure(encoding="utf-8")
     project = Path(args.project).resolve()
+    if args.packages:
+        print("\n".join(package_facts(project, base_package(project))))
+        return
+    modules = args.modules
     rev = run(["git", "rev-parse", "HEAD"], project)
     if rev.returncode != 0:
         sys.exit("ERROR: the project must be in a git repository with at least one commit.")
@@ -5246,14 +5294,25 @@ def main():
         # without --no-build, as they do for the installer.
         left_out = (nullaway_stays_out(source, last_install_options(source))
                     if any((source / name).exists() for name in ("pom.xml", *GRADLE_BUILD_FILES)) else "")
+        # A module finding of the earlier report can only be confirmed fixed by checking the same modules again.
+        if modules is None and "ModuleBoundariesTests" in (previous or {}).get("gates_run", []):
+            before = previous.get("modules_named", [])
+            if modules_left_out(source, base, None) or module_names(source, base, None) != before:
+                modules = before or True
+        without = (modules_left_out(source, base, modules)
+                   if any((source / name).exists() for name in ("pom.xml", *GRADLE_BUILD_FILES)) else "")
+        NAMED_MODULES[:] = module_names(source, base, modules)
+        packages = package_facts(source, base) if without == UNDECLARED or not without and not NAMED_MODULES else []
         # The gates change the checkout, so they run after everything else has read it.
         findings, note, warning = (
             ([], "The build was skipped (--no-build), so there are no gate findings.", "") if args.no_build
-            else assess_gates(source, base, out / "build.log"))
+            else assess_gates(source, base, out / "build.log", modules))
         note = masked(note)
         if dual_build:
             scope = ("Selected Maven" if args.no_build else "Assessed the Maven build") + ". Gradle was not assessed."
             warning = " ".join(filter(None, (scope, warning)))
+        if without:
+            warning = " ".join(filter(None, (warning, f"{MODULES_UNCHECKED}{without}.")))
         if left_out:
             warning = " ".join(filter(None, (warning, (
                 f"Assessed without NullAway: {left_out}, and it compiles only on JDK 21.0.8 or later."))))
@@ -5293,6 +5352,8 @@ def main():
               "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
               "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],
               "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
+              "packages": packages, "modules_named": NAMED_MODULES[:],
+              "modules_flag": "" if modules is None or modules is False else " ".join(["--modules", *([",".join(modules)] if modules is not True else [])]),
               "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview,
               "rules": rule_rows({rule: chosen[rule] for rule in chosen if rule not in unread}, recorded, ran, findings),
               "choice_mistakes": mistakes, "unread_choices": unread,

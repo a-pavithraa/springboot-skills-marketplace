@@ -1,5 +1,5 @@
 {
-  "context": "Tests whether the agent sets up the Spring Boot team harness on an existing layered Maven project the way the skill prescribes: running apply_harness.py (previewed with --dry-run) instead of hand-writing files, passing --no-modules because the subpackages are layers, getting the hooks, gate tests, compiler gates and CI in place, drafting AGENTS.md with inferred conventions marked, and planning to record existing violations with baseline.py rather than suppressing them.",
+  "context": "Tests whether the agent sets up the Spring Boot team harness on an existing layered Maven project the way the skill prescribes: running apply_harness.py (previewed with --dry-run) instead of hand-writing files, leaving module boundaries out because the subpackages are layers, getting the hooks, gate tests, compiler gates and CI in place, drafting AGENTS.md with inferred conventions marked, and planning to record existing violations with baseline.py rather than suppressing them.",
   "type": "weighted_checklist",
   "checklist": [
     {
@@ -9,7 +9,7 @@
     },
     {
       "name": "Layers are not treated as modules",
-      "description": "billing/ has no ModuleBoundariesTests test and no add-module skill, and setup-report.md says --no-modules was passed because controller, service, repository and domain are layers",
+      "description": "billing/ has no ModuleBoundariesTests test and no add-module skill, and setup-report.md says module boundaries are not checked because controller, service, repository and domain are layers",
       "max_score": 12
     },
     {

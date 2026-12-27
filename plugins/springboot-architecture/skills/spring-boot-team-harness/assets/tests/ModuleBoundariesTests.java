@@ -2,6 +2,7 @@ package {{TEST_PACKAGE}};
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import java.io.IOException;
@@ -11,6 +12,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -22,13 +24,16 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.springframework.asm.ClassReader;
 import org.springframework.modulith.core.ApplicationModule;
+import org.springframework.modulith.core.ApplicationModuleDetectionStrategy;
 import org.springframework.modulith.core.ApplicationModules;
+import org.springframework.modulith.core.JavaPackage;
 import org.springframework.modulith.core.NamedInterface;
 
 /**
- * Each direct subpackage of the application package is a module. Other modules may use only its top-level package
+ * Each direct subpackage of the application package is a module, or each package that MODULES names. Other modules may use only its top-level package
  * and its named interfaces; anything else is internal. Cycles between modules fail too, and so do modules that depend
  * on one their {@code allowedDependencies} leave out, OPEN modules that are more than a shared kernel, and named
  * interfaces that publish a module's layers instead of a capability.
@@ -37,6 +42,8 @@ import org.springframework.modulith.core.NamedInterface;
  * the harness's baseline.py writes that record, once; a fixed violation drops out of it on the next run of this test.
  * Without the record, every violation fails.
  */
+// Alone: while modules() has its property set, another test's ApplicationModules would take the named modules too.
+@Isolated
 class ModuleBoundariesTests {
 
     private static final String STORE_PATH = "src/test/resources/modulith_store";
@@ -44,9 +51,15 @@ class ModuleBoundariesTests {
     private static final int CONSTANT_CLASS = 7;
     private static final String RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries";
 
+    // Packages under the application's, from apply_harness.py --modules. Empty: Spring Modulith finds the modules.
+    private static final List<String> MODULES = List.of({{MODULES}});
+    private static final List<String> NOT_MODULES = List.of({{NOT_MODULES}});
+
+    private static final String DETECTION_STRATEGY = "spring.modulith.detection-strategy";
+
     @Test
     void modulesRespectTheirBoundaries() throws IOException {
-        var violations = violations(ApplicationModules.of({{APP_CLASS}}.class));
+        var violations = violations(modules());
         RuleChoices.Level level = RuleChoices.level(RULE);
         if (level == RuleChoices.Level.NEW_ONLY && Boolean.getBoolean("modulith.store.record") && Files.notExists(STORE)) {
             write(violations.keySet());
@@ -74,6 +87,53 @@ class ModuleBoundariesTests {
                 .as("%d module-boundary violations are new (%d older ones are recorded in %s)%s",
                         unrecorded.size(), stillPresent.size(), STORE_PATH, cycleAdvice(unrecorded))
                 .isEmpty();
+    }
+
+    private static ApplicationModules modules() {
+        if (MODULES.isEmpty()) {
+            return ApplicationModules.of({{APP_CLASS}}.class);
+        }
+        String before = System.setProperty(DETECTION_STRATEGY, NamedModules.class.getName());
+        try {
+            // A predicate of its own: Spring Modulith would return what it found for another test without the names.
+            return ApplicationModules.of({{APP_CLASS}}.class, DescribedPredicate.describe("nothing", type -> false));
+        } finally {
+            if (before == null) {
+                System.clearProperty(DETECTION_STRATEGY);
+            } else {
+                System.setProperty(DETECTION_STRATEGY, before);
+            }
+        }
+    }
+
+    /** The named modules, and each package added beside one since: it is a module too until apply_harness.py says otherwise. */
+    static class NamedModules implements ApplicationModuleDetectionStrategy {
+
+        @Override
+        public Stream<JavaPackage> getModuleBasePackages(JavaPackage root) {
+            MODULES.forEach(name -> below(root, name));
+            return MODULES.stream().map(name -> name.substring(0, Math.max(name.lastIndexOf('.'), 0))).distinct()
+                    .flatMap(parent -> below(root, parent).getDirectSubPackages().stream()
+                            .filter(child -> isModule(parent.isEmpty() ? child.getLocalName() : parent + "." + child.getLocalName())));
+        }
+
+        /** Generated classes, such as an API client, have no folder there. */
+        private static boolean isModule(String name) {
+            return MODULES.contains(name) || !NOT_MODULES.contains(name)
+                    && Files.isDirectory(Path.of("src/main/java/{{BASE_PATH}}", name.split("\\.")));
+        }
+
+        private static JavaPackage below(JavaPackage root, String name) {
+            JavaPackage at = root;
+            for (String part : name.isEmpty() ? new String[0] : name.split("\\.")) {
+                at = at.getDirectSubPackages().stream()
+                        .filter(child -> child.getLocalName().equals(part))
+                        .findFirst()
+                        .orElseThrow(() -> new IllegalStateException(
+                                "The module %s has no classes. Rerun apply_harness.py --modules with today's modules".formatted(name)));
+            }
+            return at;
+        }
     }
 
     /** Said once, since a tangled codebase has dozens of cycles. */

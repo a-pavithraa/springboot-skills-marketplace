@@ -819,7 +819,7 @@ class MainTests(unittest.TestCase):
     def test_records_module_violations_only_when_the_project_has_the_boundary_test(self):
         calls, printed = self.run_main(0)
         self.assertNotIn("-Dmodulith.store.record=true", [arg for call in calls for arg in call])
-        self.assertNotIn("Spring Modulith", printed)
+        self.assertIn("Module boundaries: not checked", printed)
 
         project = Path(tempfile.mkdtemp())
         test = project / "src/test/java/com/acme/ModuleBoundariesTests.java"

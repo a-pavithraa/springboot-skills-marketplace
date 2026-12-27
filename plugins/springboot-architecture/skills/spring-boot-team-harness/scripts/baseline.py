@@ -515,6 +515,7 @@ def wrapper_and_verify(project: Path) -> tuple[str, str]:
 def record_module_violations(project: Path) -> set[str]:
     """Records the module-boundary violations, and returns the rules it checked."""
     if not any((project / "src" / "test").rglob(BOUNDARY_TEST)):
+        print("Module boundaries: not checked, since the project has no ModuleBoundariesTests. apply_harness.py --modules adds it")
         return set()
     level = choices(project).get(BOUNDARY_RULE, "new-only")
     if level != "new-only":
