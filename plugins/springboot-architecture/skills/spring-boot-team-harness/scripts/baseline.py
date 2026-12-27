@@ -532,6 +532,11 @@ def record_rule_violations(project: Path) -> set[str]:
         for rule, violation in unrecorded_violations(output):
             print(f"  {rule}: {violation}")
     print("ArchUnit: recorded today's violations in src/test/resources/archunit_store")
+    # A rule at warn records nothing, so its report is the only trace of what it found.
+    for report in sorted((build_folder(project) / "harness-warnings").rglob("*.txt")):
+        heading = report.read_text(encoding="utf-8").split("\n", 1)[0]
+        if " to decide on" in heading:
+            print(f"Only reported: {heading.partition('. ')[0]}, listed in {report.relative_to(project).as_posix()}")
     problems = {record.stem: len(record.read_text(encoding="utf-8").splitlines())
                 for record in sorted((project / HARNESS_STORE).glob("*.txt"))}
     if problems:

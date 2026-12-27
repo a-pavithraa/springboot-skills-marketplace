@@ -92,13 +92,15 @@ harness_owned() {
 }
 
 # lowered_levels <choices-file>: each rule whose level is lower than on the base branch, and each line that isn't
-# <rule>=<level> <reason>. An unnamed rule tolerates what is recorded; one that has no record fails on everything.
+# <rule>=<level> <reason>. An unnamed rule tolerates what is recorded; one that has no record fails on everything, and
+# one that can't tell a mistake for sure only reports.
 lowered_levels() {
   local mark
   mark=$(printf '\357\273\277')
   { git show "$fork:$1" 2> /dev/null | tr -d '\r' | sed "1s/^$mark//; s/^/B/"
     git show "HEAD:$1" 2> /dev/null | tr -d '\r' | sed "1s/^$mark//; s/^/H/"; } | awk '
     function unnamed(rule) {
+      if (rule == "CodeRulesTests.transactionsDontReachRemoteCalls") return 1
       return rule ~ /^LogLeakCheck\.|\.(springTestsHoldTheContextLock|testsThatChangeGlobalStateHoldItsLock|parallelSettingsLiveInOneFile)$/ ? 3 : 2
     }
     {

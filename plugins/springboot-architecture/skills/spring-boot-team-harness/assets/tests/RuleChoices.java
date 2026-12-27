@@ -25,7 +25,7 @@ import java.util.stream.Stream;
  * What the team decided about the harness's rules, and the build and configuration problems it tolerates.
  *
  * <p>{@code src/test/resources/harness-rules.properties} holds the team's exceptions, one a line:
- * {@code <rule>=<level> <reason>}. A rule it doesn't name is {@code new-only}.
+ * {@code <rule>=<level> <reason>}. A rule it doesn't name is {@code new-only}, but for the sets below.
  *
  * <p>The build and configuration problems recorded in {@code src/test/resources/harness_store}, one file per rule, are
  * older than the harness. Only the harness's baseline.py writes a rule's record, once; a fixed problem drops out of it on
@@ -56,6 +56,9 @@ final class RuleChoices {
             "LogLeakCheck.credential",
             "LogLeakCheck.email-address",
             "LogLeakCheck.jwt");
+
+    /** These can't tell a mistake from a call that never happens, so they only report until the team sets them to error. */
+    private static final Set<String> REPORTED = Set.of("CodeRulesTests.transactionsDontReachRemoteCalls");
 
     private static final Path STORE = Path.of("src/test/resources/harness_store");
 
@@ -103,7 +106,7 @@ final class RuleChoices {
             String rule = choice.group(1);
             Level level = Level.valueOf(choice.group(2).toUpperCase().replace('-', '_'));
             String reason = choice.group(3) == null ? "" : choice.group(3).strip();
-            if (level == Level.NEW_ONLY && NEVER_RECORDED.contains(rule)) {
+            if (level == Level.NEW_ONLY && (NEVER_RECORDED.contains(rule) || REPORTED.contains(rule))) {
                 MISTAKES.add(place + rule + " has no record of older problems, so new-only can't work. Set it to error or warn");
             } else if (choices.putIfAbsent(rule, new Choice(level, reason)) != null) {
                 MISTAKES.add(place + rule + " is already set above. Keep one line");
@@ -150,9 +153,10 @@ final class RuleChoices {
         if (!MISTAKES.isEmpty()) {
             throw new IllegalStateException(String.join("\n", MISTAKES));
         }
-        return CHOICES.containsKey(rule)
-                ? CHOICES.get(rule).level()
-                : NEVER_RECORDED.contains(rule) ? Level.ERROR : Level.NEW_ONLY;
+        if (CHOICES.containsKey(rule)) {
+            return CHOICES.get(rule).level();
+        }
+        return REPORTED.contains(rule) ? Level.WARN : NEVER_RECORDED.contains(rule) ? Level.ERROR : Level.NEW_ONLY;
     }
 
     /** Whether the team only wants to hear of it. While the file has a mistake in it, nothing is let through. */
@@ -187,12 +191,13 @@ final class RuleChoices {
 
     /** What to decide or what was accepted, then each problem while it is undecided. */
     private static List<String> report(String rule, Collection<String> problems) {
-        String reason = CHOICES.get(rule).reason();
+        String reason = CHOICES.containsKey(rule) ? CHOICES.get(rule).reason() : "";
         if (!reason.isEmpty()) {
             return List.of(rule + ": " + problems.size() + " accepted: " + reason);
         }
         List<String> report = new ArrayList<>();
-        report.add(rule + ": " + problems.size() + " to decide on. Fix them, or add the reason to its line in " + FILE.getFileName());
+        report.add(rule + ": " + problems.size() + " to decide on. Fix them, or accept them with "
+                + (CHOICES.containsKey(rule) ? "a reason on its line" : "the line " + rule + "=warn <reason>") + " in " + FILE.getFileName());
         problems.stream().flatMap(String::lines).forEach(line -> report.add("  " + line));
         return report;
     }

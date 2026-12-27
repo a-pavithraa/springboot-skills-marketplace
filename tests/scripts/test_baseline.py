@@ -648,6 +648,10 @@ class MainTests(unittest.TestCase):
         (tests / "ConfigurationKeysTests.java").write_text("class ConfigurationKeysTests { @Test void old() {} }\n")
         (store / "BuildSetupTests.testsRunOnTheProductionDatabase.txt").write_text("pom.xml|h2|test-database\n")
         (store / "BuildSetupTests.testJvmsAreReused.txt").write_text("")
+        warnings = project / "target/harness-warnings"
+        warnings.mkdir(parents=True)
+        (warnings / "CodeRulesTests.reaches.txt").write_text("CodeRulesTests.reaches: 2 to decide on. Fix them\n  one\n  two\n")
+        (warnings / "CodeRulesTests.accepted.txt").write_text("CodeRulesTests.accepted: 1 accepted: a reason\n")
         with mock.patch.object(baseline.Path, "resolve", lambda self: project):
             calls, printed = self.run_main(0, reports={"BuildSetupTests": ["a"]})
         rules = next(call for call in calls if any("CodeRulesTests" in arg for arg in call))
@@ -656,6 +660,9 @@ class MainTests(unittest.TestCase):
         self.assertIn("Build and configuration: 1 problems are recorded in src/test/resources/harness_store\n"
                       "  BuildSetupTests.testsRunOnTheProductionDatabase: 1\n", printed.replace("\r\n", "\n"))
         self.assertNotIn("testJvmsAreReused", printed)
+        self.assertIn("Only reported: CodeRulesTests.reaches: 2 to decide on, listed in "
+                      "target/harness-warnings/CodeRulesTests.reaches.txt\n", printed.replace("\r\n", "\n"))
+        self.assertNotIn("accepted", printed)
         self.assertEqual("BuildSetupTests.a\n", (project / "target" / baseline.RULES_RAN).read_text())
         # The records and the reports of the run before are still there, and prove nothing.
         with mock.patch.object(baseline.Path, "resolve", lambda self: project), \
