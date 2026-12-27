@@ -1865,6 +1865,104 @@ class CheckTests(unittest.TestCase):
         self.assertIn("unknown item W-nothere", lines[0])
 
 
+class ProgressTests(unittest.TestCase):
+    """What changed between two reports: a finding that is gone isn't always fixed."""
+
+    CLOCK, SLEEP = "CodeRulesTests.timeComesFromAClock", "CodeRulesTests.testsWaitForWhatTheyNeed"
+
+    def report(self, findings: list[dict], **fields) -> dict:
+        return {**modules_report(findings, {}), "gates_run": [self.CLOCK, self.SLEEP, "NullAway", "ErrorProne"], "checks": "1",
+                "signals": ["stale-comment", "suppression"], "harnessed": True, "rules_in_build": [self.CLOCK, self.SLEEP],
+                "rules": assess.rule_rows({}, {}, [], []), **fields}
+
+    def counts(self, now: dict, before: dict) -> dict:
+        since = assess.progress(now, before)
+        return {key: sum(row["count"] for row in since[key]) for key, _ in assess.PROGRESS_KINDS if since[key]}
+
+    def null(self, name: str) -> dict:
+        path = f"src/main/java/com/acme/shop/orders/{name}.java"
+        return {**finding("NullAway", "orders", 1), "id": name, "detail": f"{path}:3: NullAway: may be null"}
+
+    def test_a_finding_is_fixed_only_when_its_check_ran_again(self):
+        before = self.report([finding(self.CLOCK, "orders", 1), finding(self.SLEEP, "orders", 1), finding("stale-comment", "orders", 1, "signal")])
+        self.assertEqual({"fixed": 3}, self.counts(self.report([]), before))
+        self.assertEqual({"fixed": 2, "unchecked": 1}, self.counts(self.report([], gates_run=[self.CLOCK]), before))
+        self.assertEqual({"fixed": 1, "unchecked": 2}, self.counts(self.report([], build_note="The build failed"), before))
+
+    def test_a_check_that_did_not_run_before_brings_no_new_problems(self):
+        now = self.report([finding(self.CLOCK, "orders", 1), finding(self.SLEEP, "orders", 1), finding("suppression", "orders", 1, "signal")])
+        self.assertEqual({"new": 1, "first_checked": 2}, self.counts(now, self.report([], gates_run=[self.SLEEP], signals=[])))
+
+    def test_a_test_that_needs_an_order_is_fixed_only_in_the_same_order(self):
+        failing = {**finding("test-depends-on-order", "orders", 1, "signal"), "detail": "A.java:1: A.b() fails in random order (seed 7), passes"}
+        before = self.report([failing], test_contexts={"random_order": {"seed": 7}})
+        for ordered, expected in (({"seed": 7}, "fixed"), ({"seed": 8}, "unchecked"), ({"not_run": "x", "seed": 7}, "unchecked"), (None, "unchecked")):
+            with self.subTest(ordered):
+                self.assertEqual({expected: 1}, self.counts(self.report([], test_contexts={"random_order": ordered}), before))
+
+    def test_a_check_switched_off_in_the_code_is_accepted_not_fixed(self):
+        root = Path(tempfile.mkdtemp())
+        write(root, {
+            "src/main/java/com/acme/shop/orders/Marked.java": "@org.jspecify.annotations.NullUnmarked class Marked {}\n",
+            "src/main/java/com/acme/shop/orders/Fixed.java": "// @NullUnmarked was here\nclass Fixed {}\n",
+            "src/main/java/com/acme/shop/orders/Older.java": "@SuppressWarnings({\"unchecked\", \"NullAway\"}) class Older {}\n",
+            "src/main/java/com/acme/shop/orders/Eq.java": "@SuppressWarnings(\"EqualsHashCode\") class Eq {}\n"})
+        marks = assess.silenced_checks(root)
+        older = "src/main/java/com/acme/shop/orders/Older.java"
+        equals = {**finding("ErrorProne.EqualsHashCode", "orders", 1), "detail": "src/main/java/com/acme/shop/orders/Eq.java:1: no"}
+        before = self.report([self.null("Marked"), self.null("Fixed"), self.null("Older"), equals], silenced={older: marks[older]})
+        self.assertEqual({"fixed": 2, "accepted": 2}, self.counts(self.report([], silenced=marks), before), "Older had its mark before")
+        package = {"src/main/java/com/acme/shop/orders/package-info.java": {"NullAway": 1}}
+        self.assertEqual({"accepted": 1}, self.counts(self.report([], silenced=package), self.report([self.null("Fixed")])))
+
+    def test_a_class_moved_to_another_package_is_neither_fixed_nor_new(self):
+        def reads(package: str, line: int) -> dict:
+            return {**finding(self.CLOCK, package, 1), "detail": f"Method <com.acme.shop.{package}.Desk.now()> calls method "
+                                                                 f"<java.time.Instant.now()> in (Desk.java:{line})"}
+        before = self.report([reads("orders", 3), {**self.null("Desk"), "id": "old"}])
+        there = {**self.null("Desk"), "id": "new", "detail": "src/main/java/com/acme/shop/desk/Desk.java:9: NullAway: other"}
+        since = assess.progress(self.report([reads("desk", 9), there]), before)
+        self.assertEqual((2, 2, [], []), tuple(since[key] for key in ("unchanged", "moved", "fixed", "new")))
+
+    def test_more_recorded_problems_are_accepted_and_a_weaker_level_is_loosened(self):
+        before = self.report([], rules=assess.rule_rows({self.SLEEP: ("warn", "")}, {self.CLOCK: 2}, [], []))
+        now = self.report([], rules=assess.rule_rows({self.CLOCK: ("warn", "until Q2")}, {self.CLOCK: 5}, [], []))
+        since = assess.progress(now, before)
+        self.assertEqual([{"rule": self.CLOCK, "count": 3, "how": "saved as older problems"}], since["accepted"])
+        self.assertEqual([{"rule": self.CLOCK, "before": "new-only", "now": "warn", "reason": "until Q2"}], since["loosened"])
+        gone = assess.progress(self.report([], rules_in_build=[self.SLEEP]), before)["loosened"]
+        self.assertEqual([(self.CLOCK, "not in the build")], [(row["rule"], row["now"]) for row in gone])
+
+    def test_adopting_the_harness_loosens_nothing(self):
+        now = self.report([], rules=assess.rule_rows({self.CLOCK: ("warn", "")}, {}, [], []), rules_in_build=[self.CLOCK])
+        self.assertEqual([], assess.progress(now, self.report([], harnessed=False, rules_in_build=[]))["loosened"])
+
+    def test_an_older_report_is_still_compared_and_the_gaps_are_named(self):
+        before = modules_report([finding(self.CLOCK, "orders", 1)], {})
+        now = self.report([finding(self.CLOCK, "orders", 2), finding(self.SLEEP, "orders", 1)])
+        since = assess.progress(now, before)
+        self.assertEqual({"new": 1, "fixed": 1, "first_checked": 1}, self.counts(now, before))
+        self.assertEqual(2, len(since["notes"]))
+        self.assertEqual([], since["loosened"])
+
+    def test_fewer_tests_are_named_beside_the_fixes(self):
+        before, now = self.report([]), self.report([])
+        before["modules"], now["modules"] = [{"module": "orders", "tests": 3}], [{"module": "orders", "tests": 1}]
+        self.assertEqual([{"module": "orders", "before": 3, "now": 1}], assess.progress(now, before)["fewer_tests"])
+
+    def test_the_brief_and_the_page_show_it(self):
+        before = self.report([finding(self.CLOCK, "orders", 1)])
+        now = self.report([finding(self.SLEEP, "orders", 1)], rules=assess.rule_rows({self.SLEEP: ("warn", "Q1 <soon>")}, {}, [], []))
+        now["progress"] = assess.progress(now, before)
+        line = "Since abc (now): 1 new, 1 fixed or removed, 1 rule loosened, 0 still there"
+        self.assertIn(line, assess.brief(now))
+        self.assertIn(f"  loosened: {self.SLEEP}: new-only before, warn now: Q1 <soon>", assess.brief(now))
+        page = assess.render(now)
+        self.assertIn(line, page)
+        self.assertIn("Q1 &lt;soon&gt;", page.split('id="progress"')[1].split("</table>")[0])
+        self.assertNotIn('id="progress"', assess.render(before))
+
+
 class PartialInstallCheckTests(unittest.TestCase):
     def test_a_rule_that_did_not_run_proves_nothing_fixed(self):
         broken = finding("ModuleBoundariesTests.cycle", "orders", 1)

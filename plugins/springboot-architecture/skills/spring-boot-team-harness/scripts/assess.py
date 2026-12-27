@@ -3,7 +3,7 @@
 
 Usage:
     python3 assess.py <project-dir> [--out <dir>] [--days 90] [--no-build] [--measure-contexts] [--random-order [SEED]]
-    python3 assess.py <project-dir> --check <item,...> --against <report.json>
+    python3 assess.py <project-dir> --against <report.json> [--check <item,...>]
     python3 assess.py --render <dir>
 
 It checks out the project's last commit in a temporary git clone, applies the harness there and runs baseline.py,
@@ -26,7 +26,8 @@ findings or rules they rest on), the work items to do first and why, and starter
 report doesn't have, and otherwise writes report.html with it.
 
 The report groups the findings into causes, what one change fixes, and into work items, one per rule and module; the
-page hands causes to an agent with the fix-audit skill. --check C-1,W-2 --against <earlier report.json>
+page hands causes to an agent with the fix-audit skill. --against <earlier report.json> says what changed since: fixed,
+new, accepted, loosened, or no longer checked. --check C-1,W-2 with it
 confirms causes or work items on the last commit: it exits 1 unless each has no findings left, no new finding
 appeared under its rule or in its modules, and its modules kept all their test methods.
 """
@@ -2085,6 +2086,10 @@ def brief(report: dict, limit: int = 60) -> str:
               if text]
     if module_api_note(report):
         lines.append(f"NOTE: {module_api_note(report)}")
+    if report.get("progress"):
+        lines.append(progress_line(report["progress"]))
+        lines += [f"  {what}: {name}: {detail}" for what, name, detail in progress_rows(report["progress"])]
+        lines += [f"  NOTE: {note}" for note in report["progress"]["notes"]]
     for row in report.get("rules", []):
         if row["level"] != row["default"] or row["reason"]:
             lines.append(f"CHOICE: {row['rule']}={row['level']} (default {row['default']}): "
@@ -2243,6 +2248,148 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
     lines += [f"note new elsewhere: {finding['rule']} in {finding['module']}: {finding['detail']}"
               for finding in others]
     return passed, lines + context_warning(report.get("test_contexts", {}), previous.get("test_contexts", {}))
+
+
+def checks_digest() -> str:
+    """Changes when the harness's own checks do: a finding can then come or go with no change in the project."""
+    sources = [*SCRIPTS.glob("*.py"), *(SCRIPTS.parent / "assets" / "tests").glob("*.java")]
+    return finding_id(*(path.read_text(encoding="utf-8") for path in sorted(sources)))
+
+
+def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
+    """Per source file, how many marks switch a compiler check off: @NullUnmarked for NullAway, and each name in a
+    @SuppressWarnings."""
+    found = {}
+    for source in (project / "src").rglob("*.java"):
+        text = JAVA_COMMENT.sub(lambda part: "" if part[0].startswith("/") else part[0],
+                                source.read_text(encoding="utf-8", errors="replace"))
+        marks = Counter(name for listed in re.findall(r"@SuppressWarnings\s*\(([^)]*)\)", text)
+                        for name in re.findall(r'"([^"\n]+)"', listed))
+        marks["NullAway"] += len(re.findall(r"@(?:[\w.]+\.)?NullUnmarked\b", text))
+        if +marks:
+            found[source.relative_to(project).as_posix()] = dict(+marks)
+    return found
+
+
+def was_checked(report: dict, finding: dict) -> bool:
+    """Whether this report could have held the finding. A report from before a list existed vouches only for the rules
+    it has findings under."""
+    rule, known = finding["rule"], {found["rule"] for found in report["findings"]}
+    if finding.get("by") and finding["by"] not in report.get("detectors", []):
+        return False
+    gate = rule.split(".")[0]
+    if gate in HARNESS_TESTS | {"NullAway", "ErrorProne"}:
+        return not report["build_note"] and bool({gate, rule} & set(report.get("gates_run", known)))
+    if rule == "test-depends-on-order":
+        # Another order proves nothing about a test that failed in this one.
+        seed = re.search(r"\(seed (\d+)\)", finding["detail"])
+        ordered = report["test_contexts"].get("random_order") or {}
+        return "not_run" not in ordered and bool(seed) and ordered.get("seed") == int(seed[1])
+    return rule in report.get("signals", known)
+
+
+def without_place(finding: dict) -> tuple[str, str]:
+    """What stays the same when a class moves to another package or line."""
+    detail = re.sub(r"[\w./$-]*/(?=[\w$-]+\.\w+)", "", finding["detail"])
+    return finding["rule"], (detail.split(".java")[0] if finding["rule"] == "NullAway"
+                             else re.sub(r"(\.\w+):\d+", r"\1", shorten(detail)))
+
+
+NOT_IN_BUILD = "not in the build"
+
+
+def progress(report: dict, previous: dict) -> dict:
+    """What changed since an earlier report. A finding that is gone counts as fixed only when its check ran again and
+    nothing in the code switches that check off."""
+    before = {finding["id"]: finding for finding in previous["findings"]}
+    now = {finding["id"]: finding for finding in report["findings"]}
+    came = defaultdict(list)
+    for name, finding in now.items():
+        if name not in before:
+            came[without_place(finding)].append(finding)
+    marks, old_marks = report.get("silenced", {}), previous.get("silenced", {})
+
+    def switched_off(finding: dict) -> bool:
+        check = finding["rule"].removeprefix("ErrorProne.")
+        path = re.match(r"(.+?\.java)\b", finding["detail"])
+        if finding["rule"] != "NullAway" and check == finding["rule"] or not path:
+            return False
+        return any(marks.get(name, {}).get(check, 0) > old_marks.get(name, {}).get(check, 0)
+                   for name in (path[1], path[1].rpartition("/")[0] + "/package-info.java"))
+
+    gone, moved = defaultdict(list), 0
+    for name, finding in before.items():
+        if name in now:
+            continue
+        if came[without_place(finding)]:
+            came[without_place(finding)].pop()
+            moved += 1
+        else:
+            gone["unchecked" if not was_checked(report, finding) else "accepted" if switched_off(finding)
+                 else "fixed"].append(finding)
+    fresh = [finding for left in came.values() for finding in left]
+
+    def per_rule(findings: list[dict], how: str = "") -> list[dict]:
+        grouped = defaultdict(list)
+        for finding in findings:
+            grouped[finding["rule"]].append(finding)
+        return [{"rule": rule, "count": len(mine), "example": mine[0]["detail"], **({"how": how} if how else {})}
+                for rule, mine in sorted(grouped.items(), key=lambda pair: (-len(pair[1]), pair[0]))]
+
+    def level(of: dict, row: dict) -> str | None:
+        """None when the report can't say: it is from before it listed the rules in the build."""
+        if not of.get("harnessed"):
+            return NOT_IN_BUILD
+        if row["rule"].startswith("LogLeakCheck."):
+            return row["level"]
+        return None if "rules_in_build" not in of else row["level"] if row["rule"] in of["rules_in_build"] else NOT_IN_BUILD
+
+    order = ("error", "new-only", "warn", NOT_IN_BUILD)
+    old_rows = {row["rule"]: row for row in previous.get("rules", [])}
+    rows = [(old_rows[row["rule"]], row) for row in report.get("rules", []) if row["rule"] in old_rows]
+    levels = [(row, level(previous, old), level(report, row)) for old, row in rows]
+    recorded = [{"rule": row["rule"], "count": (row["recorded"] or 0) - (old["recorded"] or 0),
+                 "how": "saved as older problems"} for old, row in rows
+                if (row["recorded"] or 0) > (old["recorded"] or 0)]
+    tests = {row["module"]: row["tests"] for row in report["modules"]}
+    notes = []
+    if previous.get("checks") != report.get("checks"):
+        notes.append("The harness's own checks changed in between, so some differences come from them, not from the code.")
+    if not old_rows or previous.get("harnessed") and "rules_in_build" not in previous:
+        notes.append("The earlier report is from before these lists, so what was accepted or loosened is incomplete.")
+    return {"commit": previous["commit"], "generated": previous["generated"], "unchanged": len(before.keys() & now.keys()) + moved,
+            "moved": moved, "fixed": per_rule(gone["fixed"]), "unchecked": per_rule(gone["unchecked"]),
+            "accepted": per_rule(gone["accepted"], "its check is switched off in the code") + recorded,
+            "new": per_rule([finding for finding in fresh if was_checked(previous, finding)]),
+            "first_checked": per_rule([finding for finding in fresh if not was_checked(previous, finding)]),
+            "loosened": [{"rule": row["rule"], "before": old, "now": new, "reason": row["reason"]}
+                         for row, old, new in levels if old and new and order.index(new) > order.index(old)],
+            "fewer_tests": [{"module": row["module"], "before": row["tests"], "now": tests.get(row["module"], 0)}
+                            for row in previous["modules"] if tests.get(row["module"], 0) < row["tests"]],
+            "notes": notes}
+
+
+PROGRESS_KINDS = (("new", "new"), ("fixed", "fixed or removed"), ("accepted", "accepted, not fixed"),
+                  ("unchecked", "not checked this time"), ("first_checked", "found by a check that didn't run before"))
+
+
+def progress_line(since: dict) -> str:
+    """Since abc1234 (date): 6 fixed or removed, 2 not checked this time, 40 still there."""
+    counts = [f"{sum(row['count'] for row in since[key])} {label}" for key, label in PROGRESS_KINDS if since[key]]
+    counts += [f"{len(since['loosened'])} {'rule' if len(since['loosened']) == 1 else 'rules'} loosened"] if since["loosened"] else []
+    still = f"{since['unchanged']} still there" + (f" ({since['moved']} in another place)" if since["moved"] else "")
+    return f"Since {since['commit']} ({since['generated']}): {', '.join([*counts, still])}"
+
+
+def progress_rows(since: dict) -> list[tuple[str, str, str]]:
+    """What changed, the rule or module, and the detail: one row each, for the brief and the page."""
+    rows = [(f"{row['count']} {label}", row["rule"], row.get("how") or "e.g. " + clip(finding_brief(shorten(row["example"])), 160))
+            for key, label in PROGRESS_KINDS for row in since[key]]
+    rows += [("loosened", row["rule"], f"{row['before']} before, {row['now']} now"
+              + ("" if row["now"] == NOT_IN_BUILD else f": {row['reason'] or 'no reason given'}")) for row in since["loosened"]]
+    rows += [("fewer tests", row["module"], f"{row['before']} test methods before, {row['now']} now: a finding can be gone "
+              "because its test is") for row in since["fewer_tests"]]
+    return rows
 
 
 def context_warning(now: dict, before: dict) -> list[str]:
@@ -4449,6 +4596,18 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         status = ('<p class="status">Agent review: not started. <a href="#causes?review=open">See the causes</a>. '
                   f'<span class="small">{html.escape(found_line)}</span></p>')
     status = found_status + status
+    since, progress_body = report.get("progress"), ""
+    if since:
+        status += (f'<p class="status">{html.escape(progress_line(since))}. <a href="#progress">What changed</a>.</p>')
+        progress_body = (
+            f'<h2 id="progress">Since {html.escape(since["commit"])}</h2><p class="lead">A finding counts as fixed only when its '
+            "check ran again and nothing in the code switches that check off. A class renamed in place shows as fixed and new."
+            f'{"".join(" " + html.escape(note) for note in since["notes"])}</p>'
+            '<div class="scroll"><table class="stack"><thead><tr><th>What changed</th><th>Rule or module</th><th>Detail</th></tr>'
+            "</thead>" + "".join(
+                f'<tr><td>{html.escape(what)}</td><td>{html.escape(catalog.get(name, {}).get("title", name))}<br><code>'
+                f'{html.escape(name)}</code></td><td>{html.escape(detail)}</td></tr>' for what, name, detail in progress_rows(since))
+            + "</table></div>")
 
     test_rules = {group: defaultdict(list) for group in TEST_GROUPS}
     for entry in (entry for entry in grouped if HARM_OF[entry["area"]] == "t4"):
@@ -4581,7 +4740,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                  + "".join(f"<li>{inline(line)}</li>" for line in todo) + "</ol></div>" if todo else ""))
     blind_body = (f'{limits}<div class="read">{read}<div class="bars">{bar_html}</div></div>'
                   f'<table><tbody>{blind_rows}</tbody></table>{build_output}')
-    start_body = (f'{fixes}<h2 id="checked">What the agent checked</h2><p class="lead">Each cause the agent read the code '
+    start_body = (f'{fixes}{progress_body}<h2 id="checked">What the agent checked</h2><p class="lead">Each cause the agent read the code '
                   'behind, in its words. Open one for what it read, what a run proved, and the command that hands it to '
                   f'an agent.</p>{checked_html}<div class="brief">{"<h2>Reviewer conclusions</h2>" if verdict or not conclusions or blocks else ""}'
                   f'{concluded}</div>')
@@ -4657,7 +4816,9 @@ def main():
     parser.add_argument("--check", metavar="ITEMS",
                         help="Comma-separated cause or work item ids from --against: exit 1 unless each is fixed, with "
                              "no new finding under its rule or in its modules and no test method lost there")
-    parser.add_argument("--against", metavar="REPORT", help="The report.json the --check items come from")
+    parser.add_argument("--against", metavar="REPORT",
+                        help="An earlier report.json: also say what was fixed, accepted, loosened, new or not checked "
+                             "since. The --check items come from it")
     parser.add_argument("--judge", choices=["jev"],
                         help="Also judge each one-line comment with TypeSafe's Jev: sends the comment and its line of "
                              "code, string literals masked and never a configuration value, to api.typesafe.ai, so "
@@ -4693,12 +4854,16 @@ def main():
         return
     if not args.project:
         parser.error("the project is required, unless --render")
-    if bool(args.check) != bool(args.against):
-        parser.error("--check and --against go together")
+    if args.check and not args.against:
+        parser.error("--check needs --against, the report its items come from")
     if args.judge and not os.environ.get("TYPESAFE_API_KEY"):
         parser.error("--judge jev needs TYPESAFE_API_KEY in the environment")
     if args.check and args.no_build:
         parser.error("--check needs the build: a gate item can't be confirmed fixed without it")
+    # Read before the build: --out can be the same folder, and a wrong file should not cost a whole run.
+    previous = json.loads(Path(args.against).read_text(encoding="utf-8")) if args.against else None
+    if previous is not None and not (isinstance(previous, dict) and {"findings", "modules", "commit"} <= previous.keys()):
+        parser.error(f"--against {args.against} is not a report.json of an assessment")
     sys.stdout.reconfigure(encoding="utf-8")
     project = Path(args.project).resolve()
     rev = run(["git", "rev-parse", "HEAD"], project)
@@ -4720,7 +4885,8 @@ def main():
                  "module_api_declared": module_api_declared(source),
                  "harnessed": installed_rule_areas(source / "src" / "test" / "java" / Path(*base.split("."))) is not None,
                  "observability_installed": (source / "docs" / "observability.md").exists(),
-                 "own_rule_tests": own_rule_tests(source),
+                 "own_rule_tests": own_rule_tests(source), "silenced": silenced_checks(source),
+                 "rules_in_build": sorted(declared_rules(source, HARNESS_TESTS)),
                  "extras_on": extras_on(source) if any((source / name).exists() for name in ("pom.xml", *GRADLE_BUILD_FILES)) else []}
         chosen, mistakes = team_choices(source)
         unread = unread_choices(source, chosen, facts["harnessed"])
@@ -4778,13 +4944,20 @@ def main():
               "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview,
               "rules": rule_rows({rule: chosen[rule] for rule in chosen if rule not in unread}, recorded, ran, findings),
               "choice_mistakes": mistakes, "unread_choices": unread,
-              "own_rule_tests": facts["own_rule_tests"], "extras_on": facts["extras_on"]}
+              "own_rule_tests": facts["own_rule_tests"], "extras_on": facts["extras_on"],
+              "silenced": facts["silenced"], "rules_in_build": facts["rules_in_build"], "checks": checks_digest(),
+              "signals": sorted(rule for rule in FIXED_RULES if rule not in ("NullAway", "ErrorProne", REMOTE_CALLS)
+                                and not rule.startswith("ModuleBoundariesTests."))}
+    if previous:
+        report["progress"] = progress(report, previous)
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     # No page until the agent has checked the code: unchecked rule matches read as harm the code may already guard.
     (out / "report.html").unlink(missing_ok=True)
     print(count_line(report))
+    if previous:
+        print(progress_line(report["progress"]) + ". --brief lists them.")
     for line in (warning, note, module_api_note(report), measured_text(facts["test_contexts"].get("measured")).strip()):
         if line:
             print(line)
@@ -4797,7 +4970,6 @@ def main():
         print("ERROR: the build failed, so this assessment is incomplete. Fix what it says above, or in "
               f"{out / 'build.log'}, and assess again.", file=sys.stderr)
     if args.check:
-        previous = json.loads(Path(args.against).read_text(encoding="utf-8"))
         concluded = Path(args.against).parent / "conclusions.json"
         passed, lines = check(report, previous, [item.strip() for item in args.check.split(",") if item.strip()],
                               json.loads(concluded.read_text(encoding="utf-8")) if concluded.is_file() else None)
