@@ -84,7 +84,7 @@ When a request matches one of these, read the code it touches, then load its ski
 - Upgrading Spring Boot or Java: `springboot-migration`
 - Reviewing code, a slow endpoint or query, or whether the tests catch bugs: `code-reviewer`
 - Writing tests for HTTP clients, messaging, events, who may call each route, or full-API tests with containers: `writing-springboot-tests`
-- A rule this project's code must keep, stated by the user or a decision record, or finding the rules nothing enforces yet: `add-rule`
+- A rule this project's code must keep, stated by the user or a decision record, or behind a mistake the user corrects that other code could repeat, or finding the rules nothing enforces yet: `add-rule`
 - Causes or work items from a harness assessment (ids such as `C-3f2a1b0c` or `W-3f2a1b0c`): `fix-audit`
 - Changing these rules or the build checks: `spring-boot-team-harness`
 <!-- modules:begin -->

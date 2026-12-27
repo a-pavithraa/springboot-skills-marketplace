@@ -1,6 +1,6 @@
 ---
 name: add-rule
-description: Turns a rule this project's code must keep (only one module may read a database, only one service may create an access proof, no controller may call a lookup that trusts its input) into an ArchUnit test the build enforces and the harness protects. Use when the user states such a rule, when a review finds a break of one, when a decision record says "always" or "never" about code, or when the user asks to find the rules the code relies on but nothing enforces.
+description: Turns a rule this project's code must keep (only one module may read a database, only one service may create an access proof, no controller may call a lookup that trusts its input) into an ArchUnit test the build enforces and the harness protects. Use when the user states such a rule, when the user corrects a mistake that other code could repeat, when a review finds a break of one, when a decision record says "always" or "never" about code, or when the user asks to find the rules the code relies on but nothing enforces.
 ---
 
 # Add a rule
