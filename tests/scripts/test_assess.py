@@ -2000,6 +2000,14 @@ class ProgressTests(unittest.TestCase):
         gone = assess.progress(self.report([], rules_in_build=[self.SLEEP]), before)["loosened"]
         self.assertEqual([(self.CLOCK, "not in the build")], [(row["rule"], row["now"]) for row in gone])
 
+    def test_a_first_baseline_is_one_row(self):
+        first = [{"rule": rule, "before": 0, "now": 2} for rule in (self.CLOCK, self.SLEEP)]
+        since = {**assess.progress(self.report([]), self.report([])), "recorded": first}
+        self.assertEqual([("saved in the baseline", "2 rules", "4 older problems, in rules with none saved before: the build lets them through")],
+                         assess.progress_rows(since))
+        since["recorded"] = [first[0], {**first[1], "before": 1}]
+        self.assertEqual([self.CLOCK, self.SLEEP], [name for _, name, _ in assess.progress_rows(since)])
+
     def test_adopting_the_harness_loosens_nothing(self):
         now = self.report([], rules=assess.rule_rows({self.CLOCK: ("warn", "")}, {}, [], []), rules_in_build=[self.CLOCK])
         self.assertEqual([], assess.progress(now, self.report([], harnessed=False, rules_in_build=[]))["loosened"])
@@ -2130,6 +2138,8 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(assess.fails_until_fixed({"rule": "BuildSetupTests.parallelSettingsLiveInOneFile"}))
         self.assertTrue(assess.fails_until_fixed({"rule": "CodeRulesTests.springTestsHoldTheContextLock"}))
         self.assertFalse(assess.fails_until_fixed({"rule": "CodeRulesTests.timeComesFromAClock"}))
+        bug = {"rule": "ErrorProne.BoxedPrimitiveEquality"}
+        self.assertTrue(assess.fails_until_fixed(bug) and assess.installed_whatever_is_chosen(bug), "it stops the compile")
         self.assertTrue(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.flywayMigrationsRun"}))
         self.assertTrue(assess.installed_whatever_is_chosen({"rule": "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent"}))
         self.assertFalse(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.testJvmsAreReused"}))
@@ -2646,6 +2656,9 @@ class ErrorProneTests(unittest.TestCase):
                  "Return value of 'orElseThrow' must be used\n")
         output = error + error + ("[ERROR] /C:/T/project/src/main/java/com/acme/shop/orders/A.java:[3,1] [NullAway] "
                                   "dereferenced expression is @Nullable\n")
+        listed = "src/main/java/com/acme/shop/orders/Ledger.java:12: error: [ReturnValueIgnored] Return value of 'orElseThrow' must be used\n"
+        self.assertEqual(assess.error_prone_findings(target, BASE, error), assess.error_prone_findings(target, BASE, listed),
+                         "as baseline.py lists it")
         findings = assess.error_prone_findings(target, BASE, output)
         self.assertEqual([("ErrorProne.ReturnValueIgnored", "orders", "correctness")],
                          [(f["rule"], f["module"], f["area"]) for f in findings])

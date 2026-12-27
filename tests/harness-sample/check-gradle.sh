@@ -250,6 +250,14 @@ elif grep -q "didn't run, so nothing shows what they would find" baseline.log; t
 else fail "baseline.py: a build that skips its tests failed for another reason"; tail -30 baseline.log; fi
 rm -f baseline.log
 reset
+printf 'package com.acme.shop.orders;\n\nclass Sizes {\n    static boolean same(Integer first, Integer second) {\n        return first == second;\n    }\n}\n' \
+  > src/main/java/com/acme/shop/orders/Sizes.java
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 \
+  && grep -q '^src/main/java/com/acme/shop/orders/Sizes.java:5: error: \[BoxedPrimitiveEquality\]' baseline.log; then
+  pass "baseline.py: lists an error of Error Prone's to fix, and records the rest"
+else fail "baseline.py: stopped at an error of Error Prone's, or hid it"; tail -30 baseline.log; fi
+rm -f baseline.log
+expect_failure "Error Prone: two boxed numbers compared with ==" 'error: \[BoxedPrimitiveEquality\]' compileJava
 base=$(git rev-parse HEAD)
 echo 'CodeRulesTests.codeLogsInsteadOfPrinting=error' > src/test/resources/harness-rules.properties
 expect_failure "choices: at error a recorded violation fails" 'was violated' test --tests '*.CodeRulesTests'

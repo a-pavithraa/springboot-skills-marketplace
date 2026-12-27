@@ -47,6 +47,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Queue;
@@ -366,6 +367,9 @@ class CodeRulesTests {
     /** The values that ask for no transaction: Spring suspends the caller's, or refuses to run inside one. */
     private static final Set<String> NO_TRANSACTION = Set.of("NOT_SUPPORTED", "NEVER");
 
+    /** Each call starts something of its own, also from a caller with the same settings. */
+    private static final Set<String> NEW_TRANSACTION = Set.of("REQUIRES_NEW", "NESTED");
+
     private static final String PRIMARY = "org.springframework.context.annotation.Primary";
 
     /** @Bean methods of this project that return a DataSource or a TransactionManager. */
@@ -505,12 +509,20 @@ class CodeRulesTests {
     void exceptionsGoToTheLogger() {
         chosen("CodeRulesTests.exceptionsGoToTheLogger", noClasses()
                 .should()
-                .callMethodWhere(com.tngtech.archunit.core.domain.JavaCall.Predicates.target(
-                        com.tngtech.archunit.core.domain.properties.HasName.Predicates.name("printStackTrace")))
+                .callMethodWhere(DescribedPredicate.<JavaMethodCall>describe(
+                        "target name 'printStackTrace'", // names the rule's record, so it stays as it was
+                        call -> call.getName().equals("printStackTrace") && !writesToAString(call)))
                 .because("printStackTrace skips log levels and the trace id, so the failure can't be found. "
                         + "Log it with org.slf4j.Logger")
                 .allowEmptyShould(true))
                 .check(MAIN);
+    }
+
+    private static boolean writesToAString(JavaMethodCall call) {
+        return call.getTarget().getRawParameterTypes().stream()
+                        .anyMatch(type -> type.isEquivalentTo(java.io.PrintWriter.class))
+                && call.getOrigin().getConstructorCallsFromSelf().stream()
+                        .anyMatch(made -> made.getTargetOwner().isEquivalentTo(java.io.StringWriter.class));
     }
 
     @Test
@@ -1280,7 +1292,13 @@ class CodeRulesTests {
             public void check(JavaMethod method, ConditionEvents events) {
                 boolean broad = method.getRawParameterTypes().stream()
                         .anyMatch(type -> catchAll.contains(type.getName()));
-                if (!broad) {
+                // @ExceptionHandler({A.class, B.class}) with a parameter of their common type catches only those two.
+                List<String> named = method.tryGetAnnotationOfType("org.springframework.web.bind.annotation.ExceptionHandler").stream()
+                        .flatMap(annotation -> Stream.of("value", "exception").flatMap(name -> annotation.get(name).stream()))
+                        .flatMap(types -> types instanceof JavaClass[] classes ? Stream.of(classes) : Stream.empty())
+                        .map(JavaClass::getName)
+                        .toList();
+                if (!broad || (!named.isEmpty() && named.stream().noneMatch(catchAll::contains))) {
                     return;
                 }
                 method.getMethodCallsFromSelf().stream()
@@ -2218,12 +2236,27 @@ class CodeRulesTests {
 
     /**
      * Through the proxy, the callee's @Transactional would only have joined the caller's transaction, so skipping it
-     * changes nothing. Any other attribute (a new transaction, an isolation, a rollback rule, another manager) or a
-     * writer called from a read-only transaction still counts as skipped.
+     * changes nothing. Any other attribute (a new transaction, an isolation, a rollback rule, another manager) the
+     * caller doesn't have too, or a writer called from a read-only transaction, still counts as skipped. A private
+     * method has the transactions of the methods that call it.
      */
     private static boolean joinsTheCallersTransaction(JavaCodeUnit caller, JavaMethod callee) {
-        if (!(caller instanceof JavaMethod method) || !transactional(method)) {
+        return joinsTheCallersTransaction(caller, callee, new HashSet<>());
+    }
+
+    private static boolean joinsTheCallersTransaction(JavaCodeUnit caller, JavaMethod callee, Set<JavaCodeUnit> seen) {
+        if (!(caller instanceof JavaMethod method)) {
             return false;
+        }
+        if (!transactional(method)) {
+            seen.add(method);
+            List<JavaCodeUnit> callers = method.getAccessesToSelf().stream().map(JavaAccess::getOrigin)
+                    .filter(origin -> !seen.contains(origin)).distinct().toList();
+            return method.getModifiers().contains(JavaModifier.PRIVATE) && !callers.isEmpty()
+                    && callers.stream().allMatch(origin -> joinsTheCallersTransaction(origin, callee, seen));
+        }
+        if (TRANSACTIONAL.stream().anyMatch(type -> sameSettings(method, callee, type))) {
+            return true;
         }
         boolean callerReadOnly = readOnly(method.isAnnotatedWith(TRANSACTIONAL.get(0))
                 ? method.tryGetAnnotationOfType(TRANSACTIONAL.get(0)).flatMap(CodeRulesTests::readOnlyFlag)
@@ -2231,6 +2264,17 @@ class CodeRulesTests {
         return TRANSACTIONAL.stream()
                 .flatMap(type -> callee.tryGetAnnotationOfType(type).stream())
                 .allMatch(annotation -> joins(annotation, callerReadOnly));
+    }
+
+    private static boolean sameSettings(JavaMethod caller, JavaMethod callee, String type) {
+        Optional<? extends JavaAnnotation<?>> own = caller.isAnnotatedWith(type) ? caller.tryGetAnnotationOfType(type)
+                : caller.getOwner().tryGetAnnotationOfType(type);
+        return own.isPresent() && callee.tryGetAnnotationOfType(type)
+                .filter(annotation -> !propagation(annotation).map(NEW_TRANSACTION::contains).orElse(false))
+                .filter(annotation -> annotation.getProperties().keySet().equals(own.get().getProperties().keySet())
+                        && annotation.getProperties().entrySet().stream().allMatch(setting -> Objects.deepEquals(
+                                setting.getValue(), own.get().getProperties().get(setting.getKey()))))
+                .isPresent();
     }
 
     private static boolean joins(JavaAnnotation<?> annotation, boolean callerReadOnly) {

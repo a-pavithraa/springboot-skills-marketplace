@@ -391,6 +391,21 @@ class CatchAll {
     String handle(Exception e) {
         return String.valueOf(e.getMessage());
     }
+
+    @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})
+    String refused(RuntimeException e) {
+        return String.valueOf(e.getMessage());
+    }
+
+    static String trace(Throwable failure) {
+        java.io.StringWriter text = new java.io.StringWriter();
+        failure.printStackTrace(new java.io.PrintWriter(text));
+        return text.toString();
+    }
+
+    static void dump(Throwable failure) {
+        failure.printStackTrace(new java.io.PrintWriter(System.err, true));
+    }
 }
 JAVA
 cat > src/main/java/com/acme/shop/orders/ParcelStore.java <<'JAVA'
@@ -489,6 +504,7 @@ package com.acme.shop.orders;
 
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -542,6 +558,69 @@ public class Ledger {
     }
 
     @Transactional
+    public void reconcile() {
+        total();
+    }
+
+    private long total() {
+        return balance();
+    }
+
+    public void preview() {
+        draft();
+    }
+
+    @Transactional
+    public void plan() {
+        draft();
+    }
+
+    private void draft() {
+        post();
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public long statement() {
+        return statement("all");
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public long statement(String account) {
+        return 0;
+    }
+
+    @Transactional
+    public long yearEnd() {
+        return statement("closed");
+    }
+
+    @Transactional
+    public void batch() {
+        save();
+    }
+
+    private void save() {
+        post();
+    }
+
+    public Runnable later() {
+        return this::save;
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void poll() {
+        process();
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void process() {}
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void journalAll() {
+        journal();
+    }
+
+    @Transactional
     public void post() {}
 
     @Transactional(readOnly = true)
@@ -554,12 +633,24 @@ public class Ledger {
 }
 JAVA
 "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-for caller in close audit reverse correct reopen archive; do
+for caller in close audit reverse correct reopen archive draft yearEnd save journalAll; do
   if grep -qE "Ledger\.$caller\([^)]*\)> calls method" out.log; then pass "CodeRulesTests: Ledger.$caller skips the callee's proxy"
   else fail "CodeRulesTests: Ledger.$caller's self-call was not reported"; fi
 done
 if grep -qF "Ledger.settle()> calls method" out.log; then fail "CodeRulesTests: a self-call that joins the caller's transaction was rejected"
 else pass "CodeRulesTests: a self-call that joins the caller's transaction passes"; fi
+for caller in total statement poll; do
+  if grep -qE "Ledger\.$caller\([^)]*\)> calls method" out.log; then fail "CodeRulesTests: Ledger.$caller already runs as the callee would and was rejected"
+  else pass "CodeRulesTests: Ledger.$caller already runs as the callee would and passes"; fi
+done
+if grep -qF "CatchAll.refused(" out.log; then fail "CodeRulesTests: a handler of named exceptions with their common type as parameter was rejected"
+else pass "CodeRulesTests: a handler of named exceptions with their common type as parameter passes"; fi
+if grep -qF "CatchAll.trace(" out.log; then fail "CodeRulesTests: a stack trace written to a string was rejected"
+else pass "CodeRulesTests: a stack trace written to a string passes"; fi
+if grep -qF "CatchAll.dump(java.lang.Throwable)> calls method <java.lang.Throwable.printStackTrace(" out.log; then pass "CodeRulesTests: a stack trace written to the console through a PrintWriter"
+else fail "CodeRulesTests: a stack trace written to the console through a PrintWriter was not reported"; fi
+if grep -qF "CatchAll.handle(" out.log; then pass "CodeRulesTests: a catch-all handler that returns the message"
+else fail "CodeRulesTests: a catch-all handler that returns the message was not reported"; fi
 if grep -qE "Ledger\.(carryOver|export)\([^)]*\)> calls method" out.log; then fail "CodeRulesTests: a self-call inside a TransactionTemplate or between @Async overloads was rejected"
 else pass "CodeRulesTests: a self-call inside a TransactionTemplate and one between @Async overloads pass"; fi
 for rule in catchAllHandlersKeepTheExceptionServerSide httpClientsComeFromTheBuilder transactionsDontWaitOnRemoteCalls proxiedMethodsCanBeIntercepted \
@@ -1447,7 +1538,8 @@ class Images {
     @org.jspecify.annotations.Nullable S3Client s3;
 }
 JAVA
-# Healthy code the design rules must not touch: two entities in a persistence package that refer to each other, an
+# Healthy code the design rules must not touch: two entities in a persistence package that refer to each other and to an
+# embeddable there, an
 # @Async listener on a Spring lifecycle event, and a virtual-thread executor for one fan-out.
 mkdir -p "$d/persistence"
 cat > "$d/persistence/OrderRow.java" <<'JAVA'
@@ -1465,6 +1557,20 @@ public class OrderRow {
 
     @ManyToOne(fetch = jakarta.persistence.FetchType.LAZY)
     @Nullable LineRow firstLine;
+
+    @jakarta.persistence.Embedded
+    @Nullable RowPeriod period;
+}
+JAVA
+cat > "$d/persistence/RowPeriod.java" <<'JAVA'
+package com.acme.shop.orders.persistence;
+
+import jakarta.persistence.Embeddable;
+import org.jspecify.annotations.Nullable;
+
+@Embeddable
+public class RowPeriod {
+    @Nullable String name;
 }
 JAVA
 cat > "$d/persistence/LineRow.java" <<'JAVA'
@@ -2925,8 +3031,14 @@ reset
 printf 'package com.acme.shop;\n\nclass CatalogIT {\n    @org.junit.jupiter.api.Test\n    void runs() {}\n}\n' > src/test/java/com/acme/shop/CatalogIT.java
 # A profile nobody switches on doesn't run it either.
 perl -0pi -e 's|(</project>)|  <profiles><profile><id>it</id><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId></plugin></plugins></build></profile></profiles>\n$1|' pom.xml
-expect_failure "BuildSetupTests: a test class Surefire never runs" 'CatalogIT.java: the build never runs its tests' \
-  test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
+"$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if grep -qF 'CatalogIT.java: the build never runs its tests' out.log; then pass "BuildSetupTests: a test class Surefire never runs"
+else fail "BuildSetupTests: a test class Surefire never runs was not reported"; fi
+mkdir -p .github/workflows; printf 'jobs:\n  it:\n    steps:\n      - run: ./mvnw -B -Pslow,it verify\n' > .github/workflows/it.yml
+"$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if grep -qF 'CatalogIT.java: the build never runs its tests' out.log; then fail "BuildSetupTests: a test class that CI runs in a profile was reported"
+else pass "BuildSetupTests: a test class that CI runs in a profile passes"; fi
+reset
 
 jobs() {  # the annotation line of the second job
   printf 'package com.acme.shop.orders;\n\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass Jobs {\n    @Scheduled(fixedRate = 60000)\n    void prices() {}\n\n    %s\n    void stock() {}\n}\n' "$1" \
