@@ -665,6 +665,11 @@ public class Freight {
         new Dispatched().send();
     }
 
+    @Transactional
+    public void alreadyFailingAndMails(MailSender mail) {
+        new Dispatched().sendAndMail(mail);
+    }
+
     @ApplicationModuleListener(propagation = Propagation.NOT_SUPPORTED)
     public void inAListenerWithoutATransaction(String event) {
         new Dispatched().send();
@@ -730,6 +735,11 @@ public class Freight {
     }
 
     static class Dispatched {
+        void sendAndMail(MailSender mail) {
+            send();
+            mail.send("picked up");
+        }
+
         void send() {
             RestClient.create().post().uri("https://carrier.example.com").retrieve();
         }
@@ -813,21 +823,21 @@ waits=target/harness-warnings/CodeRulesTests.transactionsDontReachRemoteCalls.tx
 if reached; then pass "CodeRulesTests: a remote call a transaction may reach doesn't fail the build"
 else fail "CodeRulesTests: a remote call a transaction may reach failed the build"; tail -40 out.log; fi
 for through in throughAnInterface throughAGenericInterface throughAnAbstractClass throughAnInheritedMethod \
-    throughOneOfTwoImplementations throughFeign throughOkHttp throughMail throughAModel inAModuleListener fromASuperclass; do
-  if grep -qF ".$through()>" $waits; then pass "CodeRulesTests: a remote call a transaction may reach is reported, $through"
+    throughOneOfTwoImplementations throughFeign throughOkHttp throughMail throughAModel inAModuleListener fromASuperclass alreadyFailingAndMails; do
+  if grep -qF ".$through(" $waits; then pass "CodeRulesTests: a remote call a transaction may reach is reported, $through"
   else fail "CodeRulesTests: a remote call a transaction may reach was not reported, $through"; fi
 done
 for allowed in alreadyFailing inAListenerWithoutATransaction inTheBackground withoutSending inThisApplication throughAnOverride; do
-  if grep -qF ".$allowed()" $waits; then fail "CodeRulesTests: reported as a remote call a transaction may reach, $allowed"
+  if grep -qF ".$allowed(" $waits; then fail "CodeRulesTests: reported as a remote call a transaction may reach, $allowed"
   else pass "CodeRulesTests: not reported as a remote call a transaction may reach, $allowed"; fi
 done
-if [ "$(grep -c '^  Method ' $waits)" -eq 7 ] && grep -q 'Dispatched.send()> calls .* inside 5 transactions: ' $waits; then
+if [ "$(grep -c '^  Method ' $waits)" -eq 8 ] && grep -q 'Dispatched.send()> calls .* inside 5 transactions: ' $waits; then
   pass "CodeRulesTests: one warning for a remote call that five transactions may reach"
-else fail "CodeRulesTests: expected 7 warnings, one of them for 5 transactions"; cat $waits; fi
+else fail "CodeRulesTests: expected 8 warnings, one of them for 5 transactions"; cat $waits; fi
 mkdir -p src/test/resources
 echo "CodeRulesTests.transactionsDontReachRemoteCalls=error" > src/test/resources/harness-rules.properties
 if reached; then fail "rule levels: error on a rule that only reports was ignored"
-elif grep -q "was violated (7 times)" out.log; then pass "rule levels: a rule that only reports fails at error"
+elif grep -q "was violated (8 times)" out.log; then pass "rule levels: a rule that only reports fails at error"
 else fail "rule levels: a rule that only reports failed at error for another reason"; tail -40 out.log; fi
 echo "CodeRulesTests.transactionsDontReachRemoteCalls=new-only" > src/test/resources/harness-rules.properties
 if ! reached && grep -q "so new-only can't work" out.log; then pass "rule levels: new-only is refused for a rule that only reports"

@@ -42,6 +42,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -1884,7 +1885,7 @@ class CodeRulesTests {
     private record Wait(JavaMethodCall first, String client, List<JavaMethod> way) {
 
         String transaction() {
-            return "<" + way.get(0).getOwner().getName() + "." + way.get(0).getName() + "()>";
+            return "<" + signature(way.get(0)) + ">";
         }
 
         String steps() {
@@ -1893,6 +1894,15 @@ class CodeRulesTests {
                     .distinct() // a generic interface's method runs through one the compiler adds, with the same name
                     .collect(Collectors.joining(" > "));
         }
+    }
+
+    /** A call that matters on the way to a remote one: it waits for another system, or runs these methods. */
+    private record Step(JavaMethodCall call, List<JavaMethod> runs) {}
+
+    private static String signature(JavaMethod method) {
+        return method.getOwner().getName() + "." + method.getName() + method.getRawParameterTypes().stream()
+                .map(JavaClass::getSimpleName)
+                .collect(Collectors.joining(", ", "(", ")"));
     }
 
     /**
@@ -1904,6 +1914,8 @@ class CodeRulesTests {
         return new ArchCondition<>("not reach a remote system inside a transaction") {
             private final Map<String, List<Wait>> waits = new TreeMap<>();
 
+            private final Map<JavaMethod, List<Step>> steps = new HashMap<>();
+
             @Override
             public void init(Collection<JavaMethod> methods) {
                 waits.clear();
@@ -1911,14 +1923,42 @@ class CodeRulesTests {
 
             @Override
             public void check(JavaMethod method, ConditionEvents events) {
-                Set<JavaMethodCall> reported = callsInATransaction(method, runsInATransaction(method)).stream()
-                        .filter(call -> remote(call) || makesARemoteCall(call))
-                        .collect(Collectors.toSet());
-                List<JavaMethodCall> calls = callsInATransaction(method, startsATransaction(method)).stream()
-                        .filter(call -> !reported.contains(call))
-                        .toList();
-                remoteCallsReachedFrom(method, calls)
-                        .forEach((caller, wait) -> waits.computeIfAbsent(caller, first -> new ArrayList<>()).add(wait));
+                List<JavaMethodCall> calls = callsInATransaction(method, startsATransaction(method));
+                if (calls.isEmpty()) {
+                    return;
+                }
+                Set<JavaMethod> reported = methodsTheOtherRuleFollows(method);
+                Map<String, Wait> reached = new TreeMap<>();
+                Set<JavaMethod> seen = new HashSet<>(Set.of(method));
+                Queue<Wait> next = new ArrayDeque<>();
+                calls.forEach(call -> next.add(new Wait(call, "", List.of(method))));
+                while (!next.isEmpty()) {
+                    Wait here = next.remove();
+                    JavaMethod last = here.way().get(here.way().size() - 1);
+                    for (Step step : last.equals(method) ? List.of(step(here.first())) : stepsOf(last)) {
+                        if (!step.runs().isEmpty()) {
+                            step.runs().stream().filter(seen::add).forEach(target -> next.add(new Wait(here.first(), "",
+                                    Stream.concat(here.way().stream(), Stream.of(target)).toList())));
+                        } else if (waitsForAnotherSystem(step.call()) && !(remote(step.call()) && reported.contains(last))) {
+                            // The last call of a chain such as post().uri().retrieve() names it best.
+                            String client = step.call().getTargetOwner().getSimpleName() + "." + step.call().getName() + "()";
+                            reached.merge(signature(last), new Wait(here.first(), client, here.way()),
+                                    (known, later) -> later.way().size() <= known.way().size() ? later : known);
+                        }
+                    }
+                }
+                reached.forEach((caller, wait) -> waits.computeIfAbsent(caller, first -> new ArrayList<>()).add(wait));
+            }
+
+            private List<Step> stepsOf(JavaMethod method) {
+                return steps.computeIfAbsent(method, from -> inOrder(from).stream()
+                        .map(call -> step(call))
+                        .filter(step -> !step.runs().isEmpty() || waitsForAnotherSystem(step.call()))
+                        .toList());
+            }
+
+            private Step step(JavaMethodCall call) {
+                return new Step(call, waitsForAnotherSystem(call) ? List.of() : methodsThatMayRun(call));
             }
 
             @Override
@@ -1929,7 +1969,7 @@ class CodeRulesTests {
                             .toList();
                     Wait example = shortestFirst.get(0);
                     List<String> names = shortestFirst.stream().map(Wait::transaction).distinct().toList();
-                    events.add(SimpleConditionEvent.violated(example.first(), "Method <" + caller + "()> calls "
+                    events.add(SimpleConditionEvent.violated(example.first(), "Method <" + caller + "> calls "
                             + example.client() + " inside " + names.size() + (names.size() == 1 ? " transaction: " : " transactions: ")
                             + names.stream().limit(MOST_TRANSACTIONS_NAMED).collect(Collectors.joining(", "))
                             + (names.size() > MOST_TRANSACTIONS_NAMED ? ", and more" : "") + ". One way there, from "
@@ -1939,40 +1979,27 @@ class CodeRulesTests {
         };
     }
 
-    /** By the method that makes it, each remote call that these calls of a method lead to, on the shortest way there. */
-    private static Map<String, Wait> remoteCallsReachedFrom(JavaMethod transaction, List<JavaMethodCall> calls) {
-        Map<String, Wait> reached = new TreeMap<>();
-        for (JavaMethodCall first : calls) {
-            Set<JavaMethod> seen = new HashSet<>(Set.of(transaction));
-            Queue<Map.Entry<JavaMethodCall, List<JavaMethod>>> next = new ArrayDeque<>();
-            next.add(Map.entry(first, List.of(transaction)));
-            while (!next.isEmpty()) {
-                JavaMethodCall call = next.element().getKey();
-                List<JavaMethod> way = next.remove().getValue();
-                if (waitsForAnotherSystem(call)) {
-                    JavaMethod caller = way.get(way.size() - 1);
-                    String client = call.getTargetOwner().getSimpleName() + "." + call.getName() + "()";
-                    reached.merge(caller.getOwner().getName() + "." + caller.getName(), new Wait(first, client, way),
-                            (known, other) -> other.way().size() < known.way().size() ? other : known);
-                    continue;
-                }
-                methodsThatMayRun(call).filter(seen::add).forEach(method -> {
-                    List<JavaMethod> further = Stream.concat(way.stream(), Stream.of(method)).toList();
-                    inOrder(method).forEach(inside -> next.add(Map.entry(inside, further)));
-                });
-            }
+    /** Where transactionsDontWaitOnRemoteCalls looks for remote calls: this method's transaction, by the methods it names. */
+    private static Set<JavaMethod> methodsTheOtherRuleFollows(JavaMethod transaction) {
+        List<JavaMethodCall> calls = callsInATransaction(transaction, runsInATransaction(transaction));
+        Set<JavaMethod> followed = new HashSet<>(calls.isEmpty() ? Set.of() : Set.of(transaction));
+        Queue<JavaMethodCall> next = new ArrayDeque<>(calls);
+        while (!next.isEmpty()) {
+            next.remove().getTarget().resolveMember()
+                    .filter(method -> inThisProject(method.getOwner()) && followed.add(method))
+                    .ifPresent(method -> next.addAll(method.getMethodCallsFromSelf()));
         }
-        return reached;
+        return followed;
     }
 
     /**
      * This project's methods behind a call: the one it names, and for an interface or superclass the ones of every class
      * below it. An @Async one runs in the background, and Spring also reads that from the interface method.
      */
-    private static Stream<JavaMethod> methodsThatMayRun(JavaMethodCall call) {
+    private static List<JavaMethod> methodsThatMayRun(JavaMethodCall call) {
         JavaClass owner = call.getTargetOwner();
         if (!inThisProject(owner)) {
-            return Stream.empty();
+            return List.of();
         }
         return Stream.concat(Stream.of(owner), owner.getAllSubclasses().stream()).flatMap(type -> {
             List<JavaMethod> declared = type.getAllMethods().stream()
@@ -1984,7 +2011,7 @@ class CodeRulesTests {
             }
             List<JavaMethod> own = declared.stream().filter(method -> method.getOwner().equals(type)).toList();
             return (own.isEmpty() ? declared : own).stream();
-        });
+        }).distinct().sorted(Comparator.comparing(JavaMethod::getFullName)).toList();
     }
 
     private static boolean async(HasAnnotations<?> declared) {

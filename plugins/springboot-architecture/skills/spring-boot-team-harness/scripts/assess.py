@@ -764,13 +764,14 @@ def comment_signals(project: Path, base: str, candidates: list | None = None) ->
     return findings, dict(density)
 
 
-REMOTE_CALL = re.compile(r"  Method <(.+?)\(\)> calls (\S+) inside (\d+) transactions?: <(.+?)>.*"
+REMOTE_CALL = re.compile(r"  Method <(.+?)> calls (\S+) inside (\d+) transactions?: <(.+?)>.*"
                          r"One way there, from \((\w+\.java):(\d+)\): (.+)")
 
 
 def remote_call_findings(target: Path, base: str) -> list[dict]:
-    """What the rule that only warns found in the clone's build: one finding per method that makes a remote call, at the
-    transaction with the shortest way there. Its id leaves the transactions out, which change more often."""
+    """What the rule that only warns found in the clone's build: one finding per method that makes a remote call, in that
+    method's module, with the line where the nearest transaction sets out for it. Its id and module don't depend on the
+    transactions, or one that is fixed would move the finding, and --check would take that for a fix."""
     found = {}
     for report in sorted((build_folder(target) / "harness-warnings").rglob(f"{REMOTE_CALLS}.txt")):
         for line in report.read_text(encoding="utf-8").splitlines():
@@ -778,9 +779,9 @@ def remote_call_findings(target: Path, base: str) -> list[dict]:
             if not named:
                 continue
             caller, client, count, transaction, file, number, way = named.groups()
-            package = first_class(f"<{transaction}>", base).rsplit(".", 1)[0]
+            package = transaction.partition("(")[0].partition("$")[0].rsplit(".", 1 if "$" in transaction else 2)[0]
             others = f", and {int(count) - 1} more transactions wait for it" if int(count) > 1 else ""
-            finding = signal(REMOTE_CALLS, module_of_class(transaction, base),
+            finding = signal(REMOTE_CALLS, module_of_class(caller.partition("(")[0], base),
                              f"src/main/java/{package.replace('.', '/')}/{file}", int(number), "")
             found[caller] = {**finding, "id": finding_id(REMOTE_CALLS, caller), "area": "correctness",
                              "detail": f"{finding['detail']}{way} > {client}{others}"}
@@ -1066,7 +1067,7 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
                   if installed_rule_areas(test_dir) is not None else [])
     # The installer leaves alone a rule test it can't tell is its own, edited or without the lock; here it starts over.
     # BuildSetupTests stays, so that it still sees an installed harness and keeps its other choices.
-    for name in ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java") if every_rule else ():
+    for name in ("RuleChoices.java", "CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java") if every_rule else ():
         (test_dir / name).unlink(missing_ok=True)
     applied = run([sys.executable, str(SCRIPTS / "apply_harness.py"), str(target), *(["--boot3"] if boot3 else []),
                    *null_checks(target), *every_rule], target)
@@ -1105,7 +1106,7 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
         known = {finding["id"] for finding in bugs}
         bugs += [finding for finding in error_prone_findings(target, base, output) if finding["id"] not in known]
     if baselined.returncode != 0:
-        return (gate_findings(target, base, output) + bugs,
+        return (gate_findings(target, base, output) + bugs + remote_call_findings(target, base),
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
     # baseline.py set the trade-offs it found to warn, as for a team that adopts the harness.
     (target / RULE_CHOICES).unlink(missing_ok=True)

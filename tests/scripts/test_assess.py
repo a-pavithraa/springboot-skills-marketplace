@@ -1309,8 +1309,9 @@ class RemoteCallFindingsTests(unittest.TestCase):
     """What the rule that only warns found is in the build folder, in no record."""
 
     HEADING = f"{assess.REMOTE_CALLS}: 2 to decide on. Fix them, or accept them\n"
-    PICKUP = ("  Method <com.acme.shop.shipping.Carrier$Client.send()> calls HttpClient.send() inside 3 transactions: "
-              "<com.acme.shop.orders.Orders.place()>, <com.acme.shop.billing.Bills.pay()>, <com.acme.shop.orders.Orders.stop()>. "
+    PICKUP = ("  Method <com.acme.shop.shipping.Carrier$Client.send(Order)> calls HttpClient.send() inside 3 transactions: "
+              "<com.acme.shop.orders.Orders$Desk.place(Order, String[])>, <com.acme.shop.billing.Bills.pay()>, "
+              "<com.acme.shop.orders.Orders.stop()>. "
               "One way there, from (Orders.java:12): Orders.place() > Pickup.book() > Client.send()\n")
     MAIL = ("  Method <com.acme.shop.billing.Bills.pay()> calls MailSender.send() inside 1 transaction: "
             "<com.acme.shop.billing.Bills.pay()>. One way there, from (Bills.java:7): Bills.pay()\n")
@@ -1323,19 +1324,23 @@ class RemoteCallFindingsTests(unittest.TestCase):
             write(root, {f"{folder}/{assess.REMOTE_CALLS}.txt": text})
         return assess.remote_call_findings(root, BASE)
 
-    def test_each_is_a_potential_issue_at_the_transaction_with_the_way_to_the_call(self):
+    def test_each_is_a_potential_issue_with_the_transaction_and_the_way_to_the_call(self):
         pickup, mail = self.found({"target/harness-warnings": self.HEADING + self.PICKUP + self.MAIL})
-        self.assertEqual(("signal", "correctness", "orders", assess.REMOTE_CALLS, "fix"),
+        self.assertEqual(("signal", "correctness", "shipping", assess.REMOTE_CALLS, "fix"),
                          (pickup["kind"], pickup["area"], pickup["module"], pickup["rule"], assess.action_of(pickup)))
         self.assertEqual("src/main/java/com/acme/shop/orders/Orders.java:12: Orders.place() > Pickup.book() > "
                          "Client.send() > HttpClient.send(), and 2 more transactions wait for it", pickup["detail"])
         self.assertEqual(("billing", "src/main/java/com/acme/shop/billing/Bills.java:7: Bills.pay() > MailSender.send()"),
                          (mail["module"], mail["detail"]))
 
-    def test_the_id_stays_when_a_transaction_is_added(self):
-        more = self.PICKUP.replace("3 transactions", "4 transactions").replace("(Orders.java:12)", "(Orders.java:40)")
-        self.assertEqual([entry["id"] for entry in self.found({"target/harness-warnings": self.HEADING + self.PICKUP})],
-                         [entry["id"] for entry in self.found({"target/harness-warnings": self.HEADING + more})])
+    def test_fixing_the_nearest_transaction_does_not_fix_the_finding(self):
+        left = self.PICKUP.replace("3 transactions: <com.acme.shop.orders.Orders$Desk.place(Order, String[])>, ", "2 transactions: ") \
+            .replace("(Orders.java:12): Orders.place()", "(Bills.java:7): Bills.pay()")
+        self.assertNotEqual(self.PICKUP, left)
+        before, now = (report_of(self.found({"target/harness-warnings": self.HEADING + text}), {}) for text in (self.PICKUP, left))
+        passed, lines = assess.check({**now, "gates_run": [assess.REMOTE_CALLS]}, before, [before["work_items"][0]["id"]])
+        self.assertFalse(passed)
+        self.assertIn("1 before, 1 now", lines[0])
 
     def test_two_gradle_tasks_report_one_call_once(self):
         self.assertEqual(1, len(self.found({"build/harness-warnings/test": self.HEADING + self.PICKUP,
