@@ -1834,6 +1834,40 @@ class RandomOrderTests(unittest.TestCase):
         self.assertEqual(assess.action_of(findings[0]), "fix")
         self.assertEqual(assess.work_items(findings)[0]["action"], "fix")
 
+    def test_an_order_dependent_test_is_fixed_only_when_it_ran_and_passed_in_both_orders(self):
+        write(self.root, {"pom.xml": "<project/>", "mvnw": "",
+                          "src/test/java/com/acme/shop/orders/OrderTests.java": "class OrderTests {}\n"})
+        passes, fails, skipped = "", "<failure message='x'/>", "<skipped/>"
+
+        def assessed(*outcomes: str | None) -> dict:
+            left = list(outcomes)
+
+            def build(command, cwd, env=None):
+                outcome = left.pop(0) if command[0] != "docker" else None
+                if outcome is not None:
+                    self.report("target/surefire-reports",
+                                f'<testcase classname="com.acme.shop.orders.OrderTests" name="reads">{outcome}</testcase>')
+                return subprocess.CompletedProcess([], 0, "", "")
+
+            with mock.patch.object(assess.shutil, "which", return_value="docker"), mock.patch.object(assess, "run", build):
+                ordered, findings = assess.random_order(self.root, BASE, 7)
+            return {"findings": findings, "work_items": assess.work_items(findings), "build_note": "", "detectors": [],
+                    "commit": "abc1234",
+                    "signals": ["test-depends-on-order"], "modules": [{"module": "orders", "tests": 1}],
+                    "test_contexts": {"random_order": ordered}}
+
+        before = assessed(passes, fails)
+        item = before["work_items"][0]["id"]
+        for outcomes, start in (((passes, passes), "ok "), ((fails, fails), "FAIL"), ((fails, passes), "FAIL"),
+                                ((passes, fails), "FAIL"), ((skipped, skipped), "INCONCLUSIVE"),
+                                ((passes, skipped), "INCONCLUSIVE"), ((None, None), "INCONCLUSIVE")):
+            with self.subTest(outcomes=outcomes):
+                now = assessed(*outcomes)
+                fixed, lines = assess.check(now, before, [item])
+                self.assertEqual(start == "ok ", fixed)
+                self.assertTrue(lines[0].startswith(start), lines)
+                self.assertEqual(1 if fixed else 0, sum(row["count"] for row in assess.progress(now, before)["fixed"]))
+
     def test_a_build_that_breaks_before_every_test_ran_is_no_random_order_result(self):
         write(self.root, {"pom.xml": "<project/>", "mvnw": ""})
         broken = subprocess.CompletedProcess([], 1, "", "")
@@ -1992,7 +2026,9 @@ class ProgressTests(unittest.TestCase):
     def test_a_test_that_needs_an_order_is_fixed_only_in_the_same_order(self):
         failing = {**finding("test-depends-on-order", "orders", 1, "signal"), "detail": "A.java:1: A.b() fails in random order (seed 7), passes"}
         before = self.report([failing], test_contexts={"random_order": {"seed": 7}})
-        for ordered, expected in (({"seed": 7}, "fixed"), ({"seed": 8}, "unchecked"), ({"not_run": "x", "seed": 7}, "unchecked"), (None, "unchecked")):
+        passed = [failing["id"]]
+        for ordered, expected in (({"seed": 7, "passed": passed}, "fixed"), ({"seed": 8, "passed": passed}, "unchecked"),
+                                  ({"seed": 7}, "unchecked"), ({"not_run": "x"}, "unchecked"), (None, "unchecked")):
             with self.subTest(ordered):
                 self.assertEqual({expected: 1}, self.counts(self.report([], test_contexts={"random_order": ordered}), before))
 
@@ -2040,7 +2076,8 @@ class ProgressTests(unittest.TestCase):
         passed, lines = assess.check(self.report([]), before, [item])
         self.assertFalse(passed)
         self.assertIn("--random-order 7", lines[0])
-        self.assertTrue(assess.check(self.report([], test_contexts={"random_order": {"seed": 7}}), before, [item])[0])
+        ordered = {"seed": 7, "passed": [failing["id"]]}
+        self.assertTrue(assess.check(self.report([], test_contexts={"random_order": ordered}), before, [item])[0])
 
     def test_the_teams_own_setting_for_marked_code_only_is_read(self):
         root = Path(tempfile.mkdtemp())

@@ -1475,11 +1475,19 @@ def test_cases(target: Path, folders: list[Path] | None = None) -> list[ElementT
     return cases
 
 
+def test_name(case: ElementTree.Element) -> str:
+    return f"{case.get('classname')}." + re.sub(r"[\[(].*$", "", case.get("name", ""))
+
+
 def failed_tests(target: Path, folders: list[Path] | None = None) -> set[str]:
     """Each test method with a failure or an error in the last run's JUnit XML reports."""
-    return {f"{case.get('classname')}." + re.sub(r"[\[(].*$", "", case.get("name", ""))
-            for case in test_cases(target, folders)
+    return {test_name(case) for case in test_cases(target, folders)
             if case.find("failure") is not None or case.find("error") is not None}
+
+
+def passed_tests(target: Path) -> set[str]:
+    """Each test method that ran and didn't fail: a skipped or missing one shows nothing."""
+    return {test_name(case) for case in test_cases(target) if case.find("skipped") is None} - failed_tests(target)
 
 
 def test_times(target: Path) -> dict:
@@ -1539,10 +1547,16 @@ def random_order(target: Path, base: str, seed: int) -> tuple[dict, list[dict]]:
         # Gradle's exit code is a failed test's too; Maven ignores those here, so its own means the build broke.
         if done.returncode != 0 and "-Dmaven.test.failure.ignore=true" in command:
             return {"not_run": "the build failed before it could run every test"}, []
-        runs.append(failed_tests(target))
-    default, shuffled = runs
+        runs.append((failed_tests(target), passed_tests(target)))
+    (default, passed), (shuffled, passed_again) = runs
     findings = order_findings(target, base, seed, default, shuffled)
-    return {"seed": seed, "failed_in_both": len(default & shuffled), "only_in_random_order": len(findings)}, findings
+
+    def ids(tests: set[str]) -> list[str]:
+        """The ids these tests' findings have, or would have: what tells a later --check that one ran."""
+        return [finding["id"] for finding in order_findings(target, base, seed, set(), tests)]
+
+    return {"seed": seed, "failed_in_both": len(default & shuffled), "only_in_random_order": len(findings),
+            "failed": ids(default | shuffled), "passed": ids(passed & passed_again)}, findings
 
 
 def baseline_failure(output: str) -> str:
@@ -2286,9 +2300,12 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             continue
         if item["rule"] == "test-depends-on-order" and not all(was_checked(report, finding) for finding in gone):
             seeds = {seed for finding in gone for seed in re.findall(r"\(seed (\d+)\)", finding["detail"])}
+            failed = (report.get("test_contexts", {}).get("random_order") or {}).get("failed", [])
             passed = False
-            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: the tests didn't run in that order; check again with "
-                         f"--random-order {' or '.join(sorted(seeds))}")
+            lines += [f"FAIL {item_id} {item['rule']}: it fails in the default order now: {finding['detail'].split(' fails in ')[0]}"
+                      for finding in gone if finding["id"] in failed] or [
+                f"INCONCLUSIVE {item_id} {item['rule']}: nothing shows the tests ran and passed in that order; check again "
+                f"with --random-order {' or '.join(sorted(seeds))}"]
             continue
         silenced = [finding for finding in gone if switched_off(finding, report, previous)]
         passed &= not silenced
@@ -2396,10 +2413,10 @@ def was_checked(report: dict, finding: dict) -> bool:
         finished = gate in HARNESS_TESTS or not report.get("build_note")
         return finished and bool({gate, rule} & set(report.get("gates_run", known)))
     if rule == "test-depends-on-order":
-        # Another order proves nothing about a test that failed in this one.
+        # Another order proves nothing about a test that failed in this one, nor does a run it failed, skipped or left out.
         seed = re.search(r"\(seed (\d+)\)", finding["detail"])
         ordered = report.get("test_contexts", {}).get("random_order") or {}
-        return "not_run" not in ordered and bool(seed) and ordered.get("seed") == int(seed[1])
+        return bool(seed) and ordered.get("seed") == int(seed[1]) and finding["id"] in ordered.get("passed", [])
     return rule in report.get("signals", known)
 
 
