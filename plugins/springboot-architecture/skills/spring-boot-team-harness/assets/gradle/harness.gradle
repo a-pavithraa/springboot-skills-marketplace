@@ -174,8 +174,8 @@ tasks.withType(Test).configureEach {
             }
         }
     }
-    if (harnessRun) {
-        // The scripts need what every rule finds, also in a build that stops at the first failure.
+    if (harnessRun || name == "harnessCheck") {
+        // The scripts and the Stop hook need what every rule finds, also in a build that stops at the first failure.
         doFirst { failFast = false }
     }
     if (recordViolations.get()) {

@@ -1380,17 +1380,24 @@ def uses_containers(target: Path) -> bool:
                and source.suffix in (".java", ".kt", ".properties", ".yml", ".yaml"))
 
 
+EVERY_TEST = "allprojects { tasks.withType(Test).configureEach { doFirst { failFast = false } } }\n"
+
+
 def suite_command(target: Path) -> list[str]:
     """The build command that runs every test: Failsafe's run only from verify. A failed test doesn't stop it, so the
     classes and modules after it are counted too."""
     if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
-        return [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue"]
+        init = target / ".gradle" / "every-test.gradle"
+        init.parent.mkdir(exist_ok=True)
+        init.write_text(EVERY_TEST, encoding="utf-8")
+        return [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue",
+                "--init-script", str(init)]
     failsafe = any("<artifactId>maven-failsafe-plugin</artifactId>" in BUILD_COMMENT[".xml"].sub(
         "", pom.read_text(encoding="utf-8", errors="replace"))
         for pom in target.rglob("pom.xml") if "target" not in pom.relative_to(target).parts)
     return [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "verify" if failsafe else "test",
-            "-Dmaven.test.failure.ignore=true", "-Djacoco.haltOnFailure=false", "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true",
-            "-Dformatter.skip=true"]
+            "-Dmaven.test.failure.ignore=true", "-Dsurefire.skipAfterFailureCount=0", "-Djacoco.haltOnFailure=false",
+            "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
 
 
 def left_out(target: Path) -> list[str]:
