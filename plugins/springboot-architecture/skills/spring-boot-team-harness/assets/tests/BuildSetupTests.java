@@ -82,11 +82,15 @@ class BuildSetupTests {
     private static final List<String> OWN_SCHEDULERS = List.of(
             "org.springframework.scheduling.TaskScheduler", "java.util.concurrent.ScheduledExecutorService");
 
+    private static final Path MAIN_RESOURCES = Path.of("src/main/resources");
+
+    private static final Path TEST_RESOURCES = Path.of("src/test/resources");
+
     /** A config file, with its profile. */
     private static final Pattern CONFIG_FILE = Pattern.compile("application-?(.*)\\.(?:properties|ya?ml)");
 
     private static final Pattern DEVELOPMENT =
-            Pattern.compile("(?i)(?<![a-z0-9])(?:dev|local|test|e2e|ci(?![a-z]))");
+            Pattern.compile("(?i)(?<![a-z0-9])(?:dev(?!ops)|local|test|e2e|ci(?![a-z]))");
 
     /** A whole-value placeholder, with its default if it has one. */
     private static final Pattern PLACEHOLDER = Pattern.compile("^\\$\\{[^:}]+(?::(.*))?}$");
@@ -171,7 +175,7 @@ class BuildSetupTests {
             return List.of();
         }
         List<Problem> problems = new ArrayList<>();
-        for (Config config : configs()) {
+        for (Config config : configs(MAIN_RESOURCES, TEST_RESOURCES)) {
             for (Setting setting : config.settings()) {
                 boolean hibernate = Set.of("spring.jpa.hibernate.ddlauto", "spring.jpa.properties.hibernate.hbm2ddl.auto")
                                 .contains(setting.name())
@@ -430,10 +434,7 @@ class BuildSetupTests {
     @Test
     void testsRunTheMigrations() throws IOException {
         List<Problem> problems = new ArrayList<>();
-        for (Config config : hasMigrations() ? configs() : List.<Config>of()) {
-            if (!config.file().startsWith(Path.of("src/test/resources"))) {
-                continue;
-            }
+        for (Config config : hasMigrations() ? configs(TEST_RESOURCES) : List.<Config>of()) {
             for (Setting setting : config.settings()) {
                 if (Set.of("spring.flyway.enabled", "spring.liquibase.enabled").contains(setting.name())
                         && setting.decides("false"::equals)) {
@@ -617,7 +618,9 @@ class BuildSetupTests {
 
         /** Whether every alternative of an on-profile expression, or the one profile named, is for development or tests. */
         boolean developmentOnly() {
-            return Arrays.stream(profile.replaceAll("!\\s*(\\([^)]*\\)|[\\w.-]+)", "").split("[|,]"))
+            return Arrays.stream(profile.replaceAll("!\\s*prod\\w*", "dev")
+                            .replaceAll("!\\s*(\\([^)]*\\)|[\\w.-]+)", "")
+                            .split("[|,]"))
                     .allMatch(choice -> DEVELOPMENT.matcher(choice).find());
         }
     }
@@ -639,23 +642,26 @@ class BuildSetupTests {
             return decided().filter(these.negate()).isEmpty();
         }
 
+        /** The literal, or the default a placeholder ends at; empty when it has none. */
         private Optional<String> decided() {
             Matcher placeholder = PLACEHOLDER.matcher(value);
-            return Optional.ofNullable(placeholder.matches() ? placeholder.group(1) : value)
-                    .map(decided -> decided.strip().toLowerCase());
+            if (!placeholder.matches()) {
+                return Optional.of(value.toLowerCase());
+            }
+            return Optional.ofNullable(placeholder.group(1)).flatMap(other -> new Setting(key, other.strip()).decided());
         }
     }
 
     /** The settings production may run with: in src/main, and not only for a development or test profile. */
     private static List<Config> productionConfigs() throws IOException {
-        return configs().stream()
-                .filter(config -> config.file().startsWith(Path.of("src/main/resources")) && !config.developmentOnly())
+        return configs(MAIN_RESOURCES).stream()
+                .filter(config -> !config.developmentOnly())
                 .toList();
     }
 
-    private static List<Config> configs() throws IOException {
+    private static List<Config> configs(Path... roots) throws IOException {
         List<Config> configs = new ArrayList<>();
-        for (Path resources : List.of(Path.of("src/main/resources"), Path.of("src/test/resources"))) {
+        for (Path resources : roots) {
             if (!Files.isDirectory(resources)) {
                 continue;
             }
@@ -683,8 +689,10 @@ class BuildSetupTests {
                         .filter(setting -> setting.name().startsWith("spring.config.activate.onprofile"))
                         .map(Setting::value)
                         .collect(Collectors.joining(","));
-                configs.add(new Config(file, onProfile.isEmpty()
-                        ? CONFIG_FILE.matcher(name).replaceFirst("$1") : onProfile, settings));
+                // A profile's file with a condition of its own needs both.
+                configs.add(new Config(file, Stream.of(CONFIG_FILE.matcher(name).replaceFirst("$1"), onProfile)
+                        .filter(profile -> !profile.isEmpty())
+                        .collect(Collectors.joining(" & ")), settings));
             }
         }
         return configs;
