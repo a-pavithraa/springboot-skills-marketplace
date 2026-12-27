@@ -175,7 +175,7 @@ class BuildSetupTests {
             return List.of();
         }
         List<Problem> problems = new ArrayList<>();
-        for (Config config : configs(MAIN_RESOURCES, TEST_RESOURCES)) {
+        for (ConfigFile config : configs(MAIN_RESOURCES, TEST_RESOURCES)) {
             for (Setting setting : config.settings()) {
                 boolean hibernate = Set.of("spring.jpa.hibernate.ddlauto", "spring.jpa.properties.hibernate.hbm2ddl.auto")
                                 .contains(setting.name())
@@ -214,7 +214,7 @@ class BuildSetupTests {
         boolean pooled = false;
         boolean virtual = false;
         boolean poolIgnored = false;
-        for (Config config : productionConfigs()) {
+        for (ConfigFile config : productionConfigs()) {
             boolean pooledHere = config.settings().stream()
                     .anyMatch(setting -> setting.name().equals("spring.task.scheduling.pool.size")
                             && setting.allows(size -> size.matches("\\d+") && Integer.parseInt(size) > 1));
@@ -275,7 +275,7 @@ class BuildSetupTests {
     private static boolean completedPublicationsAreDeleted() throws IOException {
         List<Boolean> base = new ArrayList<>();
         List<Boolean> profiles = new ArrayList<>();
-        for (Config config : productionConfigs()) {
+        for (ConfigFile config : productionConfigs()) {
             for (Setting setting : config.settings()) {
                 if (setting.name().equals("spring.modulith.events.completionmode")) {
                     (config.profile().isEmpty() ? base : profiles).add(setting.allows("delete"::equals));
@@ -434,7 +434,7 @@ class BuildSetupTests {
     @Test
     void testsRunTheMigrations() throws IOException {
         List<Problem> problems = new ArrayList<>();
-        for (Config config : hasMigrations() ? configs(TEST_RESOURCES) : List.<Config>of()) {
+        for (ConfigFile config : hasMigrations() ? configs(TEST_RESOURCES) : List.<ConfigFile>of()) {
             for (Setting setting : config.settings()) {
                 if (Set.of("spring.flyway.enabled", "spring.liquibase.enabled").contains(setting.name())
                         && setting.decides("false"::equals)) {
@@ -614,7 +614,7 @@ class BuildSetupTests {
     }
 
     /** One document of an application*.properties or .yml file, and the profile it needs, empty for every profile. */
-    private record Config(Path file, String profile, List<Setting> settings) {
+    private record ConfigFile(Path file, String profile, List<Setting> settings) {
 
         /** Whether every alternative of an on-profile expression, or the one profile named, is for development or tests. */
         boolean developmentOnly() {
@@ -653,14 +653,14 @@ class BuildSetupTests {
     }
 
     /** The settings production may run with: in src/main, and not only for a development or test profile. */
-    private static List<Config> productionConfigs() throws IOException {
+    private static List<ConfigFile> productionConfigs() throws IOException {
         return configs(MAIN_RESOURCES).stream()
                 .filter(config -> !config.developmentOnly())
                 .toList();
     }
 
-    private static List<Config> configs(Path... roots) throws IOException {
-        List<Config> configs = new ArrayList<>();
+    private static List<ConfigFile> configs(Path... roots) throws IOException {
+        List<ConfigFile> configs = new ArrayList<>();
         for (Path resources : roots) {
             if (!Files.isDirectory(resources)) {
                 continue;
@@ -675,11 +675,11 @@ class BuildSetupTests {
         return configs;
     }
 
-    private static List<Config> load(Path file) throws IOException {
+    private static List<ConfigFile> load(Path file) throws IOException {
         String name = file.getFileName().toString();
         PropertySourceLoader loader =
                 name.endsWith(".properties") ? new PropertiesPropertySourceLoader() : new YamlPropertySourceLoader();
-        List<Config> configs = new ArrayList<>();
+        List<ConfigFile> configs = new ArrayList<>();
         for (PropertySource<?> source : loader.load(name, new FileSystemResource(file))) {
             if (source instanceof EnumerablePropertySource<?> enumerable) {
                 List<Setting> settings = Arrays.stream(enumerable.getPropertyNames())
@@ -690,7 +690,7 @@ class BuildSetupTests {
                         .map(Setting::value)
                         .collect(Collectors.joining(","));
                 // A profile's file with a condition of its own needs both.
-                configs.add(new Config(file, Stream.of(CONFIG_FILE.matcher(name).replaceFirst("$1"), onProfile)
+                configs.add(new ConfigFile(file, Stream.of(CONFIG_FILE.matcher(name).replaceFirst("$1"), onProfile)
                         .filter(profile -> !profile.isEmpty())
                         .collect(Collectors.joining(" & ")), settings));
             }

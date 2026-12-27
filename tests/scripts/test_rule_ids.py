@@ -24,6 +24,12 @@ NAMED = re.compile(r'"((?:%s)\.[A-Za-z0-9-]+)"' % "|".join(TESTS))
 
 class RuleIdTests(unittest.TestCase):
 
+    def test_no_class_has_a_name_that_a_teams_own_rules_are_about(self):
+        """A team's rule such as "classes named *Config are @Configuration" reads the harness's classes too."""
+        for name, text in TESTS.items():
+            self.assertEqual([], re.findall(r"\b(?:class|record|interface|enum) (\w*(?:Config|Configuration|Controller|"
+                                            r"Service|Repository|Entity|Dto|Exception|Impl|Interface))\b", text), name)
+
     def test_no_name_a_team_may_have_chosen_disappears(self):
         known = KNOWN.read_text(encoding="utf-8").splitlines()
         self.assertEqual(sorted({name for text in TESTS.values() for name in NAMED.findall(text)}), known,

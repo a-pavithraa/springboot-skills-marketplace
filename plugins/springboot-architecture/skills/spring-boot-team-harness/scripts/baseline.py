@@ -30,6 +30,9 @@ packages it checks changed. --adopt starts over and accepts what every rule find
 
 A build can pass without running a test. So the rules that ran are read from the reports this run wrote, and one that
 is missing stops the script. They are listed in target/harness-rules-ran.txt (build/ on Gradle).
+
+Those runs name the rule classes. The project's own build picks its tests itself and can leave them out, so last comes a
+dry run of that build. It stops the script when that build doesn't compile or wouldn't run a rule; the records stay.
 """
 
 import argparse
@@ -109,6 +112,9 @@ KNOWN_FAILURES = (
      "MAVEN_OPTS or org.gradle.jvmargs."),
     ("The forked VM terminated without properly saying goodbye", "The test JVM was killed, usually because the "
      "machine or container ran out of memory. Give it more memory, or lower the heaps."),
+    ("warnings found and -Werror specified", "The build turns compiler warnings into errors. If the warnings are Error "
+     "Prone's, add -XepDisableAllWarnings after the harness's -Xplugin:ErrorProne in the pom: the checks that fail the "
+     "build stay on."),
 )
 
 
@@ -484,11 +490,12 @@ def steps(project: Path) -> dict[str, tuple[str, ...]]:
     record_modules = () if (project / MODULITH_STORE).exists() else (
         "-Pharness.record=true" if gradle_build_file(project) else f"-D{RECORD_FLAG}",)
     if gradle_build_file(project):
-        return {"compile": ("compileJava",),
+        return {"compile": ("compileJava",), "plain": ("test", "--rerun", "--test-dry-run"),
                 "rules": ("test", "--rerun", *(part for name in recording_tests(project) for part in ("--tests", f"*.{name}")),
                           "-Pharness.record=true"),
                 "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", *record_modules)}
     return {"compile": ("compile", *SKIP_FORMAT_CHECK),
+            "plain": ("test", "-Djunit.platform.execution.dryRun.enabled=true", *SKIP_FORMAT_CHECK),
             "rules": ("test", "-Dtest=" + ",".join(recording_tests(project)),
                       "-Darchunit.freeze.store.default.allowStoreCreation=true", "-Dharness.store.record=true",
                       *ONE_AT_A_TIME, "-Dsurefire.failIfNoSpecifiedTests=false",
@@ -557,6 +564,28 @@ def record_rule_violations(project: Path) -> set[str]:
             if count:
                 print(f"  {rule}: {count}")
     return ran
+
+
+def not_enforced(project: Path, ran: set[str]) -> str:
+    """Why the project's own build wouldn't fail on the rules this run checked, or "". JUnit's dry run picks the tests
+    as that build does and runs none; a JUnit too old for it runs them, which shows the same."""
+    if not ran:
+        return ""
+    before = test_reports(project)
+    code, output = build(project, *steps(project)["plain"])
+    left_out = sorted({rule.split(".")[0] for rule in ran - set().union(*rules_run(project, before))})
+    if not left_out:
+        return ""
+    kept = "What was recorded is in place"
+    if code != 0:
+        return failure(project, f"the project's own build fails with the harness in it. {kept}: fix the build and run "
+                       "this again.", output)
+    _, verify = wrapper_and_verify(project)
+    advice = ("the test task's filter, tags or enabled" if gradle_build_file(project) else
+              "Surefire's includes, excludes and groups, or skipTests. Where it lists <includes>, add "
+              + "".join(f"<include>**/{name}.java</include>" for name in left_out))
+    return (f"ERROR: {verify} doesn't run {', '.join(left_out)}, so it passes whatever their rules would find. {kept}: "
+            f"let the build run these classes and run this again. Look at {advice}.")
 
 
 def records(project: Path) -> dict[Path, bytes]:
@@ -777,6 +806,10 @@ def main():
                          "commit.", output))
     ran_file.parent.mkdir(exist_ok=True)
     ran_file.write_text("".join(rule + "\n" for rule in sorted(ran)), encoding="utf-8")
+    if listed:
+        print(f"Then run this again: it checks that {verify} runs the rules once Error Prone's errors are fixed.")
+    elif not args.keep_partial and (problem := not_enforced(project, ran)):
+        sys.exit(problem)
     print(f"\nNext: {verify}, then commit the marked classes, archunit_store, harness_store, modulith_store and "
           "harness-rules.properties.")
 

@@ -317,6 +317,7 @@ def nullaway_checked(nullaway: str, base_package: str) -> str:
             "`@org.jspecify.annotations.NullMarked`)") if nullaway == "marked" else f"Code under `{base_package}`"
 
 
+FAILS_ON_WARNINGS = re.compile(r"-Werror\b|<failOnWarning>\s*true\b")
 GRADLE_BUILD_FILES = ("build.gradle.kts", "build.gradle")
 DUAL_BUILD_LIMIT = ("The rule tests in shared src/test/java import ArchUnit. The installer adds it to only one "
                     "build, so the other build would fail to compile the tests.")
@@ -450,7 +451,10 @@ def compiler_plugin_managed(pom: str) -> str:
     block appends its compiler arguments and processor paths to it there (combine.children="append"), so MapStruct
     or Lombok settings stay as they are."""
     found = plugin_span(pom, ("project", "build", "plugins", "plugin"))
-    if found is None or plugin_span(pom, ("project", "build", "pluginManagement", "plugins", "plugin")):
+    # plugin_span gives whole lines, and only the plugin may move.
+    alone = found and re.fullmatch(r"\s*<plugin>.*</plugin>\s*", re.sub(r"<!--.*?-->", "", pom[slice(*found)], flags=re.S),
+                                   re.S) and pom[slice(*found)].count("</plugin>") == 1
+    if not alone or plugin_span(pom, ("project", "build", "pluginManagement", "plugins", "plugin")):
         sys.exit(f"ERROR: pom.xml configures maven-compiler-plugin where the script can't merge it. Merge its part "
                  f"of {ASSETS / 'pom' / 'plugins.xml'} by hand.")
     start, end = found
@@ -516,6 +520,10 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
                  .replace("{{NULLAWAY_SCOPE}}", nullaway_scope(nullaway)).replace("{{BASE_PACKAGE}}", base_package)
                  for name in ("properties", "dependencies", "modules-dependencies", "managed-dependencies", "plugins",
                               "rules-dependencies", "observability-dependencies")}
+    if FAILS_ON_WARNINGS.search(re.sub(r"<!--.*?-->", "", pom, flags=re.S)):
+        # The checks that fail the build stay on; Error Prone's warnings would fail it too.
+        fragments["plugins"] = fragments["plugins"].replace("-Xplugin:ErrorProne ",
+                                                            "-Xplugin:ErrorProne -XepDisableAllWarnings ")
     if not jspecify:
         fragments["properties"] = re.sub(r".*jspecify\.version.*\n", "", fragments["properties"])
     if not modules:
