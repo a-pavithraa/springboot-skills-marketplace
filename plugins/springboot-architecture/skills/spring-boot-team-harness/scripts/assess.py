@@ -427,7 +427,11 @@ def name_rule(description: str, names: list[tuple[str, str, str]]) -> tuple[str,
     return "ArchUnit", description.split(", because")[0][:80]
 
 
-ACRONYMS = {"sdks": "SDKs", "http": "HTTP", "json": "JSON", "jackson3": "Jackson 3"}
+ACRONYMS = {"sdks": "SDKs", "http": "HTTP", "json": "JSON", "jackson3": "Jackson 3", "jvms": "JVMs", "JUnit5": "JUnit 5",
+            "spring mvc": "Spring MVC", "spring boot": "Spring Boot", "spring": "Spring", "boot": "Boot",
+            "auto configuration": "auto-configuration", "test only": "test-only", "stand in": "stand-in", "to one": "to-one",
+            "many to many": "many-to-many", "catch all": "catch-all", "server side": "server-side",
+            "modules services": "module's services", "apps security": "app's security"}
 
 
 def sentence(method: str) -> str:
@@ -435,7 +439,7 @@ def sentence(method: str) -> str:
     words = re.split(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[a-z]A)(?=[A-Z])", method)
     text = " ".join(word.lower() if word[1:].islower() or len(word) == 1 else word for word in words)
     text = re.sub(r"\b(dont|doesnt)\b", lambda word: word.group(1)[:-1] + "'t", text)
-    text = re.sub(r"\b(sdks|http|json|jackson3)\b", lambda word: ACRONYMS[word.group(1)], text)
+    text = re.sub(rf"\b({'|'.join(ACRONYMS)})\b", lambda word: ACRONYMS[word.group(1)], text)
     text = re.sub(r"\bto string\b", "toString", text)
     return text[:1].upper() + text[1:]
 
@@ -1151,6 +1155,13 @@ def with_questions(report: dict) -> list[dict]:
     return [{**row, "level": "warn", "asked": True} if asks(row) else row for row in report.get("rules", [])]
 
 
+def area_label(area: str) -> str:
+    return area.replace("-", " ").capitalize()
+
+
+LEVEL_LABEL = {"error": "Error", "new-only": "New only", "warn": "Warn"}
+
+
 def level_table(rows: list[dict], catalog: dict, area: str) -> str:
     """One part's rules with a level to choose for each, the ones that need attention first. The page's script fills in
     what each level does."""
@@ -1160,7 +1171,7 @@ def level_table(rows: list[dict], catalog: dict, area: str) -> str:
         rank = {"error": 0, "new-only": 3, "warn": 4 if row["reason"] else 2}[row["level"]]
         return rank, -row["found"], row["rule"]
 
-    shown = ""
+    shown, reasons = "", any(row["reason"] for row in rows if rule_part(row["rule"]) == area)
     for row in sorted((row for row in rows if rule_part(row["rule"]) == area), key=attention):
         rule = html.escape(row["rule"])
         kind = row["rule"].partition(".")[2].replace("-", " ").replace("jwt", "JWT")
@@ -1168,18 +1179,20 @@ def level_table(rows: list[dict], catalog: dict, area: str) -> str:
                                           else "Modules respect their boundaries"})
         name = html.escape(entry["title"])
         levels = [level for level in ("error", "new-only", "warn") if level != "new-only" or row["default"] == "new-only"]
-        choices = "".join(f'<option{" selected" if level == row["level"] else ""}>{level}</option>' for level in levels)
+        choices = "".join(f'<option value="{level}"{" selected" if level == row["level"] else ""}>{LEVEL_LABEL[level]}</option>'
+                          for level in levels)
         where = "part=modules" if row["rule"] == BOUNDARY_RULE else f"q={rule}"
-        count = (f'<a href="#causes?{where}">{row["found"]}</a>' if row["found"] else "0" if row["ran"] else "not run")
+        count = (f'<a href="#causes?{where}">{row["found"]}</a>' if row["found"] else "0" if row["ran"] else "Not run")
         shown += (f'<tr data-rule="{rule}"><td class="part"><b>{name}</b><span>{html.escape(entry.get("problem", ""))}</span></td>'
                   f'<td class="num" data-label="Found today">{count}</td>'
                   f'<td data-label="Level"><select class="level" aria-label="Level of {name}">{choices}</select>'
                   f'<span class="small whose"></span></td>'
                   f'<td class="does" data-label="When applied"></td>'
-                  f'<td class="where" data-label="Reason">{html.escape(row["reason"])}</td></tr>')
-    return (f'<details class="levels" data-part="{area}"><summary><b>{area}</b><span class="how"></span></summary>'
-            '<div class="scroll"><table class="areas stack"><thead><tr><th scope="col">Rule</th><th scope="col">Found today'
-            '</th><th scope="col">Level</th><th scope="col">When applied</th><th scope="col">Reason</th></tr></thead>'
+                  + (f'<td class="where" data-label="Reason">{html.escape(row["reason"])}</td>' if reasons else "") + '</tr>')
+    return (f'<details class="levels" data-part="{area}"><summary><b>{area_label(area)}</b><span class="how"></span></summary>'
+            '<div class="scroll"><table class="areas rules stack"><thead><tr><th scope="col">Rule</th><th scope="col" class="num">Found today'
+            '</th><th scope="col">Level</th><th scope="col">When applied</th>'
+            f'{"<th scope=col>Reason</th>" if reasons else ""}</tr></thead>'
             f'<tbody>{shown}</tbody></table></div></details>') if shown else ""
 
 
@@ -2931,7 +2944,7 @@ def about(identifier: str, label: str, short: str) -> str:
 
 
 PAGE_CSS = """
-:root{--ink:#111827;--muted:#6B7280;--line:#E5E7EB;--line-strong:#D1D5DB;--surface:#F9FAFB;--paper:#FFFFFF;
+:root{--ink:#111827;--muted:#5B6472;--line:#E5E7EB;--line-strong:#D1D5DB;--surface:#F9FAFB;--paper:#FFFFFF;
 --hot:#B91C1C;--hot-soft:#FEF2F2;--cool:#FFF4EC;--accent:#2563EB;--accent-soft:#EFF6FF;--accent-line:#BFDBFE;
 --good:#15803D;--signal:#B45309;--warn-soft:#FFFBEB;--warn-line:#FDE68A;--page:#F3F4F6;--act:#111827;
 --bug:#7a0f1c;--t1:#c21f32;--t2:#d9622b;--t3:#b7871a;--t4:#44718f;--t5:#6e8b57;--t6:#8a7aa8;--t0:#6b777d;
@@ -3098,8 +3111,7 @@ max-width:calc(100vw - 32px)}.pickbar[hidden]{display:none}
 .filters{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;
 margin:16px 0 0;padding:10px 0;background:var(--paper);border-bottom:1px solid var(--line-strong);font-size:13px}
 .filters label{display:flex;gap:6px;align-items:center;color:var(--muted)}
-.filters select,.filters input{font:13px var(--sans);padding:3px 6px;border:1px solid var(--line-strong);
-border-radius:6px;background:var(--paper);color:var(--ink)} .filters input{flex:1;min-width:200px}
+.filters input{flex:1;min-width:200px}
 details.cause{border-bottom:1px solid var(--line)}
 details.cause>summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:12px 0;cursor:pointer;
 list-style:none} details.cause>summary::-webkit-details-marker{display:none}
@@ -3202,9 +3214,44 @@ details.rule-group[open]>summary::before{transform:rotate(45deg)}
 details.rule-group>summary .how{margin-left:auto}
 details.rule-group details.cause{box-shadow:none;background:var(--surface)}
 .limits h3{margin:18px 0 8px}.limits ul,.limits ol{margin:0 0 8px;padding-left:22px}.limits li{margin:0 0 6px;max-width:80ch}
+/* One look for every dropdown and search box, and one arrow for everything that opens. */
+select,.filters input{font:13px/1.4 var(--sans);min-height:32px;padding:5px 10px;border:1px solid var(--line-strong);border-radius:6px;
+background-color:var(--paper);color:var(--ink)}
+select{appearance:none;padding-right:30px;cursor:pointer;text-overflow:ellipsis;max-width:100%;
+background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%235B6472' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+background-repeat:no-repeat;background-position:right 10px center}
+select:hover,.filters input:hover{border-color:var(--muted)}
+.filters input::placeholder{color:var(--muted)}
+main{padding:24px 0 60px}main code{overflow-wrap:anywhere}
+.kicker{flex-wrap:wrap}.kicker .cid{white-space:nowrap}
+.summary thead th,.tier>h3,.kicker{text-transform:none;letter-spacing:0;font-size:13px}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--paper);box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.panel table.areas{width:100%}.areas tr:last-child td{border-bottom:0}.areas thead th.num{text-align:right}
+.areas.parts td,.areas.parts th{padding:12px 14px}.areas td.where{max-width:220px}.areas td.effect{max-width:none}
+.areas.parts label{cursor:pointer}
+.areas.rules{table-layout:fixed}.areas.rules th:nth-child(1){width:42%}.areas.rules th:nth-child(2){width:110px}
+.areas.rules th:nth-child(3){width:200px}.areas.rules td.part{max-width:none}.areas.rules .level{width:120px}
+details.levels{border-radius:12px;padding:0 14px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+details.levels>summary{display:flex;align-items:center;gap:10px;padding:12px 0}
+details.levels .how{margin-left:auto}details.levels .scroll{margin:0 0 8px}
+details:is(.levels,.conclusion,.checked-item)>summary{list-style:none}
+details:is(.levels,.conclusion,.checked-item)>summary::-webkit-details-marker{display:none}
+details:is(.levels,.conclusion,.checked-item)>summary::before{content:'';display:inline-block;width:7px;height:7px;flex:none;
+border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);margin:0 4px 0 2px;transition:transform .15s}
+details:is(.conclusion,.checked-item)>summary{position:relative;padding-left:24px}
+details:is(.conclusion,.checked-item)>summary::before{position:absolute;left:2px;top:.45em;margin:0}
+details:is(.levels,.conclusion,.checked-item)[open]>summary::before{transform:rotate(45deg)}
+.summary td.num .small{white-space:nowrap}
+.extras label{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px;cursor:pointer}
+.extras input{width:16px;height:16px;margin:3px 0 0}.extras li{margin:0 0 12px}.extras .small{display:block;max-width:80ch}
+.cmd.stays{position:sticky;bottom:12px;z-index:4;background:var(--paper);border-color:var(--line-strong);border-radius:12px;
+padding:10px 10px 10px 14px;box-shadow:0 6px 20px rgba(16,24,40,.12)}
+.cmd.stays>div{flex:1;min-width:0}.cmd.stays p{margin:0 0 2px;color:var(--ink);font-weight:550;max-width:none}
+.cmd.stays code{display:block;white-space:nowrap;overflow-x:auto;scrollbar-width:thin;color:var(--muted)}
+#apply :is(input,select,summary,a){scroll-margin-bottom:110px}
 @media(max-width:900px){.cols{grid-template-columns:1fr}}
 @media(max-width:760px){.wrap{padding:0 16px} .read{grid-template-columns:1fr}
-.lead-card{grid-template-columns:1fr}.summary tbody th{white-space:normal}
+.lead-card{grid-template-columns:minmax(0,1fr)}.summary tbody th{white-space:normal}
 table.stack thead{display:none}table.stack,table.stack tbody,table.stack tr,table.stack td,table.stack th{display:block}
 table.stack tr{padding:10px 0;border-bottom:1px solid var(--line)}
 table.stack td,table.stack th,.areas td.part,.areas td.where,.areas td.effect,.grid td{border:0;padding:2px 0;
@@ -3213,7 +3260,10 @@ table.stack td[data-label]::before{content:attr(data-label) ": ";color:var(--mut
 table.stack td,#blind td{overflow-wrap:anywhere} .levels td:empty{display:none}
 table.grid.stack tr{display:flex;flex-wrap:wrap;gap:2px 14px}table.grid.stack th{flex-basis:100%}
 table.grid.stack td:empty{display:none}table.grid.stack td.harms{flex-basis:100%}
-.conclusion dl{grid-template-columns:1fr;gap:2px} .conclusion dd{margin-bottom:8px}}
+.conclusion dl{grid-template-columns:1fr;gap:2px} .conclusion dd{margin-bottom:8px}
+select,.filters input{min-height:40px;font-size:16px}.filters label{flex:1 1 100%;justify-content:space-between}.filters select{width:60%}
+.areas.parts tr{position:relative;padding:12px 14px 12px 44px}.areas.parts tr>td:first-child{position:absolute;left:14px;top:12px}
+.areas.rules td{width:auto}.areas.rules .level{width:140px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 """
 
@@ -3268,7 +3318,7 @@ document.documentElement.classList.add('js');
   function removal(left) {
     const pack = APPLY.pack && left.includes('observability');
     const rules = left.filter(area => area !== 'null-safety' && !(pack && area === 'observability'));
-    return (rules.length ? ' Removed where installed: ' + rules.join(', ') + '.' : '')
+    return (rules.length ? ' Removed where installed: ' + rules.map(label).join(', ') + '.' : '')
       + (left.includes('null-safety') && APPLY.nullaway ? ' NullAway then checks only @NullMarked packages.' : '')
       + (pack ? ' The observability pack stays installed; remove its dependencies and files by hand.' : '');
   }
@@ -3277,30 +3327,32 @@ document.documentElement.classList.add('js');
   // What a level makes of what a rule found, in the words of the table.
   function does(rule, level) {
     const {found, ran, recorded, reason} = LEVELS[rule];
-    if (!found) return ran ? 'passes' : rule.startsWith('LogLeakCheck.') ? 'needs a run of your whole test suite' : 'unknown: it didn’t run';
-    if (level === 'error') return 'fails until ' + (found === 1 ? 'it is' : 'all ' + found + ' are') + ' fixed';
-    if (level === 'warn') return reason && level === LEVELS[rule].level ? 'accepted: one line in the build' : 'reported, for the team to decide';
+    if (!found) return ran ? 'Passes' : rule.startsWith('LogLeakCheck.') ? 'Checked whenever your test suite runs; not measured here' : 'Unknown: it didn’t run';
+    if (level === 'error') return 'Fails until ' + (found === 1 ? 'it is' : 'all ' + found + ' are') + ' fixed';
+    if (level === 'warn') return reason && level === LEVELS[rule].level ? 'Accepted: one line in the build' : 'Reported, for the team to decide';
     // Counts can't tell an old violation from a new one in its place, so this promises nothing.
-    return recorded === null ? 'saves ' + found + ' in the baseline' : 'fails on any that the baseline’s ' + recorded + ' don’t cover';
+    return recorded === null ? 'Saves ' + found + ' in the baseline' : 'Fails on any that the baseline’s ' + recorded + ' don’t cover';
   }
   const installs = rule => LEVELS[rule].always || boxes.some(box => box.checked && box.value === LEVELS[rule].part);
+  const named = (select, level) => ([...select.options].find(option => option.value === level) || {text: level}).text;
+  const label = area => area[0].toUpperCase() + area.slice(1).replace('-', ' ');
   function drawLevels() {
     const show = $('level-filter') ? $('level-filter').value : '';
     let hidden = 0;
     selects.forEach((select, rule) => {
       const row = select.closest('tr'), data = LEVELS[rule], edited = select.value !== data.level;
-      row.querySelector('.does').textContent = installs(rule) ? does(rule, select.value) : 'left out with its part';
-      row.querySelector('.whose').textContent = edited ? 'changed here, was ' + data.level
-        : data.asked ? 'set by the first run, as a question' : data.level !== data.default ? 'the team’s choice; default ' + data.default : data.reason ? 'the team’s choice' : '';
+      row.querySelector('.does').textContent = installs(rule) ? does(rule, select.value) : 'Left out with its part';
+      row.querySelector('.whose').textContent = edited ? 'Changed here, was ' + named(select, data.level)
+        : data.asked ? 'The first run starts it here, for the team to decide' : data.level !== data.default ? 'The team’s choice; default ' + named(select, data.default) : data.reason ? 'The team’s choice' : '';
       row.hidden = show === 'found' ? !data.found : show === 'open' ? data.ran || data.found > 0
         : show === 'set' ? select.value === data.default && !data.reason : false;
       if (edited && row.hidden) hidden++;
     });
     document.querySelectorAll('details.levels').forEach(group => {
       const mine = [...group.querySelectorAll('tr[data-rule]')], shown = mine.filter(row => !row.hidden).length;
-      const waiting = mine.filter(row => row.querySelector('.does').textContent.startsWith('reported')).length;
+      const waiting = mine.filter(row => row.querySelector('.does').textContent.startsWith('Reported')).length;
       group.hidden = !shown;
-      group.querySelector('.how').textContent = (shown < mine.length ? shown + ' of ' : '') + mine.length + ' rules'
+      group.querySelector('.how').textContent = (shown < mine.length ? shown + ' of ' : '') + mine.length + (mine.length === 1 ? ' rule' : ' rules')
         + (waiting ? ', ' + waiting + ' to decide' : '');
     });
     const changed = edits().length;
@@ -3362,9 +3414,9 @@ document.documentElement.classList.add('js');
         + (reported ? ' ' + reported + (reported === 1 ? ' is' : ' are') + ' only reported.' : '')
         + (pending ? ' ' + pending + (pending === 1 ? ' check is' : ' checks are') + ' still open: ' + (pending === 1 ? 'it' : 'they') + ' didn’t run here.' : '')
         + (added().includes('--parallel-tests') ? ' Parallel tests bring checks this run didn’t make.' : ''))
-        + (APPLY.replace ? removal(left) : left.length ? ' Left out: ' + left.join(', ') + '.' : '')
+        + (APPLY.replace ? removal(left) : left.length ? ' Left out: ' + left.map(label).join(', ') + '.' : '')
         + (kept.length ? ' Build-setup and configuration-key rules install whatever is ticked, so their findings '
-                         + 'stay with ' + kept.join(', ') + ' left out.' : '');
+                         + 'stay with ' + kept.map(label).join(', ') + ' left out.' : '');
     document.querySelectorAll('#fix-first li').forEach(item =>
       item.hidden = !item.hasAttribute('data-kept') && !chosen.includes(item.dataset.area)
         || selects.has(item.dataset.rule) && selects.get(item.dataset.rule).value === 'warn');
@@ -3375,6 +3427,10 @@ document.documentElement.classList.add('js');
         + (parallel && parallel.dataset.on && !chosen.includes('tests') ? ' --no-parallel-tests' : '')
         + ' && ' + APPLY.baseline : '';
     $('apply-copy').disabled = !chosen.length;
+    const toSave = $('choices') && !$('choices').hidden;
+    $('apply-now').textContent = !chosen.length ? 'No part ticked' : chosen.length + ' of ' + boxes.length + ' parts'
+      + (APPLY.built === false ? '' : (APPLY.replace ? '' : ' · ' + frozen + ' saved in the baseline') + ' · ' + (fix ? fix + ' to fix first' : 'nothing to fix first'))
+      + (toSave ? ' · save the lines above first' : '');
   }
   [...boxes, ...selects.values(), ...extras, ...document.querySelectorAll('#level-filter')].forEach(control =>
     control.addEventListener('change', () => { choose(); remember('apply', true); }));
@@ -3729,8 +3785,8 @@ def source_file(report: dict, name: str) -> bool:
 VERDICTS = {"bug": "Bug", "real": "Improvement", "guarded": "Already guarded", "false-positive": "Not a problem here",
             "unknown": "Suspected"}
 KIND_LABEL = {"gate": "build rule", "signal": "potential issue"}
-ACTION_LABEL = {"fix": "fix", "encode": "enforce with a test", "strengthen": "strengthen the test",
-                "prune": "remove comments", "cover": "write the test", "record": "record as known"}
+ACTION_LABEL = {"fix": "Fix", "encode": "Enforce with a test", "strengthen": "Strengthen the test",
+                "prune": "Remove comments", "cover": "Write the test", "record": "Record as known"}
 # What the Findings tab's review filter and the overview's counts group the verdicts into.
 REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "untested": "Untested guard", "ruled-out": "Ruled out",
           "open": "Awaiting review"}
@@ -4132,9 +4188,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                      + f'<p class="byline">Written by {html.escape(conclusions.get("author", "the agent"))} after '
                        'reading this report and the code. Each conclusion links the findings or files it rests on.</p>')
     else:
-        concluded = ('<div class="pending"><p>Nothing yet. What follows is what the build measured; the agent adds what '
-                     'it means once it has read the code behind it. Ask it to write the conclusions for this '
-                     'assessment.</p></div>')
+        blocks, concluded = [], ""
 
     by_id = {f["id"]: f for f in report["findings"]}
 
@@ -4290,8 +4344,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 + (f'<p class="small">Shown above: {above}.</p>' if above else "")
                 + "".join(body for name, body in members if name not in fix_of))
 
-    checked_html = "".join(group_html(key, label) for key, label in verdict_groups) or (
-        '<p>No cause has been checked against the code yet. Ask the agent to check the ones the run named.</p>')
+    checked_html = "".join(group_html(key, label) for key, label in verdict_groups)
 
     classes = report.get("main_classes", 0)
     rejected = sum(1 for finding in gates if finding["area"] == "null-safety")
@@ -4377,11 +4430,12 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         box = ("" if dual_build or area == "comments" else
                f'<input type="checkbox" class="area" value="{area}"'
                f'{"" if unticked else " checked"}'
-               f' aria-label="Apply {area}">')
-        count = (f'<a href="#causes?part={area}">{len(mine)}</a>' if mine else "0") if assessed else "not run"
-        where = (", ".join(modules[:4]) + (f" and {len(modules) - 4} more" if len(modules) > 4 else "")) or "none"
+               f' id="part-{area}">')
+        count = (f'<a href="#causes?part={area}">{len(mine)}</a>' if mine else "0") if assessed else "Not run"
+        where = (", ".join(modules[:4]) + (f" and {len(modules) - 4} more" if len(modules) > 4 else "")) or "None"
+        named = f'<label for="part-{area}">{area_label(area)}</label>' if 'type="checkbox"' in box else area_label(area)
         area_rows.append(
-            f'<tr><td>{box}</td><td class="part"><b>{area}</b><span>{html.escape(AREA_ABOUT[area])}</span>'
+            f'<tr><td>{box}</td><td class="part"><b>{named}</b><span>{html.escape(AREA_ABOUT[area])}</span>'
             f'<span class="small">In Findings under {html.escape(shown_under(area))}</span></td>'
             f'<td class="num" data-label="Findings today">'
             f'{count}</td>'
@@ -4553,20 +4607,20 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         '<div class="filters" role="search" aria-label="Filter the causes">'
         '<label>Module <select id="filter-module">'
         + options([(row["module"], f'{row["module"]} ({in_module[row["module"]]})')
-                   for row in sorted(rows, key=lambda row: row["module"])], "all modules") + '</select></label>'
+                   for row in sorted(rows, key=lambda row: row["module"])], "All modules") + '</select></label>'
         '<label>Harm <select id="filter-harm">'
         + options([(key, label) for key, (label, _) in HARM.items()
-                   if any(harm_of(entry) == key for entry in grouped)], "any harm")
+                   if any(harm_of(entry) == key for entry in grouped)], "Any harm")
         + '</select></label><label>Part <select id="filter-part">'
-        + options([(area, area) for area in AREAS if any(part_of(entry) == area for entry in grouped)], "any part")
+        + options([(area, area_label(area)) for area in AREAS if any(part_of(entry) == area for entry in grouped)], "Any part")
         + '</select></label><label>Action <select id="filter-action">'
         + options([(action, ACTION_LABEL[action]) for action in ("fix", "encode", "strengthen", "cover", "prune", "record")
-                   if any(action_of(entry) == action for entry in grouped)], "all actions")
+                   if any(action_of(entry) == action for entry in grouped)], "All actions")
         + '</select></label><label>Review <select id="filter-review">'
         + options([(key, label) for key, label in REVIEW.items()
-                   if any(review_of(checks.get(entry["id"])) == key for entry in grouped)], "any review")
-        + '</select></label><label>Sort within each rule <select id="filter-sort"><option value="order">worst harm first'
-        '</option><option value="spread">most modules</option><option value="churn">busiest modules</option>'
+                   if any(review_of(checks.get(entry["id"])) == key for entry in grouped)], "Any review")
+        + '</select></label><label>Sort within each rule <select id="filter-sort"><option value="order">Worst harm first'
+        '</option><option value="spread">Most modules</option><option value="churn">Busiest modules</option>'
         '</select></label><input type="search" id="filter-text" placeholder="Search causes and class names" '
         'aria-label="Search causes and class names"><button type="button" id="filter-reset">Reset filters</button>'
         '<span class="small" id="filter-shown" aria-live="polite"></span>'
@@ -4644,15 +4698,13 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         + ((f", {read_bugs} of them" if read_bugs < bugs else ",") + " found during code review." if read_bugs else ".") if bugs else "",
         f'{others} other {"problem" if others == 1 else "problems"} <a href="#checked">found during code review</a>.'
         if others else ""))) + "</p>"
-    if checked_count:
-        status = (f'<p class="status">Agent review: {checked_count} of {len(grouped)} causes checked: '
-                  + " · ".join(f'<a href="#checked-{key}">{status_part(key, label)}</a>'
-                               for key, label in verdict_groups if checked_by[key])
-                  + (f'. <a href="#causes?review=open">{still_open} not checked yet</a>.' if still_open else ".")
-                  + f' <span class="small">{html.escape(found_line)}</span></p>')
-    else:
-        status = ('<p class="status">Agent review: not started. <a href="#causes?review=open">See the causes</a>. '
-                  f'<span class="small">{html.escape(found_line)}</span></p>')
+    verdicts = " · ".join(f'<a href="#checked-{key}">{status_part(key, label)}</a>'
+                          for key, label in verdict_groups if checked_by[key])
+    status = (f'<p class="status">Agent review: '
+              + (f"{checked_count} of {len(grouped)} causes checked" if checked_count else "no cause checked")
+              + (f": {verdicts}" if verdicts else "")
+              + (f'. <a href="#causes?review=open">{still_open} not checked yet</a>.' if still_open else ".")
+              + f' <span class="small">{html.escape(found_line)}</span></p>')
     status = found_status + status
     since, progress_body = report.get("progress"), ""
     if since:
@@ -4759,23 +4811,23 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'<a href="#{card}">Open in Findings</a>{agent_acts()}</li>')
     fix_first = (f'<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3><ul>'
                  + "".join(map(blocker, must)) + '</ul></div>' if must else "")
-    apply_body = ('<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part'
-                  '</th><th scope="col">Findings today</th><th scope="col">Modules</th><th scope="col">When applied, at the default levels</th>'
+    apply_body = ('<div class="scroll card"><table class="areas parts stack"><thead><tr><th scope="col"></th><th scope="col">Part'
+                  '</th><th scope="col" class="num">Findings today</th><th scope="col">Modules</th><th scope="col">When applied, at the default levels</th>'
                   f'</tr></thead>{"".join(area_rows)}</table></div>')
     rule_levels = with_questions(report)
     levels_body = "".join(level_table(rule_levels, catalog, area) for area in AREAS)
     if levels_body:
-        levels_body = ('<h3 class="group">How strict each rule is</h3><p class="lead"><b>error</b> fails on everything it '
-                       'finds. <b>new-only</b> saves today\'s violations and fails on new ones. <b>warn</b> only reports. '
-                       'A rule with no <b>new-only</b> can\'t save what it finds.</p>'
-                       '<div class="filters still"><label>Show <select id="level-filter"><option value="">all rules</option>'
-                       '<option value="found">rules that found something</option><option value="set">rules not at their '
-                       'default</option><option value="open">rules that didn\'t run</option></select></label>'
+        levels_body = ('<h3 class="group">How strict each rule is</h3><p class="lead"><b>Error</b> fails on everything it '
+                       'finds. <b>New only</b> saves today\'s violations and fails on new ones. <b>Warn</b> only reports. '
+                       'A rule without <b>New only</b> can\'t save what it finds.</p>'
+                       '<div class="filters still"><label>Show <select id="level-filter"><option value="">All rules</option>'
+                       '<option value="found">Rules that found something</option><option value="set">Rules not at their '
+                       'default</option><option value="open">Rules that didn\'t run</option></select></label>'
                        f'<span id="level-edits" aria-live="polite"></span></div>{levels_body}')
     on = report.get("extras_on", [])
     extras_body = ('<h3 class="group">Extras</h3><ul class="extras">' + "".join(
-        f'<li><label><input type="checkbox" class="extra" value="{flag}"{" checked disabled data-on=1" if flag in on else ""}> '
-        f'<b>{name}</b></label>{" (already on)" if flag in on else ""} {html.escape(does)}</li>'
+        f'<li><label><input type="checkbox" class="extra" value="{flag}"{" checked disabled data-on=1" if flag in on else ""}>'
+        f'<span><b>{name}</b>{" (already on)" if flag in on else ""}<span class="small">{html.escape(does)}</span></span></label></li>'
         for flag, name, does in EXTRAS) + '</ul>')
     if dual_build:
         apply_lead = "Installation stops on projects with both Maven and Gradle. " + DUAL_BUILD_LIMIT
@@ -4786,23 +4838,25 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                       'Today\'s violations are saved as a baseline and only new ones fail the build, except the ones '
                       'listed under the table, which must be fixed first.</p>'
                       f'{apply_body}{levels_body}{extras_body}<p class="impact" id="impact" aria-live="polite"></p>'
-                      f'{fix_first}<div class="cmd"><code id="apply-command"></code><button class="primary" type="button" '
-                      'data-copy="apply-command" id="apply-copy">Copy command</button></div>'
-                      '<div id="choices" hidden><p class="lead">Save these lines before you run the command, in '
+                      f'{fix_first}<div id="choices" hidden><p class="lead">Save these lines before you run the command, in '
                       f'<code>{RULE_CHOICES}</code>, in place of the lines there for the same rules. After '
                       '<code>warn</code>, add your reason: without one it stays an open question.</p>'
                       '<div class="cmd"><code id="choice-lines"></code><button class="primary" type="button" '
-                      'data-copy="choice-lines">Copy choices</button></div></div>')
+                      'data-copy="choice-lines">Copy choices</button></div></div>'
+                      '<div class="cmd stays"><div><p class="small" id="apply-now"></p><code id="apply-command" tabindex="0"></code></div>'
+                      '<button class="primary" type="button" data-copy="apply-command" id="apply-copy">Copy command</button></div>')
     limits = ((f'<div class="limits"><h3>Not checked in this run</h3><ul>'
                + "".join(f"<li>{inline(line)}</li>" for line in skipped) + "</ul></div>" if skipped else "")
               + (f'<div class="limits"><h3>Before you apply the harness</h3><ol>'
                  + "".join(f"<li>{inline(line)}</li>" for line in todo) + "</ol></div>" if todo else ""))
     blind_body = (f'{limits}<div class="read">{read}<div class="bars">{bar_html}</div></div>'
                   f'<table><tbody>{blind_rows}</tbody></table>{build_output}')
-    start_body = (f'{fixes}{progress_body}<h2 id="checked">What the agent checked</h2><p class="lead">Each cause the agent read the code '
-                  'behind, in its words. Open one for what it read, what a run proved, and the command that hands it to '
-                  f'an agent.</p>{checked_html}<div class="brief">{"<h2>Reviewer conclusions</h2>" if verdict or not conclusions or blocks else ""}'
-                  f'{concluded}</div>')
+    heading = "<h2>What the agent concluded</h2>" if verdict or blocks else ""
+    start_body = (f'{fixes}{progress_body}'
+                  + (f'<div class="brief">{heading}{concluded}</div>' if conclusions else "")
+                  + ('<h2 id="checked">What the agent checked</h2><p class="lead">Each cause the agent read the code '
+                     'behind, in its words. Open one for what it read, what a run proved, and the command that hands it to '
+                     f'an agent.</p>{checked_html}' if checked_html else ""))
     beside = sum(1 for entry in found.values() if not entry.get("cause"))
     panels = (panel("start", "Fix first", picked_by + paste, start_body)
               + panel("causes", "Findings", ("" if built else unchecked + " ")
@@ -4841,12 +4895,12 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 <p class="where">{html.escape(report["project"])} · commit <code>{html.escape(report["commit"])}</code> · {classes} main
 classes in {len(code_rows)} modules · assessed {html.escape(report["generated"])}</p>
 {status}
-<p class="headline"><b>{title_html}</b> {html.escape(deck)}{ask_why(conclusions.get("verdict") or claim + ". " + deck)}</p>
+<p class="headline"><b>{title_html}{"" if title_html.endswith((".", "?", "!")) or not deck else "."}</b> {html.escape(deck)}{ask_why(conclusions.get("verdict") or claim + ". " + deck)}</p>
 {note}
 <nav class="tabs" role="tablist" aria-label="Report sections">{nav}</nav></div></header>
-<main class="wrap">
+<main><div class="wrap">
 {panels}
-</main>
+</div></main>
 <script>const {{AREA_DATA, LEVELS, APPLY, FINDINGS, PREVIEWS, RULES, REPORT_PATH, STARTERS}} = {data}; window.STARTERS = STARTERS;{PAGE_JS}</script>
 {AGENT_PANEL}
 <script>{AGENT_JS}</script>

@@ -1421,10 +1421,11 @@ class RuleRowsTests(unittest.TestCase):
         setup = page.split('id="apply"')[1].split("</section>")[0]
         self.assertEqual(len(rows), setup.count('<select class="level"'))
         clock = setup.split(f'<tr data-rule="{self.CLOCK}">')[1].split("</tr>")[0]
-        self.assertIn("<option>error</option><option>new-only</option><option selected>warn</option>", clock)
+        self.assertIn('<option value="error">Error</option><option value="new-only">New only</option><option value="warn" selected>Warn</option>', clock)
         self.assertIn("Q1 &lt;soon&gt;", clock)
+        self.assertEqual(1, setup.count("<th scope=col>Reason</th>"), "only the part with a reason has the column")
         leak = setup.split('<tr data-rule="LogLeakCheck.credential">')[1].split("</tr>")[0]
-        self.assertIn("not run", leak)
+        self.assertIn("Not run", leak)
         self.assertNotIn("new-only", leak, "it keeps no record")
         self.assertIn('value="--formatter" checked disabled data-on=1', setup)
         self.assertIn('value="--guardrails">', setup)
@@ -2125,7 +2126,8 @@ class CatalogTests(unittest.TestCase):
     def test_rule_methods_read_as_sentences(self):
         self.assertEqual(assess.sentence("timeComesFromAClock"), "Time comes from a clock")
         self.assertEqual(assess.sentence("controllersDontUseRepositories"), "Controllers don't use repositories")
-        self.assertEqual(assess.sentence("testsUseJUnit5"), "Tests use JUnit5")
+        self.assertEqual(assess.sentence("testsUseJUnit5"), "Tests use JUnit 5")
+        self.assertEqual(assess.sentence("springBootTestsShareOneConfiguration"), "Spring Boot tests share one configuration")
         self.assertEqual(assess.sentence("recordsKeepSecretsOutOfToString"), "Records keep secrets out of toString")
 
     def test_apply_effect_counts_in_words(self):
@@ -2257,7 +2259,7 @@ class ApplyPanelTests(unittest.TestCase):
             page = assess.render(report)
             for area in set(assess.INSTALLABLE) - {"observability"}:
                 self.assertIn(f'class="area" value="{area}" checked', page)
-            self.assertIn('class="area" value="observability" aria-label', page)
+            self.assertIn('class="area" value="observability" id=', page)
             self.assertIn("APPLY.apply + ' --areas ' + chosen.join(',')", page)
             self.assertIn("$('apply-copy').disabled = !chosen.length;", page)
             self.assertIn('"replace": false, "built": true, "pack": false, "nullaway": true}', page)
@@ -2270,7 +2272,7 @@ class ApplyPanelTests(unittest.TestCase):
             # Each part's count opens the causes applying it covers, and names where Findings files them.
             self.assertIn('<a href="#causes?part=determinism">1</a>', page)
             self.assertIn("In Findings under Tests can&#x27;t be trusted", page)
-            self.assertIn('<select id="filter-part"><option value="">any part</option><option value="determinism">', page)
+            self.assertIn('<select id="filter-part"><option value="">Any part</option><option value="determinism">', page)
             self.assertIn("&& (!part.value || card.dataset.part === part.value)", page)
             self.assertIn("const kept = left.filter(area => AREA_DATA[area].kept);", page)
             # The Agent panel starts closed and counts unread replies; sorting says its scope and is kept in the address.
@@ -2309,7 +2311,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn(f'data-about="{cause}"', page)
             self.assertNotIn('<li id="f-a1"', page)
             self.assertIn('apply_harness.py', page)
-            self.assertIn("Nothing yet.", page)
+            self.assertNotIn('id="checked"', page, "no empty section")
             self.assertIn("Worst harm first, until the agent ranks them.", page)
             self.assertIn("<b>0 of 1</b>", page)
             unbuilt = assess.render({**report, "build_note": "no build wrapper", "build_warning": ""})
@@ -2327,7 +2329,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn("null-safety findings are missing here, not zero", java17)
             self.assertNotIn("Classes NullAway accepts", java17)
             # The command the Set up tab builds leaves null-safety out, so the installer leaves NullAway out too.
-            self.assertIn('<input type="checkbox" class="area" value="null-safety" aria-label', java17)
+            self.assertIn('<input type="checkbox" class="area" value="null-safety" id=', java17)
             self.assertIn('"nullaway": false}', java17)
             self.assertIn('<input type="checkbox" class="area" value="null-safety" checked',
                           assess.render({**report, "main_classes": 3}))
@@ -2394,7 +2396,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('data-label="Fix 1: Inject the Clock"', page)
             # The agent panel opens as the reader left it, and a narrow screen stacks the tables.
             self.assertIn("localStorage.getItem('assess-agent-open')", page)
-            self.assertIn('<table class="areas stack">', page)
+            self.assertIn('<table class="areas parts stack">', page)
             self.assertIn('<td class="num" data-label="Findings today">', page)
             self.assertIn('<p class="status">Agent review: 1 of 1 causes checked: <a href="#checked-bug">1 bug</a>. ',
                           page)
@@ -2405,7 +2407,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertNotIn(f'id="chk-{cause}"', page)
             self.assertIn('<p class="small">Shown above: <a href="#fix-card-1">Fix 1</a>.</p>', page)
             self.assertEqual(1, page.count('<details class="conclusion">'))
-            self.assertNotIn("<h2>Reviewer conclusions</h2>", page)
+            self.assertNotIn("<h2>What the agent concluded</h2>", page)
             self.assertIn('<details class="conclusion"><summary>Orders can&#x27;t be tested at a set time</summary>', page)
             self.assertIn('<code>src/A.java</code>', page)
             self.assertIn('"STARTERS": ["Where else is the clock read?"]', page)
@@ -2457,7 +2459,7 @@ class ApplyPanelTests(unittest.TestCase):
             page = (folder / "report.html").read_text(encoding="utf-8")
             self.assertIn('<span class="small">1 ruled out</span>', page)
             self.assertIn(f'id="{cause}" data-order="0" data-harm="t4" data-action="record" data-review="ruled-out"', page)
-            self.assertIn('<span class="act record">record as known</span>', page)
+            self.assertIn('<span class="act record">Record as known</span>', page)
             self.assertIn('<h3 class="group" id="checked-guarded">Proven guards <span class="c">1</span></h3>', page)
             # Nothing to fix, so it can't be ticked into a /fix-audit command.
             self.assertIn(f'<input type="checkbox" value="{cause}" disabled title="Ruled out: nothing to fix" ', page)
@@ -2572,7 +2574,7 @@ class FoundProblemTests(unittest.TestCase):
         both = [{"title": title, "seen": "s", "why": "w", "evidence": evidence} for title, evidence in (
             ("About one", ["D-1", "src/A.java"]), ("About two", ["D-1", self.cause]))]
         page = self.page({**self.conclusions([self.problem("D-1")], ["D-1"]), "conclusions": both})
-        top, below = page.split("<h2>Reviewer conclusions</h2>")
+        top, below = page.split("<h2>What the agent concluded</h2>")
         self.assertIn("About one", top)
         self.assertIn("About two", below)
         self.assertNotIn("About one", below)
@@ -2851,7 +2853,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Show the causes in orders · comment lines 20% · 0 why comments", page)
         self.assertIn("Show the causes in catalog · comment lines – · 0 why comments", page)
         self.assertIn('"REPORT_PATH": "/tmp/r/report.json"', page)
-        self.assertIn('<p class="headline"><b>1 rule violation today, in orders</b>', page)
+        self.assertIn('<p class="headline"><b>1 rule violation today, in orders.</b>', page)
         self.assertNotIn("http", page.split("<body>")[1])
         json.dumps(report)
 
@@ -3001,7 +3003,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<span class="cause-of">uses Audit</span>', page)
         self.assertIn('data-action="strengthen"', page)
         self.assertNotIn('<span class="cause-of">orders</span>', page)
-        self.assertIn('<option value="strengthen">strengthen the test</option>', page)
+        self.assertIn('<option value="strengthen">Strengthen the test</option>', page)
         self.assertNotIn('<option value="prune">', page)
         self.assertIn('<option value="orders">orders (3)</option>', page)
         self.assertIn('<button type="button" class="link" data-module="orders"', page)
@@ -3035,11 +3037,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<h3 id="tests-wrong">Tests that may not catch a bug</h3>', page)
         self.assertNotIn('data-search="test-without-assertion">Show causes', page)
         # The units once: gates and signals add up to the findings, grouped into causes, none reviewed yet.
-        self.assertIn('<p class="status">Agent review: not started. <a href="#causes?review=open">See the causes</a>. '
+        self.assertIn('<p class="status">Agent review: no cause checked. <a href="#causes?review=open">2 not checked yet</a>. '
                       '<span class="small">4 findings in 2 causes: 3 from the build&#x27;s rules, 1 read from the code.'
                       '</span></p>', page)
         self.assertNotIn('review=bug', page.split('<main')[0])
-        self.assertIn("<p>No cause has been checked against the code yet.", page)
+        self.assertNotIn('id="checked"', page)
         self.assertIn('Part not assessed: observability', assess.render({**report, "boot_version": "3.5.0"}))
         # A second type reached into makes a second cause of the same rule: the two fold into one line.
         more = findings + [{**findings[0], "id": "m9", "detail": findings[0]["detail"].replace("Audit", "Billing")}]
@@ -3102,7 +3104,7 @@ class ReportTests(unittest.TestCase):
         report = json.loads((out / "report.json").read_text(encoding="utf-8"))
         self.assertIn("Assessed without NullAway: the build targets Java 17", report["build_warning"])
         page = assess.render(report)
-        self.assertIn('<input type="checkbox" class="area" value="null-safety" aria-label', page)
+        self.assertIn('<input type="checkbox" class="area" value="null-safety" id=', page)
         self.assertIn('"nullaway": false}', page)
 
 

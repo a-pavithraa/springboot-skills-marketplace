@@ -98,6 +98,28 @@ function playwright() {
   await page.reload();
   check(!(await page.locator('input.area[value="design"]').isChecked()), 'an unticked part stays unticked on refresh');
   check(!(await page.locator('input.area[value="observability"]').isChecked()), 'observability starts unticked');
+  check(await page.evaluate(() => [...document.querySelectorAll('select')].every(select => getComputedStyle(select).appearance === 'none'
+    && getComputedStyle(select).backgroundImage !== 'none')), 'every dropdown has the page\'s own look');
+  if (await page.locator('#apply-command').count()) {
+    await page.evaluate(() => scrollTo(0, 0));
+    const command = await page.locator('.cmd.stays').boundingBox();
+    check(command.y + command.height <= 900, 'the command stays in view while the choices are made');
+    const ticked = await page.locator('#part-design').isChecked();
+    await page.locator('label[for="part-design"]').click();
+    check(ticked !== await page.locator('#part-design').isChecked(), 'a part\'s name ticks its box');
+    await page.locator('label[for="part-design"]').click();
+  }
+  // A team's file can hold a level its rule doesn't offer: the tab still draws.
+  const odd = await browser.newPage();
+  odd.on('pageerror', e => errors.push(e.message));
+  await odd.route(url.split('#')[0], async route => {
+    const body = served ? await (await route.fetch()).text() : require('fs').readFileSync(path.resolve(target), 'utf8');
+    await route.fulfill({ contentType: 'text/html', body: body.replace(/("LogLeakCheck\.credential": \{"level": )"error"/, '$1"new-only"') });
+  });
+  await odd.goto(base + '#apply');
+  check(!(await odd.locator('#apply-command').count()) || (await odd.locator('#apply-command').textContent()).includes('apply_harness.py'),
+    'a level the rule does not offer leaves the command in place');
+  await odd.close();
   // How strict each rule is: a level changes what applying does, and the lines to save say so.
   if (await page.locator('tr[data-rule]').count()) {
     const impact = () => page.locator('#impact').innerText();
@@ -109,7 +131,7 @@ function playwright() {
       const row = page.locator(`tr[data-rule="${rule}"]`), level = row.locator('select');
       await row.evaluate(tr => tr.closest('details').open = true);
       await level.selectOption('error');
-      check((await row.locator('.does').innerText()).startsWith('fails until'), 'at error the row says it fails until fixed');
+      check((await row.locator('.does').innerText()).startsWith('Fails until'), 'at error the row says it fails until fixed');
       check(await impact() !== before && (await impact()).includes('rules set to error'), 'at error the summary counts it as failing');
       check((await page.locator('#choice-lines').innerText()).includes(rule + '=error'), 'the line to save has the level');
       await page.reload();
@@ -132,12 +154,12 @@ function playwright() {
     }
     await go(page, '#apply?parts=design&levels=LogLeakCheck.credential=new-only,CodeRulesTests.testsAreNotDisabled=nonsense');
     check(await page.locator('#choices').isHidden(), 'a level the rule does not offer is ignored in the address');
-    check((await page.locator('tr[data-rule="CodeRulesTests.testsAreNotDisabled"] .does').textContent()) === 'left out with its part',
+    check((await page.locator('tr[data-rule="CodeRulesTests.testsAreNotDisabled"] .does').textContent()) === 'Left out with its part',
       'a rule of an unticked part says it is left out');
     await go(page, '#apply?parts=design&levels=CodeRulesTests.testsAreNotDisabled=warn');
     check(await page.locator('#choices').isHidden(), 'a changed rule of an unticked part gives no line to save');
     const leak = page.locator('tr[data-rule="LogLeakCheck.credential"]');
-    check((await leak.locator('td.num').innerText()).includes('not run') && (await leak.locator('option').allInnerTexts()).join() === 'error,warn',
+    check((await leak.locator('td.num').innerText()).includes('Not run') && (await leak.locator('option').allInnerTexts()).join() === 'Error,Warn',
       'a log check reads "not run", never 0, and offers no new-only');
     const extra = page.locator('input.extra:enabled').first();
     if (await extra.count()) {
