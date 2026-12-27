@@ -48,7 +48,7 @@ import textwrap
 import time
 import xml.etree.ElementTree as ElementTree
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -401,7 +401,7 @@ def read_archunit_store(store: Path) -> dict[str, list[str]]:
     if not index.is_file():
         return {}
     rules = {}
-    for line in index.read_text(encoding="utf-8").splitlines():
+    for line in index.read_text(encoding="utf-8", errors="replace").splitlines():
         if "=" not in line or line.lstrip().startswith("#"):
             continue
         description, file_id = line.rsplit("=", 1)
@@ -409,7 +409,7 @@ def read_archunit_store(store: Path) -> dict[str, list[str]]:
         description = re.sub(r"\\(.)", r"\1", description)
         violations, current = [], []
         path = store / file_id.strip()
-        for row in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+        for row in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []:
             if row.endswith("\\"):
                 current.append(row[:-1])
             else:
@@ -625,13 +625,13 @@ def build_setup_findings(log: str, clone: Path, base: str) -> list[dict]:
     return findings
 
 
-def build_setup_note(log: str, code: int, findings: list[dict], missing: set[str]) -> str:
+def build_setup_note(log: str, code: int, findings: list[dict], missing: set[str], failed: set[str] = frozenset()) -> str:
     """Why the BuildSetupTests and ConfigurationKeysTests run says nothing or not everything, given their rules that
-    the test reports don't name: their findings are then missing, not zero."""
+    the test reports don't name, and the ones they name as failed: their findings are then missing, not zero."""
     if code == 0:
         return (f"The build didn't run {', '.join(sorted(missing))}, so what they would find is missing: something in it "
                 "skips tests, such as skipTests in the build file." if missing else "")
-    failed = {f"{match[1] or match[4]}.{match[2] or match[5]}" for match in BUILD_SETUP_FAILURE.finditer(log)}
+    failed = failed | {f"{match[1] or match[4]}.{match[2] or match[5]}" for match in BUILD_SETUP_FAILURE.finditer(log)}
     unread = sorted(failed - {finding["rule"] for finding in findings})
     if failed and not unread and not missing:
         return ""
@@ -1037,13 +1037,14 @@ def team_choices(project: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
     """The level and the reason the team gave each rule, and the lines of its file that stop every rule until they are
     fixed, as RuleChoices.java reads them."""
     file = project / RULE_CHOICES
-    lines = file.read_text(encoding="utf-8-sig", errors="replace").splitlines() if file.is_file() else []
+    text = file.read_text(encoding="utf-8-sig", errors="replace") if file.is_file() else ""
     chosen, mistakes = {}, []
-    for number, line in enumerate(lines, 1):
+    for number, line in enumerate(text.split("\n"), 1):
         if not line.strip() or line.startswith("#"):
             continue
         read = CHOICE.fullmatch(line)
-        wrong = (f"not <rule>=<level> <reason>: {masked(line)}" if not read else
+        # Without the line itself: it can be anything, a pasted key included.
+        wrong = ("write <rule>=<level> <reason>, with the level error, new-only or warn" if not read else
                  f"{read[1]} keeps no record, so new-only can't work" if read[2] == "new-only" != default_level(read[1]) else
                  f"{read[1]} is already set above" if read[1] in chosen else "")
         if wrong:
@@ -1051,6 +1052,14 @@ def team_choices(project: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
         else:
             chosen[read[1]] = read[2], masked(line.partition("=")[2].partition(" ")[2].strip())
     return chosen, mistakes
+
+
+def unread_choices(project: Path, chosen: Iterable[str]) -> list[str]:
+    """The rules the team's file names that no test of the commit reads: misspelt, not installed, or in a test from
+    before levels existed. The build only warns about these."""
+    tests = "".join(source.read_text(encoding="utf-8", errors="replace") for source in (project / "src" / "test").rglob("*.java")
+                    if source.name != "RuleChoices.java")
+    return sorted(rule for rule in chosen if f'"{rule}"' not in tests)
 
 
 def recorded_counts(project: Path) -> dict[str, int]:
@@ -1063,27 +1072,27 @@ def recorded_counts(project: Path) -> dict[str, int]:
         if test_class in RULE_TESTS:
             counts[f"{test_class}.{rule}"] = counts.get(f"{test_class}.{rule}", 0) + len(violations)
     for record in (project / HARNESS_STORE).glob("*.txt"):
-        counts[record.stem] = len(record.read_text(encoding="utf-8").splitlines())
+        counts[record.stem] = len(record.read_text(encoding="utf-8", errors="replace").splitlines())
     boundaries = project / MODULITH_STORE
     if boundaries.is_file():
-        counts[BOUNDARY_RULE] = len(boundaries.read_text(encoding="utf-8").splitlines())
+        counts[BOUNDARY_RULE] = len(boundaries.read_text(encoding="utf-8", errors="replace").splitlines())
     return counts
 
 
 def own_rule_tests(project: Path) -> list[str]:
     """The team's own ArchUnit tests, which this report says nothing about."""
     ours = {source.stem for source in (SCRIPTS.parent / "assets" / "tests").glob("*.java")}
-    return sorted(source.stem for source in (project / "src" / "test").rglob("*.java") if source.stem not in ours
-                  and re.search(r"^import (?:static )?com\.tngtech\.archunit\.", source.read_text(encoding="utf-8", errors="replace"), re.M))
+    return sorted(source.stem for source in (project / "src" / "test").rglob("*")
+                  if source.suffix in (".java", ".kt") and source.is_file() and source.stem not in ours and re.search(r"^import (?:static )?com\.tngtech\.archunit\.", source.read_text(encoding="utf-8", errors="replace"), re.M))
 
 
 def rule_rows(chosen: dict[str, tuple[str, str]], recorded: dict[str, int], ran: list[str], findings: list[dict]) -> list[dict]:
     """Each rule a team can set a level for: that level and its default, the team's reason, how many older problems the
-    commit records (None without a record), and what the rule found (None when it didn't run). The findings are what the
-    rule sees with no choice and no record."""
+    commit records (None without a record), and what the rule found (None when it didn't run to its end and nothing is
+    known). The findings are what the rule sees with no choice and no record."""
     leaks = re.findall(r'"(LogLeakCheck\.[\w-]+)"', (SCRIPTS.parent / "assets" / "observability" / "LogLeakCheck.java")
                        .read_text(encoding="utf-8"))
-    rules = {*(rule for rule in rule_catalog() if rule not in FIXED_RULES), BOUNDARY_RULE, *leaks}
+    rules = {*rule_catalog(), BOUNDARY_RULE, *leaks} - {*FIXED_RULES, "BuildSetupTests.teamChoicesAreReadable"}
     found = Counter(BOUNDARY_RULE if finding["rule"].startswith("ModuleBoundariesTests.") else finding["rule"]
                     for finding in findings)
     rows = []
@@ -1091,7 +1100,7 @@ def rule_rows(chosen: dict[str, tuple[str, str]], recorded: dict[str, int], ran:
         level, reason = chosen.get(rule, (default_level(rule), ""))
         checked = rule in ran or rule == BOUNDARY_RULE and "ModuleBoundariesTests" in ran
         rows.append({"rule": rule, "level": level, "default": default_level(rule), "reason": reason,
-                     "recorded": recorded.get(rule), "ran": checked, "found": found[rule] if checked else None})
+                     "recorded": recorded.get(rule), "ran": checked, "found": found[rule] if checked or found[rule] else None})
     return rows
 
 
@@ -1189,18 +1198,21 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     ran, skipped = rules_run(target, before)
     build_rules = declared_rules(target, BUILD_TESTS)
     missing = build_rules - ran - skipped
-    # What these two classes find is read from this run, so it decides which of their rules ran.
-    listed = (rules_listed(target) - build_rules) | (build_rules & ran)
+    problems = build_setup_findings(build_setup, target, base)
+    failed = build_rules & {".".join(test.rsplit(".", 2)[1:]) for test in failed_tests(target)}
+    unread = failed - {finding["rule"] for finding in problems}
+    # What these two classes find is read from this run, so it decides which of their rules ran. One that failed without
+    # a finding didn't say what it found, which isn't nothing.
+    listed = (rules_listed(target) - build_rules) | ((build_rules & ran) - unread)
     (build_folder(target) / RULES_RAN).write_text("".join(rule + "\n" for rule in sorted(listed)), encoding="utf-8")
-    off = declared_rules(target, HARNESS_TESTS) - listed - missing
+    off = declared_rules(target, HARNESS_TESTS) - listed - missing - unread
     if off:
         warning = " ".join(filter(None, (warning, f"Not checked: {', '.join(sorted(off))}. The test run skipped it, or "
                                                   "the test class is older than this version of the harness.")))
     log.parent.mkdir(parents=True, exist_ok=True)  # baseline.py writes build.log only when the build fails
     log.with_name("build-setup.log").write_text(masked(build_setup), encoding="utf-8")
-    problems = build_setup_findings(build_setup, target, base)
     return (gate_findings(target, base, output) + bugs + problems + remote_call_findings(target, base),
-            build_setup_note(build_setup, code, problems, missing), warning)
+            build_setup_note(build_setup, code, problems, missing, failed), warning)
 
 
 def run_build_setup(target: Path) -> tuple[int, str]:
@@ -1999,6 +2011,9 @@ def brief(report: dict, limit: int = 60) -> str:
         if row["level"] != row["default"] or row["reason"]:
             lines.append(f"CHOICE: {row['rule']}={row['level']} (default {row['default']}): "
                          f"{row['reason'] or 'no reason given'}")
+    if report.get("unread_choices"):
+        lines.append(f"NOT READ: harness-rules.properties sets {', '.join(report['unread_choices'])}, which no test of the "
+                     "project reads, so the choice changes nothing")
     lines += [f"MISTAKE: {mistake}. Every rule stops until it is fixed" for mistake in report.get("choice_mistakes", [])]
     if not_covered(report):
         lines.append(f"NOT COVERED: {not_covered(report)}")
@@ -4320,6 +4335,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     if report.get("rules"):
         blind.append(("Log leaks", "Whether passwords, tokens or email addresses reach the logs. Only the whole test suite "
                                    "with the harness's log check in it shows that."))
+    if report.get("unread_choices"):
+        blind.append(("Choices nothing reads", f"harness-rules.properties sets {', '.join(report['unread_choices'])}, but no "
+                      "test of the project reads that: the name is wrong, or the test is missing or older than levels."))
     if not_covered(report):
         blind.append(("Your own rules", f"This report leaves out {not_covered(report)}."))
     blind.append(("Behaviour", "How the code behaves when it runs, its configuration per environment, and whether the "
@@ -4516,6 +4534,7 @@ def main():
                  "observability_installed": (source / "docs" / "observability.md").exists(),
                  "own_rule_tests": own_rule_tests(source)}
         chosen, mistakes = team_choices(source)
+        unread = unread_choices(source, chosen)
         recorded = recorded_counts(source)
         # Read before the gates change the checkout: the build, its lock and this machine's JDK decide it, with or
         # without --no-build, as they do for the installer.
@@ -4568,7 +4587,8 @@ def main():
               "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],
               "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
               "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview,
-              "rules": rule_rows(chosen, recorded, ran, findings), "choice_mistakes": mistakes,
+              "rules": rule_rows({rule: chosen[rule] for rule in chosen if rule not in unread}, recorded, ran, findings),
+              "choice_mistakes": mistakes, "unread_choices": unread,
               "own_rule_tests": facts["own_rule_tests"]}
 
     out.mkdir(parents=True, exist_ok=True)

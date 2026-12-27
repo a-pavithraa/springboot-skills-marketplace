@@ -226,6 +226,8 @@ class GateFindingTests(unittest.TestCase):
         self.assertIn("ConfigurationKeysTests.a didn't run", assess.build_setup_note(
             self.MAVEN_BUILD_SETUP, 1, assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE),
             {"ConfigurationKeysTests.a"}), "one class failed as it should, the other never ran")
+        self.assertIn("BuildSetupTests.b failed without saying", assess.build_setup_note(
+            "a build whose log hides why a test failed\n", 1, [], set(), {"BuildSetupTests.b"}))
 
     def test_ids_are_stable_and_distinct(self):
         again = assess.gate_findings(self.root, BASE, self.output)
@@ -1333,6 +1335,7 @@ class RuleRowsTests(unittest.TestCase):
         self.assertEqual([4, 5, 6, 7], [int(re.search(r"line (\d+)", mistake)[1]) for mistake in mistakes])
         self.assertIn("already set above", mistakes[0])
         self.assertIn("keeps no record", mistakes[1])
+        self.assertNotIn("CodeRulesTests.x", mistakes[3], "an unreadable line can be anything, a pasted key included")
         self.assertEqual(({}, []), assess.team_choices(self.project({"pom.xml": ""})))
 
     def test_records_are_counted_per_rule_and_an_empty_one_is_not_a_missing_one(self):
@@ -1367,17 +1370,35 @@ class RuleRowsTests(unittest.TestCase):
 
     def test_every_rule_a_team_can_choose_a_level_for_has_a_row(self):
         known = (Path(__file__).parent / "fixtures/rule-ids.txt").read_text(encoding="utf-8").split()
-        self.assertEqual(set(), set(known) - {row["rule"] for row in assess.rule_rows({}, {}, [], [])})
+        self.assertEqual(known, [row["rule"] for row in assess.rule_rows({}, {}, [], [])])
+
+    def test_what_an_interrupted_run_found_is_kept(self):
+        rows = assess.rule_rows({}, {}, [], [finding(self.CLOCK, "orders", 1)])
+        self.assertEqual([(self.CLOCK, False, 1)], [(row["rule"], row["ran"], row["found"]) for row in rows if row["found"]])
+
+    def test_a_choice_no_test_reads_is_named(self):
+        root = self.project({"src/test/java/com/acme/shop/CodeRulesTests.java": f'chosen("{self.CLOCK}", rule)\n',
+                             "src/test/java/com/acme/shop/RuleChoices.java": f'Set.of("{self.LOCKS}")\n'})
+        self.assertEqual([self.LOCKS], assess.unread_choices(root, [self.CLOCK, self.LOCKS]))
+
+    def test_a_record_or_rule_test_in_another_encoding_does_not_stop_the_assessment(self):
+        root = self.project({"src/test/java/com/acme/shop/CodeRulesTests.java": "", assess.ARCHUNIT_STORE + "/stored.rules": "",
+                             f"{assess.HARNESS_STORE}/{self.H2}.txt": ""})
+        for path in [path for path in root.rglob("*") if path.is_file()]:
+            path.write_bytes("caf\xe9=caf\xe9\n".encode("cp1252"))
+        self.assertEqual({self.H2: 1}, assess.recorded_counts(root))
 
     def test_the_brief_and_limits_name_the_choices_their_mistakes_and_the_rules_not_covered(self):
         report = {**modules_report([], {}), "rules": assess.rule_rows({self.H2: ("warn", "fast <suite>")}, {}, [], []),
-                  "choice_mistakes": ["harness-rules.properties, line 4: no"], "own_rule_tests": ["PricingArchRuleTests"]}
+                  "choice_mistakes": ["harness-rules.properties, line 4: no"], "own_rule_tests": ["PricingArchRuleTests"],
+                  "unread_choices": ["CodeRulesTests.typo"]}
         brief = assess.brief(report)
         self.assertIn(f"CHOICE: {self.H2}=warn (default new-only): fast <suite>", brief)
         self.assertIn("MISTAKE: harness-rules.properties, line 4: no", brief)
+        self.assertIn("NOT READ: harness-rules.properties sets CodeRulesTests.typo", brief)
         self.assertIn("NOT COVERED: the project's own rule tests: PricingArchRuleTests", brief)
         limits = assess.render(report).split('id="blind"')[1]
-        for shown in ("harness-rules.properties, line 4: no", "PricingArchRuleTests", "whole test suite"):
+        for shown in ("harness-rules.properties, line 4: no", "PricingArchRuleTests", "whole test suite", "CodeRulesTests.typo"):
             self.assertIn(shown, limits)
         self.assertNotIn("CHOICE", assess.brief(modules_report([], {})), "a report from before the fields")
 
@@ -1385,7 +1406,8 @@ class RuleRowsTests(unittest.TestCase):
         uses = "import com.tngtech.archunit.lang.ArchRule;\n"
         root = self.project({f"src/test/java/com/acme/shop/{name}.java": text for name, text in {
             "PricingArchRuleTests": uses, "CodeRulesTests": uses, "HarnessSupport": uses, "OrderTests": "class OrderTests {}\n"}.items()})
-        self.assertEqual(["PricingArchRuleTests"], assess.own_rule_tests(root))
+        write(root, {"src/test/kotlin/com/acme/shop/TaxRules.kt": uses.replace(";", "")})
+        self.assertEqual(["PricingArchRuleTests", "TaxRules"], assess.own_rule_tests(root))
 
 
 class RemoteCallFindingsTests(unittest.TestCase):

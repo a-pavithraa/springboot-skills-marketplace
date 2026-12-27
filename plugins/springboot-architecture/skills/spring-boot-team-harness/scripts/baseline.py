@@ -562,7 +562,7 @@ def rule_names(test_sources: list[Path]) -> list[tuple[str, str, str]]:
     """(test class, rule method, start of a because text) for each reason a rule gives in the harness's rule tests."""
     found = []
     for source in test_sources:
-        text = source.read_text(encoding="utf-8")
+        text = source.read_text(encoding="utf-8", errors="replace")
         for method in re.finditer(r"void (\w+)\(\) \{(.*?)\n    \}", text, re.S):
             for because in re.findall(r'\.because\(\s*"([^"]{1,60})', method.group(2)):
                 found.append((source.stem, method.group(1), because))
