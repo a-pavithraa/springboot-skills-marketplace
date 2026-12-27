@@ -178,6 +178,14 @@ else fail "baseline.py: failFast ended the run"; tail -30 baseline.log; fi
 rm -f baseline.log
 reset
 
+perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
+echo "spring.aplication.name=typo" >> src/main/resources/application.properties
+if ./gradlew harnessCheck > out.log 2>&1; then fail "harnessCheck: passed two mistakes"
+elif grep -q 'was violated' out.log && grep -q 'spring\.aplication\.name' out.log; then
+  pass "harnessCheck: finds both mistakes in a build that stops at the first failure"
+else fail "harnessCheck: failFast hid a mistake"; tail -30 out.log; fi
+reset
+
 for name in First Second; do
   printf 'package com.acme.shop;\n\nclass %sFailsTests {\n    @org.junit.jupiter.api.Test\n    void fails() {\n        throw new IllegalStateException();\n    }\n}\n' $name \
     > src/test/java/com/acme/shop/${name}FailsTests.java

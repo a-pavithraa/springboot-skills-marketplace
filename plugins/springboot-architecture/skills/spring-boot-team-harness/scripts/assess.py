@@ -1396,8 +1396,9 @@ def suite_command(target: Path) -> list[str]:
         "", pom.read_text(encoding="utf-8", errors="replace"))
         for pom in target.rglob("pom.xml") if "target" not in pom.relative_to(target).parts)
     return [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "verify" if failsafe else "test",
-            "-Dmaven.test.failure.ignore=true", "-Dsurefire.skipAfterFailureCount=0", "-Djacoco.haltOnFailure=false",
-            "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
+            "-Dmaven.test.failure.ignore=true", "-Dsurefire.skipAfterFailureCount=0",
+            "-Dfailsafe.skipAfterFailureCount=0", "-Djacoco.haltOnFailure=false", "-Dspotless.check.skip=true",
+            "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
 
 
 def left_out(target: Path) -> list[str]:
