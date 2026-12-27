@@ -22,6 +22,9 @@ already fails:
   where: a cycle by its modules, a disallowed dependency by its two modules, an internal-type access by caller and
   callee. New violations fail; a fixed one drops out the next time the test runs. Without the record, every
   violation fails. A rerun adds nothing to the record: a violation that is new since then fails it.
+
+A build can pass without running a test. So the rules that ran are read from the reports this run wrote, and one that
+is missing stops the script. They are listed in target/harness-rules-ran.txt (build/ on Gradle).
 """
 
 import argparse
@@ -30,6 +33,8 @@ import os
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,6 +71,10 @@ HARNESS_STORE = "src/test/resources/harness_store"
 RULE_CHOICES = "src/test/resources/harness-rules.properties"
 CHOICE = re.compile(r"([A-Za-z0-9]+\.[A-Za-z0-9-]+)=(error|new-only|warn)(?: .*)?")
 BOUNDARY_RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries"
+# The rules the last run checked, one a line, in the build folder.
+RULES_RAN = "harness-rules-ran.txt"
+RULE = re.compile(r"@(?:org\.junit\.jupiter\.api\.)?Test\b(?:\s*@[\w.]+(?:\([^)]*\))?)*\s+"
+                  r"(?:(?:public|protected|final)\s+)*void\s+(\w+)\s*\(")
 # What a failed build's last lines often hide, found in the whole output, and what to do about each.
 KNOWN_FAILURES = (
     ("harness-rules.properties, line ", "Fix the line of harness-rules.properties that the output names: every rule stops "
@@ -292,11 +301,14 @@ def masked(output: str) -> str:
     return output
 
 
+def build_folder(project: Path) -> Path:
+    return project / ("build" if gradle_build_file(project) else "target")
+
+
 def failure(project: Path, headline: str, output: str) -> str:
     """The message for a failed build: the known causes found anywhere in its output and where the whole output was
     saved, since the last lines are often only the build tool's stack trace. HARNESS_BUILD_LOG names the file."""
-    log = Path(os.environ.get("HARNESS_BUILD_LOG")
-               or project / ("build" if gradle_build_file(project) else "target") / "harness-build.log")
+    log = Path(os.environ.get("HARNESS_BUILD_LOG") or build_folder(project) / "harness-build.log")
     log.parent.mkdir(parents=True, exist_ok=True)
     causes = "".join(f"\n{advice}" for signature, advice in KNOWN_FAILURES if signature in output)
     output = masked(output)
@@ -374,6 +386,65 @@ def recording_tests(project: Path) -> list[str]:
     return [name.removesuffix(".java") for name in (*RULE_TESTS, *build_tests)]
 
 
+def declared_rules(project: Path, tests: Iterable[str]) -> set[str]:
+    """The rules in the project's copies of these test classes, as CodeRulesTests.timeComesFromAClock."""
+    return {f"{name}.{rule}" for name in tests for path in (project / "src" / "test").rglob(name + ".java")
+            for rule in RULE.findall(java_code(path.read_text(encoding="utf-8", errors="replace")))}
+
+
+def test_reports(project: Path) -> dict[Path, tuple[int, int]]:
+    """Each JUnit XML report under the project, wherever its build writes them, with what changes when a run writes it
+    again. A module of its own is left out: its rules are not this project's."""
+    found = {}
+    for folder, children, files in os.walk(project):
+        children[:] = [child for child in children if child not in {"src", "node_modules", ".git", ".gradle"}
+                       and not any((Path(folder) / child / build).exists()
+                                   for build in ("pom.xml", "build.gradle", "build.gradle.kts"))]
+        for name in files:
+            if name.startswith("TEST-") and name.endswith(".xml"):
+                with contextlib.suppress(FileNotFoundError):  # a link to nothing
+                    state = (Path(folder) / name).stat()
+                    found[Path(folder) / name] = (state.st_mtime_ns, state.st_size)
+    return found
+
+
+def rules_run(project: Path, before: dict[Path, tuple[int, int]]) -> tuple[set[str], set[str]]:
+    """The rules that ran and the ones that were skipped, from the reports written since before: an older report says
+    nothing about this run."""
+    ran, skipped = set(), set()
+    for report, state in test_reports(project).items():
+        if before.get(report) == state:
+            continue
+        try:
+            cases = list(ElementTree.parse(report).iter("testcase"))
+        except ElementTree.ParseError:
+            continue  # a report a killed fork left half-written proves nothing
+        for case in cases:
+            # Gradle writes rule(), and a display name generator can put words before it.
+            rule = re.split(r"\W", re.split(r"[\[({]", case.get("name", ""))[0])[-1]
+            (ran if case.find("skipped") is None else skipped).add(
+                f"{case.get('classname', '').rsplit('.', 1)[-1]}.{rule}")
+    return ran, skipped - ran
+
+
+def checked(project: Path, tests: Iterable[str], before: dict[Path, tuple[int, int]], output: str) -> set[str]:
+    """The rules of these test classes that this run checked. One the reports don't name stops: the build left
+    it out, and a record from an earlier run would make that read as a pass."""
+    ran, skipped = rules_run(project, before)
+    declared = declared_rules(project, tests)
+    missing = sorted(declared - ran - skipped)
+    if missing:
+        which = (" and ".join(sorted({rule.split(".")[0] for rule in missing})) if len(missing) == len(declared) else
+                 f"{len(missing)} of {len(declared)} rules")
+        named = "" if len(missing) == len(declared) else f" ({', '.join(missing)})"
+        sys.exit(failure(project, f"{which} didn't run{named}, so nothing shows what they would find. Something in the "
+                         "build skips them, such as skipTests, a test group or an exclude in the build file, or it "
+                         "writes no JUnit XML reports that name the test methods.", output))
+    if declared & skipped:
+        print(f"Not checked (skipped in the test run): {', '.join(sorted(declared & skipped))}")
+    return declared & ran
+
+
 def steps(project: Path) -> dict[str, tuple[str, ...]]:
     """The build arguments for each step. gradle/harness.gradle turns -Pharness.record=true into the record flags,
     since Gradle passes no -D to the test JVM; --rerun stops Gradle skipping a test run it thinks is up to date."""
@@ -397,39 +468,41 @@ def wrapper_and_verify(project: Path) -> tuple[str, str]:
     return ("./gradlew", "./gradlew build") if gradle_build_file(project) else ("./mvnw", "./mvnw verify")
 
 
-def record_module_violations(project: Path):
+def record_module_violations(project: Path) -> set[str]:
+    """Records the module-boundary violations, and returns the rules it checked."""
     if not any((project / "src" / "test").rglob(BOUNDARY_TEST)):
-        return
+        return set()
     level = choices(project).get(BOUNDARY_RULE, "new-only")
     if level != "new-only":
         print(f"Spring Modulith: {BOUNDARY_RULE} is set to {level}, so its violations aren't recorded")
-        return
+        return set()
     store = project / MODULITH_STORE
-    rerun = store.exists()
+    rerun, before = store.exists(), test_reports(project)
     code, output = build(project, *steps(project)["modules"])
     if code != 0:
         sys.exit(failure(project, "ModuleBoundariesTests failed while recording today's module-boundary violations."
                          + (f" A rerun adds none to {MODULITH_STORE}: fix the new ones. If the team accepts all of "
                             "today's, or a harness update added the check, delete that file and run this again."
                             if rerun else ""), output))
+    ran = checked(project, [BOUNDARY_TEST.removesuffix(".java")], before, output)
     count = len(store.read_text(encoding="utf-8").splitlines()) if store.exists() else 0
     print(f"Spring Modulith: recorded {count} module-boundary violations in {MODULITH_STORE}")
+    return ran
 
 
-def record_rule_violations(project: Path):
+def record_rule_violations(project: Path) -> set[str]:
+    """Records the violations of the other rules, and returns the rules it checked."""
     # Gradle, unlike Surefire here, fails a run whose --tests match no class.
     if gradle_build_file(project) and not any(any((project / "src" / "test").rglob(name + ".java"))
                                               for name in recording_tests(project)):
-        return
+        return set()
+    before = test_reports(project)
     code, output = build(project, *steps(project)["rules"])
     unrecorded = never_recorded_failures(output, choices(project)) if code != 0 else []
     if code != 0 and not unrecorded:
         sys.exit(failure(project, "the rule tests failed while recording today's violations. A rule recorded before "
                          "takes no new ones: fix those.", output))
-    # Every build rule writes its record, also when it found nothing.
-    if len(recording_tests(project)) > len(RULE_TESTS) and not any((project / HARNESS_STORE).glob("*.txt")):
-        sys.exit(failure(project, "the rule tests didn't run, so nothing was recorded. Something in the build skips them, "
-                         "such as skipTests in the build file.", output))
+    ran = checked(project, recording_tests(project), before, output)
     if unrecorded:
         print(f"Not recorded (fix these): {', '.join(unrecorded)}")
         for rule, violation in unrecorded_violations(output):
@@ -442,6 +515,7 @@ def record_rule_violations(project: Path):
         for rule, count in problems.items():
             if count:
                 print(f"  {rule}: {count}")
+    return ran
 
 
 def main():
@@ -451,6 +525,9 @@ def main():
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     project = Path(args.project).resolve()
+    ran_file = build_folder(project) / RULES_RAN
+    if not args.dry_run:
+        ran_file.unlink(missing_ok=True)
 
     # A mark goes on each method or constructor with an error, so the rest of its class stays checked. An error
     # outside a method, or one a method mark didn't silence, marks the class on the next round.
@@ -490,8 +567,7 @@ def main():
     if code != 0:
         sys.exit(failure(project, "the project still doesn't compile, for reasons other than NullAway.", output))
 
-    record_rule_violations(project)
-    record_module_violations(project)
+    ran = record_rule_violations(project) | record_module_violations(project)
     goal = format_goal(project)
     wrapper, verify = wrapper_and_verify(project)
     code, output = build(project, goal) if goal else (0, "")
@@ -499,6 +575,8 @@ def main():
         sys.exit(failure(project, f"{goal} failed, so the marked classes may not be formatted. The NullAway marks "
                          f"and the ArchUnit record are in place; fix the formatter error, rerun {wrapper} {goal}, then "
                          "commit.", output))
+    ran_file.parent.mkdir(exist_ok=True)
+    ran_file.write_text("".join(rule + "\n" for rule in sorted(ran)), encoding="utf-8")
     print(f"\nNext: {verify}, then commit the marked classes, archunit_store, harness_store and modulith_store.")
 
 

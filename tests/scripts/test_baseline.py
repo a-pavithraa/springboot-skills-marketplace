@@ -207,13 +207,100 @@ class MarkErrorsTests(unittest.TestCase):
         self.assertEqual([], marks.inserted)
 
 
+def write_report(project: Path, name: str, rules: list[str], folder: str = "target/surefire-reports", call: str = ""):
+    cases = "".join(f'<testcase classname="com.acme.{name}" name="{rule.removeprefix("~")}{call}">'
+                    f'{"<skipped/>" if rule.startswith("~") else ""}</testcase>' for rule in rules)
+    report = project / folder / f"TEST-com.acme.{name}.xml"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(f"<testsuite>{cases}</testsuite>", encoding="utf-8")
+
+
+class RulesThatRanTests(unittest.TestCase):
+
+    def setUp(self):
+        self.project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.project, True)
+        tests = self.project / "src/test/java/com/acme"
+        tests.mkdir(parents=True)
+        (tests / "CodeRulesTests.java").write_text(
+            "class CodeRulesTests {\n    @Test\n    void one() {}\n\n    @Test\n    @Disabled(\"later\")\n    void two() {}\n\n"
+            "    // @Test void old() {}\n    void helper() {}\n}\n", encoding="utf-8")
+        (tests / "DesignRulesTests.java").write_text("class DesignRulesTests { @Test public void three() {} }\n")
+
+    def checked(self, before=None) -> tuple[set[str], str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ran = baseline.checked(self.project, ["CodeRulesTests", "DesignRulesTests", "UnusedCodeTests"], before or {}, "")
+        return ran, out.getvalue()
+
+    def test_the_rules_come_from_the_reports_of_either_build_tool(self):
+        for folder, call in (("target/surefire-reports", ""), ("build/test-results/test", "()"), ("out/reports", "")):
+            with self.subTest(folder=folder):
+                write_report(self.project, "CodeRulesTests", ["one", "~two"], folder, call)
+                write_report(self.project, "DesignRulesTests", ["three"], folder, call)
+                ran, printed = self.checked()
+                self.assertEqual({"CodeRulesTests.one", "DesignRulesTests.three"}, ran)
+                self.assertEqual("Not checked (skipped in the test run): CodeRulesTests.two\n", printed)
+                shutil.rmtree(self.project / folder)
+
+    def test_a_class_that_did_not_run_stops_and_is_named(self):
+        write_report(self.project, "CodeRulesTests", ["one", "two"])
+        with self.assertRaisesRegex(SystemExit, r"1 of 3 rules didn't run \(DesignRulesTests\.three\), so nothing shows what"):
+            self.checked()
+
+    def test_a_report_from_before_the_run_proves_nothing(self):
+        write_report(self.project, "CodeRulesTests", ["one", "two"])
+        write_report(self.project, "DesignRulesTests", ["three"])
+        before = baseline.test_reports(self.project)
+        with self.assertRaisesRegex(SystemExit, "CodeRulesTests and DesignRulesTests didn't run, so nothing shows what they"):
+            self.checked(before)
+        os.utime(self.project / "target/surefire-reports/TEST-com.acme.DesignRulesTests.xml", ns=(1, 1))
+        with self.assertRaisesRegex(SystemExit, r"2 of 3 rules didn't run \(CodeRulesTests\.one, CodeRulesTests\.two\)"):
+            self.checked(before)
+
+    def test_a_broken_report_and_another_modules_prove_nothing(self):
+        write_report(self.project, "CodeRulesTests", ["one", "two"])
+        (self.project / "other").mkdir()
+        (self.project / "other/pom.xml").write_text("<project/>")
+        write_report(self.project, "DesignRulesTests", ["three"], "other/target/surefire-reports")
+        broken = self.project / "target/surefire-reports/TEST-com.acme.DesignRulesTests.xml"
+        broken.write_text('<testsuite><testcase classname="com.acme.DesignRulesTests" name="three"/>')
+        with self.assertRaisesRegex(SystemExit, "1 of 3 rules didn't run"):
+            self.checked()
+
+    def test_a_rule_counts_however_its_method_is_declared(self):
+        tests = self.project / "src/test/java/com/acme"
+        (tests / "UnusedCodeTests.java").write_text(
+            "class UnusedCodeTests {\n    @org.junit.jupiter.api.Test\n    final void a() {}\n    @Test protected void b() {}\n"
+            "    @Test @Tag(\"x (y)\") void c(@TempDir Path dir) {}\n    @TestFactory void no() {}\n}\n", encoding="utf-8")
+        self.assertEqual({f"UnusedCodeTests.{rule}" for rule in "abc"}, baseline.declared_rules(self.project, ["UnusedCodeTests"]))
+        write_report(self.project, "UnusedCodeTests", ["a", "b", "c"], call="(Path)")
+        self.assertEqual({f"UnusedCodeTests.{rule}" for rule in "abc"}, baseline.rules_run(self.project, {})[0])
+
+    def test_a_report_that_disappears_is_no_report(self):
+        write_report(self.project, "CodeRulesTests", ["one"])
+        stat = Path.stat
+
+        def gone(path, **options):
+            if path.name.startswith("TEST-"):
+                raise FileNotFoundError(path)
+            return stat(path, **options)
+        with mock.patch.object(Path, "stat", gone):
+            self.assertEqual({}, baseline.test_reports(self.project))
+
+
 class MainTests(unittest.TestCase):
 
-    def run_main(self, spotless_code: int) -> tuple[list[tuple[str, ...]], str]:
+    def run_main(self, spotless_code: int, reports: dict[str, list[str]] | None = None) -> tuple[list[tuple[str, ...]], str]:
+        """main()'s builds and output. A build that runs a test class of reports writes its report, "~" before a rule
+        that was skipped."""
         calls: list[tuple[str, ...]] = []
 
         def maven(project, *args):
             calls.append(args)
+            for name, rules in (reports or {}).items():
+                if any(name in arg for arg in args):
+                    write_report(project, name, rules)
             if args[0] == "spotless:apply":
                 return spotless_code, "[ERROR] spotless: bad formatter config"
             return 0, ""
@@ -282,8 +369,10 @@ class MainTests(unittest.TestCase):
         def maven(_, *args):
             return (1, output) if any("CodeRulesTests" in arg for arg in args) else (0, "")
 
+        project = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, project, True)
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
-        with mock.patch.object(baseline, "build", maven), mock.patch.object(sys, "argv", ["baseline.py", "."]), \
+        with mock.patch.object(baseline, "build", maven), mock.patch.object(sys, "argv", ["baseline.py", project]), \
                 mock.patch.object(baseline, "NEVER_RECORDED", frozenset({"springTestsHoldTheContextLock"})), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             try:
@@ -305,25 +394,41 @@ class MainTests(unittest.TestCase):
         store = project / baseline.HARNESS_STORE
         for folder in (tests, store):
             folder.mkdir(parents=True)
-        (tests / "BuildSetupTests.java").write_text("class BuildSetupTests { RuleChoices choices; }\n")
+        (tests / "BuildSetupTests.java").write_text("class BuildSetupTests { RuleChoices choices; @Test void a() {} }\n")
         # The team edited this one before the record existed, so the installer left it: it can only fail.
-        (tests / "ConfigurationKeysTests.java").write_text("class ConfigurationKeysTests {}\n")
+        (tests / "ConfigurationKeysTests.java").write_text("class ConfigurationKeysTests { @Test void old() {} }\n")
         (store / "BuildSetupTests.testsRunOnTheProductionDatabase.txt").write_text("pom.xml|h2|test-database\n")
         (store / "BuildSetupTests.testJvmsAreReused.txt").write_text("")
         with mock.patch.object(baseline.Path, "resolve", lambda self: project):
-            calls, printed = self.run_main(0)
+            calls, printed = self.run_main(0, reports={"BuildSetupTests": ["a"]})
         rules = next(call for call in calls if any("CodeRulesTests" in arg for arg in call))
         self.assertIn("-Dtest=CodeRulesTests,DesignRulesTests,UnusedCodeTests,BuildSetupTests", rules)
         self.assertIn("-Dharness.store.record=true", rules)
         self.assertIn("Build and configuration: 1 problems are recorded in src/test/resources/harness_store\n"
                       "  BuildSetupTests.testsRunOnTheProductionDatabase: 1\n", printed.replace("\r\n", "\n"))
         self.assertNotIn("testJvmsAreReused", printed)
-        shutil.rmtree(store)
+        self.assertEqual("BuildSetupTests.a\n", (project / "target" / baseline.RULES_RAN).read_text())
+        # The records and the reports of the run before are still there, and prove nothing.
         with mock.patch.object(baseline.Path, "resolve", lambda self: project), \
-                self.assertRaisesRegex(SystemExit, "didn't run, so nothing was recorded"):
+                self.assertRaisesRegex(SystemExit, "BuildSetupTests didn't run, so nothing shows what they would find"):
             self.run_main(0)
+        self.assertFalse((project / "target" / baseline.RULES_RAN).exists())
         (project / "build.gradle").write_text("")
         self.assertIn("*.BuildSetupTests", baseline.steps(project)["rules"])
+
+    def test_a_run_that_stops_leaves_no_list_of_checked_rules(self):
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, True)
+        listed = project / "target" / baseline.RULES_RAN
+        for failing in ("compile", "spotless:apply"):
+            listed.parent.mkdir(exist_ok=True)
+            listed.write_text("CodeRulesTests.one\n")
+            (project / "pom.xml").write_text("<project><artifactId>spotless-maven-plugin</artifactId></project>\n")
+            with self.subTest(failing), mock.patch.object(sys, "argv", ["baseline.py", str(project)]), \
+                    mock.patch.object(baseline, "build", lambda _, *args: (int(args[0] == failing), "")), \
+                    contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")), self.assertRaises(SystemExit):
+                baseline.main()
+            self.assertFalse(listed.exists())
 
     def test_a_failure_only_in_never_recorded_rules_records_the_rest(self):
         for output in ("[ERROR]   CodeRulesTests.springTestsHoldTheContextLock:812 Architecture Violation [Priority: "

@@ -237,6 +237,19 @@ if ./gradlew build > out.log 2>&1; then pass "baseline: build passes on the lega
 else fail "baseline: build failed on the legacy code"; tail -60 out.log; fi
 rm -f out.log
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm baseline
+if grep -qx CodeRulesTests.timeComesFromAClock build/harness-rules-ran.txt \
+  && grep -qx ModuleBoundariesTests.modulesRespectTheirBoundaries build/harness-rules-ran.txt; then
+  pass "baseline.py: lists the rules it checked"
+else fail "baseline.py: the list of checked rules is wrong"; cat build/harness-rules-ran.txt; fi
+for build in build.gradle build.gradle.kts; do
+  if [ -f $build ]; then printf 'tasks.named("test") { enabled = false }\n' >> $build; fi
+done
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline.py: passed a build that skips its tests, on old records"
+elif grep -q "didn't run, so nothing shows what they would find" baseline.log; then
+  pass "baseline.py: a build that skips its tests proves nothing, whatever is already recorded"
+else fail "baseline.py: a build that skips its tests failed for another reason"; tail -30 baseline.log; fi
+rm -f baseline.log
+reset
 base=$(git rev-parse HEAD)
 echo 'CodeRulesTests.codeLogsInsteadOfPrinting=error' > src/test/resources/harness-rules.properties
 expect_failure "choices: at error a recorded violation fails" 'was violated' test --tests '*.CodeRulesTests'

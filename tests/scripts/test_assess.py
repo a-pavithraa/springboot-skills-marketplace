@@ -217,10 +217,12 @@ class GateFindingTests(unittest.TestCase):
         self.assertEqual(findings[0]["id"], again[0]["id"])
 
     def test_a_build_setup_run_that_did_not_finish_is_incomplete_not_zero(self):
-        self.assertIn("ConfigurationKeysTests didn't run", assess.build_setup_note("[ERROR] COMPILATION ERROR\n", 1, [], self.root))
+        self.assertIn("ConfigurationKeysTests didn't run", assess.build_setup_note("[ERROR] COMPILATION ERROR\n", 1, [], set()))
         self.assertEqual("", assess.build_setup_note(
-            self.MAVEN_BUILD_SETUP, 1, assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE), self.root))
-        self.assertEqual("", assess.build_setup_note("[INFO] Tests run: 10, Failures: 0\n", 0, [], self.root))
+            self.MAVEN_BUILD_SETUP, 1, assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE), set()))
+        self.assertIn("ConfigurationKeysTests.a didn't run", assess.build_setup_note(
+            self.MAVEN_BUILD_SETUP, 1, assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE),
+            {"ConfigurationKeysTests.a"}), "one class failed as it should, the other never ran")
 
     def test_ids_are_stable_and_distinct(self):
         again = assess.gate_findings(self.root, BASE, self.output)
@@ -1702,10 +1704,41 @@ class PartialInstallCheckTests(unittest.TestCase):
         with mock.patch.object(assess, "run", side_effect=lambda command, *rest: run(command, *rest)
                                if "apply_harness.py" in " ".join(command) else subprocess.CompletedProcess([], 1, "", "")):
             assess.assess_gates(root, "com.acme", root / "build.log")
-        ran = assess.gates_run(root)
+        ran = assess.declared_rules(root, assess.HARNESS_TESTS) | set(assess.gates_run(root))
         for rule in ("CodeRulesTests.springBootTestsShareOneConfiguration", "DesignRulesTests.parameterListsStayShort",
                      "CodeRulesTests.recordsKeepSecretsOutOfToString", "NullAway"):
             self.assertIn(rule, ran)
+
+    def test_what_the_build_rules_found_comes_from_the_run_without_their_record(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        write(root, {"pom.xml": "<project><properties><java.version>17</java.version></properties></project>", "mvnw": "",
+                     "src/test/java/com/acme/BuildSetupTests.java": "class BuildSetupTests { @Test void a() {}\n@Test void b() {} }",
+                     "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests { @Test void one() {} }"})
+        report = root / "target/surefire-reports/TEST-com.acme.BuildSetupTests.xml"
+
+        def assessed(**follow_up: str) -> tuple[str, str]:
+            def run(command, *_):
+                if "baseline.py" in " ".join(command):
+                    case = '<testcase classname="com.acme.BuildSetupTests" name="{}"/>'.format
+                    write(root, {"target/harness-rules-ran.txt": "BuildSetupTests.a\nCodeRulesTests.one\n",
+                                 report.relative_to(root).as_posix(): f"<testsuite>{case('a')}{case('b')}</testsuite>"})
+                elif "-B" in command and follow_up:
+                    report.write_text("<testsuite>" + "".join(
+                        f'<testcase classname="com.acme.BuildSetupTests" name="{name}">{inner}</testcase>'
+                        for name, inner in follow_up.items()) + "</testsuite><!-- again -->", encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, "", "")
+            with mock.patch.object(assess, "run", run):
+                _, note, warning = assess.assess_gates(root, "com.acme", root / "build.log")
+            return note, warning
+
+        note, _ = assessed()
+        self.assertIn("didn't run BuildSetupTests.a, BuildSetupTests.b", note, "the reports are from baseline.py's own run")
+        self.assertEqual(["CodeRulesTests.one"], assess.gates_run(root))
+        note, warning = assessed(a="<skipped/>", b="")
+        self.assertEqual("", note)
+        self.assertIn("Not checked: BuildSetupTests.a.", warning)
+        self.assertEqual(["BuildSetupTests.b", "CodeRulesTests.one"], assess.gates_run(root), "b is older than its record")
 
     def test_a_partial_install_is_assessed_by_every_rule(self):
         root = Path(tempfile.mkdtemp())
@@ -2821,25 +2854,20 @@ class UncheckedBuildTests(unittest.TestCase):
         read = "BuildSetupTests > flywayMigrationsRun() FAILED\n    Expecting empty but was: [\"pom.xml: add it\"]\n"
         broke = "BuildSetupTests > testJvmsAreReused() FAILED\n    java.io.IOException at BuildSetupTests.java:3\n"
         for log, missing in ((read, ""), (broke, "testJvmsAreReused"), (read + broke, "testJvmsAreReused")):
-            note = assess.build_setup_note(log, 1, assess.build_setup_findings(log, self.root, BASE), self.root)
+            note = assess.build_setup_note(log, 1, assess.build_setup_findings(log, self.root, BASE), set())
             self.assertEqual(bool(missing), bool(note), note)
             self.assertIn(missing, note)
             self.assertNotIn("flywayMigrationsRun", note.partition("\n")[0])
 
     def test_a_build_that_skips_its_tests_checked_nothing(self):
-        write(self.root, {"src/test/java/com/acme/shop/BuildSetupTests.java": "class BuildSetupTests {}\n"})
-        self.assertIn("ran no tests", assess.build_setup_note("[INFO] Tests are skipped.\n", 0, [], self.root))
-        for counts in ("Tests run: 0, Failures: 0, Errors: 0, Skipped: 0", "Tests run: 9, Failures: 0, Errors: 0, Skipped: 9"):
-            self.assertIn("ran no tests", assess.build_setup_note(f"[INFO] {counts}\n", 0, [], self.root))
-        ran = "[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 1\n"
-        self.assertEqual("", assess.build_setup_note(ran, 0, [], self.root))
-        # baseline.py's run just before leaves the reports of other tests.
-        for case in ('<testcase classname="a.BuildSetupTests" name="b"><skipped/></testcase>',
-                     '<testcase classname="a.CodeRulesTests" name="b"/>'):
-            write(self.root, {"build/test-results/test/TEST-a.xml": f"<testsuite>{case}</testsuite>"})
-            self.assertIn("ran no tests", assess.build_setup_note("BUILD SUCCESSFUL\n", 0, [], self.root))
-        write(self.root, {"build/test-results/test/TEST-a.xml": '<testsuite><testcase classname="a.BuildSetupTests" name="b"/></testsuite>'})
-        self.assertEqual("", assess.build_setup_note("BUILD SUCCESSFUL\n", 0, [], self.root))
+        note = assess.build_setup_note("[INFO] Tests are skipped.\n", 0, [], {"BuildSetupTests.b", "BuildSetupTests.a"})
+        self.assertIn("didn't run BuildSetupTests.a, BuildSetupTests.b", note)
+        self.assertEqual("", assess.build_setup_note("BUILD SUCCESSFUL\n", 0, [], set()))
+
+    def test_only_what_baseline_checked_counts_as_run(self):
+        self.assertEqual([], assess.gates_run(self.root), "it stopped before the end")
+        write(self.root, {"target/harness-rules-ran.txt": "CodeRulesTests.one\nModuleBoundariesTests.modulesRespect\n"})
+        self.assertEqual(["CodeRulesTests.one", "ModuleBoundariesTests"], assess.gates_run(self.root))
 
     def test_a_secret_a_build_message_quotes_is_masked_in_its_finding(self):
         log = 'BuildSetupTests > x() FAILED\n    Expecting empty but was: ["pom.xml: password=FAKE-CANARY"]\n'
