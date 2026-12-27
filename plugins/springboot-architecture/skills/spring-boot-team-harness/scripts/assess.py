@@ -376,11 +376,11 @@ def module_in(packages: list[str]) -> str:
 
 
 def module_names(project: Path, base: str, asked: bool | list[str] | None) -> list[str]:
-    """The modules the caller names, or else the installed boundary test, or else @ApplicationModule in a package below
+    """The modules the caller names, or else (unless the caller asks for all) the installed boundary test, or else @ApplicationModule in a package below
     another one, which Spring Modulith finds with the explicitly-annotated strategy."""
     if isinstance(asked, list):
         return asked
-    installed = named_modules(project / "src/test/java" / Path(*base.split(".")) / "ModuleBoundariesTests.java")[0]
+    installed = [] if asked else named_modules(project / "src/test/java" / Path(*base.split(".")) / "ModuleBoundariesTests.java")[0]
     root = project / "src/main/java" / Path(*base.split("."))
     declared = [".".join(info.parent.relative_to(root).parts) for info in sorted(root.rglob("package-info.java"))
                 if re.search(r"@(?:[\w.]+\.)?ApplicationModule\b", without_literals(info.read_text(encoding="utf-8", errors="replace")))]
@@ -2322,6 +2322,11 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             passed = False
             lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: this rule didn't run, so nothing shows it is fixed")
             continue
+        if of_other_modules(report, previous, item):
+            passed = False
+            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: this run checked other modules; check again with --modules "
+                         + ",".join(previous.get("modules_named", [])))
+            continue
         gone = [finding for finding in previous["findings"] if finding["id"] in set(item["findings"]) - present]
         if item["rule"] == "NullAway" and not report["build_note"] and not all(was_checked(report, finding) for finding in gone):
             passed = False
@@ -2520,6 +2525,12 @@ def file_and_package(finding: dict) -> tuple[str, ...]:
     return (path[1], path[1].rpartition("/")[0] + "/package-info.java") if path else ()
 
 
+def of_other_modules(report: dict, previous: dict, finding: dict) -> bool:
+    """Whether the two reports checked different modules, so that this boundary finding of one says nothing about the other."""
+    return (finding["rule"].startswith("ModuleBoundariesTests.")
+            and set(report.get("modules_named", [])) != set(previous.get("modules_named", [])))
+
+
 def was_checked(report: dict, finding: dict) -> bool:
     """Whether this report could have held the finding. A report from before a list existed vouches only for the rules
     it has findings under."""
@@ -2589,7 +2600,7 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             came[without_place(finding)].pop()
             moved += 1
         else:
-            gone["unchecked" if not was_checked(report, finding) else "accepted" if switched_off(finding, report, previous)
+            gone["unchecked" if not was_checked(report, finding) or of_other_modules(report, previous, finding) else "accepted" if switched_off(finding, report, previous)
                  else "unexplained" if name in kept else "fixed"].append(finding)
     fresh = [finding for left in came.values() for finding in left]
 
@@ -2626,8 +2637,8 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             "moved": moved, "fixed": per_rule(gone["fixed"]), "unchecked": per_rule(gone["unchecked"]),
             "unexplained": per_rule(gone["unexplained"]),
             "accepted": per_rule(gone["accepted"], "its check is switched off in the code"), "recorded": recorded,
-            "new": per_rule([finding for finding in fresh if was_checked(previous, finding)]),
-            "first_checked": per_rule([finding for finding in fresh if not was_checked(previous, finding)]),
+            "new": per_rule([finding for finding in fresh if was_checked(previous, finding) and not of_other_modules(report, previous, finding)]),
+            "first_checked": per_rule([finding for finding in fresh if not was_checked(previous, finding) or of_other_modules(report, previous, finding)]),
             "loosened": [{"rule": row["rule"], "before": old, "now": new, "reason": row["reason"]}
                          for row, old, new in levels if old and new and order.index(new) > order.index(old)],
             "fewer_tests": [{"module": row["module"], "before": row["tests"], "now": tests.get(row["module"], 0)}
@@ -3630,7 +3641,7 @@ document.documentElement.classList.add('js');
     if ($('fix-first')) $('fix-first').hidden = !chosen.length || !document.querySelector('#fix-first li:not([hidden])');
     $('apply-command').textContent = chosen.length
       ? APPLY.apply + ' --areas ' + chosen.join(',') + (APPLY.replace && left.length ? ' --replace-areas' : '')
-        + (APPLY.modules && chosen.includes('modules') ? ' --modules ' + APPLY.modules : '')
+        + (APPLY.modules && chosen.includes('modules') ? ' ' + APPLY.modules : '')
         + extras.filter(box => box.checked && !box.disabled).map(box => ' ' + box.value).join('')
         + (parallel && parallel.dataset.on && !chosen.includes('tests') ? ' --no-parallel-tests' : '')
         + ' && ' + APPLY.baseline : '';
@@ -4658,7 +4669,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed, len(fix), built))}</td></tr>')
     scripts = Path(report.get("assess_script", SCRIPTS / "assess.py")).parent
     project_path = report.get("project_path", ".")
-    apply_commands = {"modules": ",".join(report.get("modules_named", [])), "apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
+    apply_commands = {"modules": report.get("modules_flag", ""), "apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
                       "baseline": f'python3 "{scripts / "baseline.py"}" "{project_path}"',
                       # On a harnessed project --areas adds to what is installed, so the ticks name the whole set.
                       "replace": bool(report.get("harnessed")), "built": built,
@@ -5209,9 +5220,7 @@ def main():
     if args.packages:
         print("\n".join(package_facts(project, base_package(project))))
         return
-    # A module finding of the earlier report can only be confirmed fixed by checking modules again.
-    checked_before = "ModuleBoundariesTests" in (previous or {}).get("gates_run", [])
-    modules = previous.get("modules_named") or True if args.modules is None and checked_before else args.modules
+    modules = args.modules
     rev = run(["git", "rev-parse", "HEAD"], project)
     if rev.returncode != 0:
         sys.exit("ERROR: the project must be in a git repository with at least one commit.")
@@ -5242,6 +5251,11 @@ def main():
         # without --no-build, as they do for the installer.
         left_out = (nullaway_stays_out(source, last_install_options(source))
                     if any((source / name).exists() for name in ("pom.xml", *GRADLE_BUILD_FILES)) else "")
+        # A module finding of the earlier report can only be confirmed fixed by checking the same modules again.
+        if modules is None and "ModuleBoundariesTests" in (previous or {}).get("gates_run", []):
+            before = previous.get("modules_named", [])
+            if modules_left_out(source, base, None) or module_names(source, base, None) != before:
+                modules = before or True
         without = (modules_left_out(source, base, modules)
                    if any((source / name).exists() for name in ("pom.xml", *GRADLE_BUILD_FILES)) else "")
         NAMED_MODULES[:] = module_names(source, base, modules)
@@ -5294,7 +5308,8 @@ def main():
               "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
               "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],
               "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
-              "packages": packages, "modules_named": modules if isinstance(modules, list) else [],
+              "packages": packages, "modules_named": NAMED_MODULES[:],
+              "modules_flag": "" if modules is None or modules is False else " ".join(["--modules", *([",".join(modules)] if modules is not True else [])]),
               "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview,
               "rules": rule_rows({rule: chosen[rule] for rule in chosen if rule not in unread}, recorded, ran, findings),
               "choice_mistakes": mistakes, "unread_choices": unread,

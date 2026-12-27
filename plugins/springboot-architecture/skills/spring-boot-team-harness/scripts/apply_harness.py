@@ -738,13 +738,16 @@ def declares_modules(project: Path) -> bool:
         for source in (project / "src").rglob("*") if source.suffix in (".java", ".kt") and source.is_file())
 
 
-NAMED_LIST = re.compile(r"List<String> (NOT_)?MODULES =\s*List\.of\(([^)]*)\)")
+NAMED_LIST = re.compile(r"\bList<String>\s+(NOT_)?MODULES\s*=\s*List\s*\.\s*of\s*\(([^)]*)\)")
 
 
 def named_modules(test: Path) -> tuple[list[str], list[str]]:
     """The packages an installed ModuleBoundariesTests names as modules, and those beside them that aren't."""
     text = test.read_text(encoding="utf-8", errors="replace") if test.is_file() else ""
     lists = {bool(found[1]): re.findall(r'"([\w.]+)"', found[2]) for found in NAMED_LIST.finditer(text)}
+    if "NOT_MODULES" in text and len(lists) < 2:
+        sys.exit(f"ERROR: can't read which packages {test.as_posix()} checks. Write both lists as "
+                 'List.of("orders", "modules.billing").')
     return lists.get(False, []), lists.get(True, [])
 
 
@@ -1694,8 +1697,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         sys.exit(reason if "only groups modules" in reason else f"{reason} Add one, or pass --base-package, with --no-modules if the project declares modules.")
     base_package = base_package or app_package
     base_path = Path("src/{}/java", *base_package.split(".")).as_posix()
+    in_test = named_modules(project / base_path.format("test") / "ModuleBoundariesTests.java")
     names, others = ((modules, packages_beside(project / base_path.format("main"), modules)) if isinstance(modules, list)
-                     else ([], []) if modules else named_modules(project / base_path.format("test") / "ModuleBoundariesTests.java"))
+                     else ([], []) if modules else in_test)
     modules = bool(modules) if modules is not None else None
     parents = {name.rpartition(".")[0] for name in names}
     module_parent = ".".join(filter(None, (base_package, parents.pop() if len(parents) == 1 else "")))
@@ -2152,6 +2156,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         tests.append("ModuleBoundariesTests.java")
         if others:
             changes.lines.append(f"{'note':8} not checked as modules: {', '.join(others)}")
+        if set(names) != set(in_test[0]) and (project / "src/test/resources/modulith_store").is_file():
+            changes.lines.append(f"{'note':8} other modules than before: src/test/resources/modulith_store records violations "
+                                 "under the old names. Delete it and run baseline.py")
         if existing_boundary_test:
             changes.lines.append(
                 f"{'note':8} {existing_boundary_test.relative_to(project).as_posix()} also verifies modules. "

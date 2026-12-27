@@ -3054,6 +3054,7 @@ class UndeclaredModulesTests(unittest.TestCase):
         self.assertEqual(["modules.billing"], names())
         self.gates(modules=["web"])
         self.assertEqual(["web"], names())
+        self.assertEqual(["modules.billing"], names(True), "asked for all, as the installer then forgets the names")
         self.assertEqual(["modules"], names(["modules"]))
 
     def test_an_installed_check_stays_when_the_lock_is_not_in_the_commit(self):
@@ -3073,9 +3074,9 @@ class UndeclaredModulesTests(unittest.TestCase):
         self.assertIn("web: classes 1 (controller 1); uses modules 1", shown.stdout)
 
     def test_the_install_command_names_the_modules_the_report_checked(self):
-        page = assess.render({**modules_report([finding("CodeRulesTests.x", "web", 1)], {}), "modules_named": ["orders", "modules.billing"]})
-        self.assertIn('"modules": "orders,modules.billing"', page)
-        self.assertIn("chosen.includes('modules') ? ' --modules ' + APPLY.modules", page)
+        page = assess.render({**modules_report([finding("CodeRulesTests.x", "web", 1)], {}), "modules_flag": "--modules orders,modules.billing"})
+        self.assertIn('"modules": "--modules orders,modules.billing"', page)
+        self.assertIn("chosen.includes('modules') ? ' ' + APPLY.modules", page)
 
     def test_the_page_and_the_brief_say_it_first_and_leave_the_part_unticked(self):
         warning = assess.MODULES_UNCHECKED + self.gates()[1] + "."
@@ -3595,6 +3596,37 @@ class UncheckedBuildTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("INCONCLUSIVE", lines[0])
         self.assertIn("Module boundaries weren't checked: nothing in the project declares modules.", run("--no-build")["build_warning"])
+
+    def test_names_in_the_installed_test_stay_when_two_assessments_are_compared(self):
+        write(self.root, {"src/main/java/com/acme/shop/orders/A.java": "", "src/main/java/com/acme/shop/common/B.java": "",
+                          "src/test/java/com/acme/shop/ModuleBoundariesTests.java":
+                          'List<String> MODULES = List.of("orders");\nList<String> NOT_MODULES = List.of("common");\n'})
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "named")
+        boundary, seen = {**finding("ModuleBoundariesTests.cycle", "orders", 1), "area": "modules"}, []
+
+        def run(found: list[dict], *flags: str) -> dict:
+            def gates(target, base, log, modules=None):
+                seen.append(modules)
+                return found, "", ""
+            with mock.patch.object(assess, "assess_gates", gates), mock.patch.object(assess, "gates_run", lambda _: ["ModuleBoundariesTests"]), \
+                    mock.patch.object(sys, "argv", ["assess.py", str(self.root), "--out", str(self.folder / "out"), *flags]), \
+                    mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+                assess.main()
+            return json.loads((self.folder / "out/report.json").read_text(encoding="utf-8"))
+        first = run([boundary])
+        self.assertEqual(["orders"], first["modules_named"])
+        earlier = self.folder / "earlier.json"
+        earlier.write_text(json.dumps(first), encoding="utf-8")
+        item = first["causes"][0]["id"]
+        self.assertTrue(assess.check(run([], "--against", str(earlier)), first, [item])[0])
+        self.assertEqual([None, None], seen, "the installer reads them, and what isn't a module, from the test")
+        other = run([], "--against", str(earlier), "--modules", "common")
+        self.assertEqual([["common"], "--modules common"], [seen[-1], other["modules_flag"]])
+        passed, lines = assess.check(other, first, [item])
+        self.assertFalse(passed)
+        self.assertIn("this run checked other modules; check again with --modules orders", lines[0])
+        self.assertEqual([[], 1], [other["progress"]["fixed"], other["progress"]["unchecked"][0]["count"]])
 
     def test_the_build_runs_in_a_repository_of_its_own_with_the_projects_line_endings(self):
         write(self.root, {"untracked.txt": "x"})

@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.springframework.asm.ClassReader;
 import org.springframework.modulith.core.ApplicationModule;
 import org.springframework.modulith.core.ApplicationModuleDetectionStrategy;
@@ -41,6 +42,8 @@ import org.springframework.modulith.core.NamedInterface;
  * the harness's baseline.py writes that record, once; a fixed violation drops out of it on the next run of this test.
  * Without the record, every violation fails.
  */
+// Alone: while modules() has its property set, another test's ApplicationModules would take the named modules too.
+@Isolated
 class ModuleBoundariesTests {
 
     private static final String STORE_PATH = "src/test/resources/modulith_store";
@@ -111,8 +114,13 @@ class ModuleBoundariesTests {
             MODULES.forEach(name -> below(root, name));
             return MODULES.stream().map(name -> name.substring(0, Math.max(name.lastIndexOf('.'), 0))).distinct()
                     .flatMap(parent -> below(root, parent).getDirectSubPackages().stream()
-                            .filter(child -> !NOT_MODULES.contains(
-                                    parent.isEmpty() ? child.getLocalName() : parent + "." + child.getLocalName())));
+                            .filter(child -> isModule(parent.isEmpty() ? child.getLocalName() : parent + "." + child.getLocalName())));
+        }
+
+        /** Generated classes, such as an API client, have no folder there. */
+        private static boolean isModule(String name) {
+            return MODULES.contains(name) || !NOT_MODULES.contains(name)
+                    && Files.isDirectory(Path.of("src/main/java/{{BASE_PATH}}", name.split("\\.")));
         }
 
         private static JavaPackage below(JavaPackage root, String name) {
