@@ -54,7 +54,6 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 MODULITH_STORE = "src/test/resources/modulith_store"
-ARCHUNIT_STORE = "src/test/resources/archunit_store"
 HARNESS_STORE = "src/test/resources/harness_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
@@ -63,8 +62,8 @@ from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_
                            gradle_declared, installed_rule_areas, last_install_options, nullaway_stays_out, rule_area,
                            runs_nullaway)
 import jev  # noqa: E402
-from baseline import (NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder, declared_rules, masked,  # noqa: E402
-                      nullaway_only, rules_run, test_reports)
+from baseline import (ARCHUNIT_STORE, NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder, declared_rules, masked,  # noqa: E402
+                      nullaway_only, rule_names, rules_run, test_reports)
 
 AREAS = (*INSTALLABLE, "comments")
 # The harness's own tests, timed apart: a suite measured before it was installed didn't run them.
@@ -417,18 +416,6 @@ def read_archunit_store(store: Path) -> dict[str, list[str]]:
                 current = []
         rules[description] = violations
     return rules
-
-
-def rule_names(test_sources: list[Path]) -> list[tuple[str, str, str]]:
-    """(test class, rule method, start of its because text) for every rule in the harness's rule tests."""
-    found = []
-    for source in test_sources:
-        text = source.read_text(encoding="utf-8")
-        for method in re.finditer(r"void (\w+)\(\) \{(.*?)\n    \}", text, re.S):
-            because = re.search(r'\.because\(\s*"([^"]{1,60})', method.group(2))
-            if because:
-                found.append((source.stem, method.group(1), because.group(1)))
-    return found
 
 
 def name_rule(description: str, names: list[tuple[str, str, str]]) -> tuple[str, str]:
@@ -1072,7 +1059,8 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
     (target / MODULITH_STORE).unlink(missing_ok=True)
     # The report says what every rule finds, also one the team set to warn.
     (target / RULE_CHOICES).unlink(missing_ok=True)
-    baselined = run([sys.executable, str(SCRIPTS / "baseline.py"), str(target)], target, env)
+    recording = [sys.executable, str(SCRIPTS / "baseline.py"), str(target), "--keep-partial"]
+    baselined = run(recording, target, env)
     output = baselined.stdout + baselined.stderr
     bugs = error_prone_findings(target, base, output)
     pom = target / "pom.xml"
@@ -1086,13 +1074,15 @@ def assess_gates(target: Path, base: str, log: Path) -> tuple[list[dict], str, s
         pom.write_text(text.replace("-Xplugin:ErrorProne", "-Xplugin:ErrorProne " + " ".join(
             f"-Xep:{check}:WARN" for check in sorted(checks) if f"-Xep:{check}:WARN" not in text), 1),
             encoding="utf-8")
-        baselined = run([sys.executable, str(SCRIPTS / "baseline.py"), str(target)], target, env)
+        baselined = run(recording, target, env)
         output += baselined.stdout + baselined.stderr
         known = {finding["id"] for finding in bugs}
         bugs += [finding for finding in error_prone_findings(target, base, output) if finding["id"] not in known]
     if baselined.returncode != 0:
         return (gate_findings(target, base, output) + bugs,
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
+    # baseline.py set the trade-offs it found to warn, as for a team that adopts the harness.
+    (target / RULE_CHOICES).unlink(missing_ok=True)
     before = test_reports(target)
     code, build_setup = run_build_setup(target)
     ran, skipped = rules_run(target, before)

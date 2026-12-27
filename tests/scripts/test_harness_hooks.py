@@ -243,8 +243,11 @@ class GuardHookTests(unittest.TestCase):
                         "./mvnw verify -Darchunit.freeze.refreeze=true",
                         "./mvnw test -Dtest=ModuleBoundariesTests -Dmodulith.store.record=true",
                         "./mvnw test -Dtest=BuildSetupTests -Dharness.store.record=true",
-                        "./gradlew harnessCheck -Pharness.record=true"):
+                        "./gradlew harnessCheck -Pharness.record=true",
+                        "python3 ~/skills/scripts/baseline.py . --adopt", "baseline.py --adopt .",
+                        "python3 \"/my skills/baseline.py\" . '--adopt'"):
             self.assertEqual(self.bash(command).refused, True, command)
+        self.assertEqual(self.bash("python3 scripts/baseline.py .").refused, False)
 
     def test_blocks_gate_runs_that_skip_tests_or_checks(self):
         for command in ("./mvnw verify -DskipTests", "./mvnw -B verify -Dmaven.test.skip=true",
@@ -888,6 +891,37 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         self.assertIn("Method <one.A.print()>", result.reason)
         self.assertNotIn("codeLogsInsteadOfPrinting:123", result.reason, "Surefire's summary repeats the violation")
 
+    def test_mentions_what_the_team_has_to_decide_in_changed_files_and_never_blocks_on_it(self):
+        self.start_session()
+        self.edit("A")
+        reports = self.project / "target/harness-warnings"
+        reports.mkdir(parents=True)
+        (reports / "CodeRulesTests.a.txt").write_text(
+            "CodeRulesTests.a: 2 to decide on. Fix them\n  Method <one.A.print()> prints \"x\\q\"\n  Method <two.B.print()> prints\n")
+        (reports / "CodeRulesTests.b.txt").write_text("CodeRulesTests.b: 1 to decide on. Fix them\n  Method <two.B.c()> waits\n")
+        (reports / "CodeRulesTests.c.txt").write_text("CodeRulesTests.c: 3 accepted: <one.A> is a legacy class\n")
+        result = self.stop()
+        self.assertEqual(result.blocked, False)
+        message = json.loads(result.stdout)["systemMessage"]
+        self.assertIn("The team still has to decide", message)
+        self.assertIn('CodeRulesTests.a: 2 to decide on. Fix them\n  Method <one.A.print()> prints "x\\q"', message)
+        for other in ("two.B", "CodeRulesTests.b", "CodeRulesTests.c"):
+            self.assertNotIn(other, message)
+        self.assertEqual(["passed"], self.results()[-1:])
+        self.edit("B")
+        shutil.rmtree(reports)
+        self.assertEqual("", self.stop().stdout, "nothing to decide, nothing to say")
+
+    def test_a_warning_about_a_changed_file_does_not_block_when_something_else_fails(self):
+        self.start_session()
+        build = self.project / "pom.xml"
+        build.write_text(build.read_text() + "\n")
+        # mvnd can put a prefix before a test's output.
+        self.fail_with("[INFO] [stdout] [WARNING] harness:   pom.xml: the tests run on h2\n" + self.error_in("B", "already broken"))
+        result = self.stop()
+        self.assertEqual(result.blocked, False, result.reason)
+        self.assertIn("this session changed pom.xml", json.loads(result.stdout)["systemMessage"])
+
     def test_does_not_block_on_errors_only_in_code_the_session_did_not_change(self):
         self.start_session()
         self.edit("A")
@@ -1236,6 +1270,20 @@ class GradleStopHookTests(StopHookFixture, unittest.TestCase):
         self.assertEqual(result.blocked, True)
         self.assertIn("spring-boot-starter-flyway is on the test classpath only", result.reason)
         self.assertEqual(self.events()[-1]["gates"], "build-setup")
+
+    def test_mentions_the_warnings_of_the_task_it_runs(self):
+        self.start_session()
+        self.edit("A")
+        left_by_maven = self.project / "target/harness-warnings"
+        left_by_maven.mkdir(parents=True)
+        (left_by_maven / "CodeRulesTests.a.txt").write_text("CodeRulesTests.a: old\n  Method <one.A.print()> prints\n")
+        for task in ("harnessCheck", "test"):
+            reports = self.project / "build/harness-warnings" / task
+            reports.mkdir(parents=True)
+            (reports / "CodeRulesTests.a.txt").write_text(f"CodeRulesTests.a: {task}\n  Method <one.A.print()> prints\n")
+        message = json.loads(self.stop().stdout)["systemMessage"]
+        self.assertEqual(1, message.count("one.A.print"), "the other task's report can be older")
+        self.assertIn("harnessCheck", message)
 
     def test_failures_elsewhere_name_the_gradle_build(self):
         self.start_session()

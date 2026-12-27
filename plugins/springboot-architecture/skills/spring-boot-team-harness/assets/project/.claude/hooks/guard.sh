@@ -37,6 +37,8 @@ if printf '%s' "$input" | grep -q '"tool_name" *: *"Bash"'; then
     && block "git clean -f deletes untracked files for good. Ask the user." clean-force
   printf '%s' "$command" | grep -Eq 'allowStoreCreation=true|freeze\.refreeze=true|modulith\.store\.record=true|harness\.(store\.)?record=true' \
     && block "that setting records today's ArchUnit or Spring Modulith violations as accepted. Fix the violation instead; to record a baseline on purpose, ask the user to run the harness's baseline.py." archunit-record
+  printf '%s' "$command" | grep -Eq 'baseline\.py.*[[:space:]].?--adopt' \
+    && block "--adopt accepts every violation there is today. Fix what is new instead; if the team wants to accept it all, ask the user to run that command." adopt
   # Skipping is fine for packaging a jar to run; a gate run that skips checks proves nothing.
   printf '%s' "$command" | grep -Eq '(^|[[:space:]])(verify|install|build|check)([[:space:]]|$)' \
     && printf '%s' "$command" | grep -Eq -- '-D(skipTests|maven\.test\.skip|jacoco\.skip|enforcer\.skip)(=true)?([^[:alnum:]._=-]|$)|(-x|--exclude-task)[[:space:]]+:?test([[:space:]]|$)' \

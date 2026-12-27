@@ -2817,6 +2817,16 @@ expect_failures test -Dtest=TeamLogTests -Dsurefire.failIfNoSpecifiedTests=false
   "LogLeakCheck: an accepted email address doesn't hide the password beside it" 'logsAnEmailAndAPassword.* logged a credential on' \
   "LogLeakCheck: an accepted email address passes" 'Tests run: 2, Failures: 1, Errors: 0' \
   "LogLeakCheck: an accepted email address is still reported" 'WARNING. harness:   com.acme.shop.TeamLogTests logged an email address: signed in'
+echo "$leaks" > src/test/java/com/acme/shop/TeamLogTests.java
+printf 'LogLeakCheck.email-address=warn\n' > src/test/resources/harness-rules.properties
+warned=target/harness-warnings/LogLeakCheck.email-address.txt
+"$MVN" -B test -Dtest=TeamLogTests#logsAnEmail -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
+if grep -q 'logged an email address: signed in' $warned; then pass "warnings: a file for log leaks"
+else fail "warnings: no file for log leaks"; tail -30 out.log; fi
+"$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || { fail "warnings: a clean run failed"; tail -30 out.log; }
+if [ ! -f $warned ]; then pass "warnings: a run that logs no email address clears the file"
+else fail "warnings: the log leak's file stayed"; fi
+reset
 
 perl -pi -e 's|return catalog|new IllegalStateException().printStackTrace();\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: printStackTrace" 'printStackTrace' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
@@ -2870,12 +2880,17 @@ if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && grep -q "marked @Null
   && grep -q "recorded 1 module-boundary violations" baseline.log; then
   pass "baseline.py: marks the legacy method and records the legacy violations"
 else fail "baseline.py failed"; tail -30 baseline.log; fi
+rules=src/test/resources/harness-rules.properties
+if grep -q "To decide with the team" baseline.log && [ "$(grep -v '^#' $rules)" = \
+  "$(printf '%s=warn\n' BuildSetupTests.testsRunOnTheProductionDatabase LogLeakCheck.email-address)" ]; then
+  pass "baseline.py: asks the team about H2 in the tests and email addresses in the logs"
+else fail "baseline.py: the questions for the team are wrong"; cat $rules baseline.log; fi
 rm -f baseline.log
 problems=src/test/resources/harness_store
 keys=$problems/ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent.txt
 if [ "$(cat $problems/*.txt)" = "pom.xml|h2|test-database
 src/main/resources/application.properties|spring.aplication.name|undefined
-src/main/resources/application.properties|actuator env|public-port" ] && [ "$(ls $problems | wc -l)" -eq 13 ]; then
+src/main/resources/application.properties|actuator env|public-port" ] && [ "$(ls $problems/*.txt | wc -l)" -eq 13 ]; then
   pass "baseline.py: records the build and configuration problems, and the rules that found none"
 else fail "baseline.py: the build and configuration record is wrong"; head -50 $problems/*; fi
 if "$MVN" -B verify > out.log 2>&1; then pass "baseline: verify passes on the legacy code"
@@ -2888,9 +2903,17 @@ if grep -qx CodeRulesTests.timeComesFromAClock target/harness-rules-ran.txt \
 else fail "baseline.py: the list of checked rules is wrong"; cat target/harness-rules-ran.txt; fi
 mkdir -p .mvn && printf '%s\n' -DskipTests >> .mvn/maven.config
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline.py: passed a build that skips its tests, on old records"
-elif grep -q "didn't run, so nothing shows what they would find" baseline.log && [ ! -f target/harness-rules-ran.txt ]; then
+elif grep -q "didn't run, so nothing shows what they would find" baseline.log && [ ! -f target/harness-rules-ran.txt ] \
+  && [ -z "$(git status --porcelain src/test/resources)" ]; then
   pass "baseline.py: a build that skips its tests proves nothing, whatever is already recorded"
 else fail "baseline.py: a build that skips its tests failed for another reason"; tail -30 baseline.log; fi
+rm -f baseline.log
+reset
+null_return catalog Newer
+if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun marked new code @NullUnmarked"
+elif grep -q "NullAway rejects code that is new" baseline.log && ! grep -rq NullUnmarked src/main/java/com/acme/shop/catalog/Newer.java; then
+  pass "baseline: a rerun marks no new code @NullUnmarked"
+else fail "baseline: a rerun failed for another reason"; tail -30 baseline.log; fi
 rm -f baseline.log
 reset
 base=$(git rev-parse HEAD)
@@ -2931,7 +2954,6 @@ perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discoun
 expect_failure "baseline: a new boundary violation still fails" '1 module-boundary violations are new' \
   test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
 # What the team decides about a rule, in harness-rules.properties.
-rules=src/test/resources/harness-rules.properties
 three=-Dtest=CodeRulesTests,ConfigurationKeysTests,ModuleBoundariesTests,BuildSetupTests
 printf '%s=error\n' CodeRulesTests.codeLogsInsteadOfPrinting ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent \
   ModuleBoundariesTests.modulesRespectTheirBoundaries > $rules
@@ -2953,8 +2975,21 @@ perl -pi -e 's|return catalog|System.out.println(quantity + com.acme.shop.catalo
 echo 'spring.aplication.group=shop' >> src/main/resources/application.properties
 printf '# ours\r\n\r\nCodeRulesTests.codeLogsInsteadOfPrinting=warn\r\nCodeRulesTests.noSuchRule=error\r\n' > $rules
 printf 'ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent=warn goes with the rename\nModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n' >> $rules
-if "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+warned=target/harness-warnings
+if GITHUB_STEP_SUMMARY=$WORK/summary.md "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   pass "choices: at warn new violations don't fail"
+  if grep -qF '  Method <com.acme.shop.orders.Orders.total(' $warned/CodeRulesTests.codeLogsInsteadOfPrinting.txt \
+    && [ "$(cat $warned/ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent.txt)" = \
+      "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted: goes with the rename" ]; then
+    pass "warnings: a file per rule, with the details of what is undecided"
+  else fail "warnings: the files are wrong"; head -20 $warned/*; fi
+  # The Maven daemon puts a prefix before a test's output, which Maven itself doesn't.
+  if [ "$(grep -c '::warning title=Team harness::' out.log)" -eq 2 ] \
+    && grep -qF -- '- Team harness: ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted' summary.md \
+    && grep -qF '  Method <com.acme.shop.orders.Orders.total(' summary.md; then
+    pass "warnings: on GitHub, an annotation per undecided rule and all of them in the run's summary"
+  else fail "warnings: GitHub would show something else"; grep '::' out.log || true; cat summary.md; fi
+  rm -f summary.md
   for line in 'CodeRulesTests.codeLogsInsteadOfPrinting: 2 to decide on' '  Method <com.acme.shop.orders.Orders.total(' \
     'ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted: goes with the rename' \
     'ModuleBoundariesTests.modulesRespectTheirBoundaries: 2 to decide on' \
@@ -2970,7 +3005,11 @@ reset
 printf 'CodeRulesTests.codeLogsInsteadOfPrinting=warn\nConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent=error\nModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n' > $rules
 perl -ni -e 'print unless /System\.out|int legacy = /' src/main/java/com/acme/shop/orders/Orders.java
 perl -ni -e 'print unless /aplication/' src/main/resources/application.properties
+mkdir -p $warned
+for rule in CodeRulesTests.codeLogsInsteadOfPrinting ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent; do echo old > $warned/$rule.txt; done
 "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || { fail "choices: the fixed code failed"; tail -40 out.log; }
+if [ -z "$(ls $warned)" ]; then pass "warnings: a rule that is clean, or no longer at warn, leaves no file"
+else fail "warnings: an old file stayed"; head -5 $warned/*; fi
 rm -f $rules && git checkout -q -- src/main
 expect_failures test $three -Dsurefire.failIfNoSpecifiedTests=false -- \
   "choices: an ArchUnit violation fixed at warn is new when it comes back" 'ERROR.*CodeRulesTests.codeLogsInsteadOfPrinting' \
@@ -2988,11 +3027,14 @@ expect_failures test -Dtest=BuildSetupTests,DesignRulesTests -Dsurefire.failIfNo
     'DesignRulesTests.exceptionsAreUnchecked.*harness-rules.properties, line 1' \
   "choices: names a rule that isn't installed, also one without a record" 'harness: LogLeakCheck.jwt is set in harness-rules'
 # The first rerun finds the recorded violation fixed and another in its place; the second starts from an empty record.
+# Neither changes the record it stopped on.
 perl -pi -e 's|Discounts\.percent\(\)|Discounts.cap()|' src/main/java/com/acme/shop/orders/Orders.java
 for record in "a record of older ones" "an empty record"; do
+  [ "$record" = "an empty record" ] && : > src/test/resources/modulith_store
+  before=$(cat src/test/resources/modulith_store)
   if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun accepted a new boundary violation into $record"
   elif grep -q '1 module-boundary violations are new' baseline.log && [ -f src/test/resources/modulith_store ] \
-    && [ ! -s src/test/resources/modulith_store ]; then pass "baseline: a rerun adds no new boundary violation to $record"
+    && [ "$(cat src/test/resources/modulith_store)" = "$before" ]; then pass "baseline: a rerun adds no new boundary violation to $record"
   else fail "baseline: a rerun failed for another reason"; tail -30 baseline.log; fi
 done
 rm -f baseline.log

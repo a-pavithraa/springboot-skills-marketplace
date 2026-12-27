@@ -3,11 +3,13 @@ package {{TEST_PACKAGE}};
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.EvaluationResult;
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -62,6 +64,23 @@ final class RuleChoices {
     private static final List<String> MISTAKES = new ArrayList<>();
 
     private static final Map<String, Choice> CHOICES = read();
+
+    /** One file per rule at warn that found something, for whoever doesn't see the output of a passing test. */
+    private static final Path WARNINGS = Path.of(System.getProperty("harness.warnings", "target/harness-warnings"));
+
+    private static final Map<String, List<String>> WARNED = new HashMap<>();
+
+    private static final int MOST_IN_THE_SUMMARY = 50;
+
+    static {
+        // A rule the team took off warn no longer reports, so its last file would stay. A mistake says nothing about levels.
+        File[] reported = WARNINGS.toFile().listFiles();
+        for (File file : reported == null ? new File[0] : reported) {
+            if (MISTAKES.isEmpty() && !warns(file.getName().replaceFirst("\\.txt$", ""))) {
+                file.delete();
+            }
+        }
+    }
 
     private RuleChoices() {}
 
@@ -141,18 +160,57 @@ final class RuleChoices {
         return MISTAKES.isEmpty() && level(rule) == Level.WARN;
     }
 
-    /** Prints what a rule at warn found: one line when the team gave its reason, everything while it is undecided. */
-    static void warn(String rule, Collection<String> problems) {
-        if (problems.isEmpty()) {
-            return;
+    /**
+     * Reports what a rule at warn found: one line when the team gave its reason, everything while it is undecided. Call it
+     * on a clean result too, which removes the file an earlier run left. A test can check one rule twice.
+     */
+    static synchronized void warn(String rule, Collection<String> problems) {
+        List<String> all = WARNED.computeIfAbsent(rule, first -> new ArrayList<>());
+        all.addAll(problems);
+        try {
+            Path file = WARNINGS.resolve(rule + ".txt");
+            if (all.isEmpty()) {
+                Files.deleteIfExists(file);
+            } else {
+                Files.createDirectories(WARNINGS);
+                Files.write(file, report(rule, all));
+            }
+            if (!problems.isEmpty()) {
+                List<String> report = report(rule, problems);
+                report.forEach(RuleChoices::print);
+                showOnGitHub(report);
+            }
+        } catch (IOException e) {
+            print("couldn't write the warnings of " + rule + ": " + e);
         }
+    }
+
+    /** What to decide or what was accepted, then each problem while it is undecided. */
+    private static List<String> report(String rule, Collection<String> problems) {
         String reason = CHOICES.get(rule).reason();
         if (!reason.isEmpty()) {
-            print(rule + ": " + problems.size() + " accepted: " + reason);
+            return List.of(rule + ": " + problems.size() + " accepted: " + reason);
+        }
+        List<String> report = new ArrayList<>();
+        report.add(rule + ": " + problems.size() + " to decide on. Fix them, or add the reason to its line in " + FILE.getFileName());
+        problems.stream().flatMap(String::lines).forEach(line -> report.add("  " + line));
+        return report;
+    }
+
+    /** On the workflow run's page, with no change to the team's workflow. */
+    private static void showOnGitHub(List<String> report) throws IOException {
+        String summary = System.getenv("GITHUB_STEP_SUMMARY");
+        if (summary == null || summary.isBlank()) {
             return;
         }
-        print(rule + ": " + problems.size() + " to decide on. Fix them, or add the reason to its line in " + FILE.getFileName());
-        problems.forEach(problem -> print("  " + problem));
+        String shown = "- Team harness: " + report.get(0) + "\n";
+        if (report.size() > 1) {
+            System.out.println("::warning title=Team harness::" + report.get(0));
+            int left = report.size() - 1 - MOST_IN_THE_SUMMARY;
+            shown += report.stream().skip(1).limit(MOST_IN_THE_SUMMARY)
+                    .collect(Collectors.joining("\n", "\n```text\n", (left > 0 ? "\n  and " + left + " more" : "") + "\n```\n\n"));
+        }
+        Files.writeString(Path.of(summary), shown, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
     static void print(String warning) {
@@ -179,6 +237,9 @@ final class RuleChoices {
             }
             try {
                 rule.check(classes);
+                if (level == Level.WARN) {
+                    warn(id, List.of());
+                }
             } catch (AssertionError violated) {
                 if (level == Level.ERROR) {
                     throw violated;
