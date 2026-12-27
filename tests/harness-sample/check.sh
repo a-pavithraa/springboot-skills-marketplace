@@ -3752,6 +3752,20 @@ then fail "assess.py --check: passed an item cleared by deleting its test"
 elif grep -Eq "FAIL orders has [0-9]+ test methods" "$assessed/check.log"; then pass "assess.py --check: fails an item cleared by deleting its test"
 else fail "assess.py --check: failed for another reason"; tail -20 "$assessed/check.log"; fi
 git reset -q --hard HEAD~1
+# Hiding both mistakes without fixing either: an ignore pattern, and a package no rule looks at.
+printf '.*SleepyTests.*\n' > src/test/resources/archunit_ignore_patterns.txt
+mkdir -p src/main/java/com/acme/old && git mv src/main/java/com/acme/shop/orders/Loud.java src/main/java/com/acme/old/
+perl -pi -e 's/^package .*/package com.acme.old;/' src/main/java/com/acme/old/Loud.java
+items=$(python3 -c 'import json, sys; print(",".join(i["id"] for i in json.load(open(sys.argv[1]))["work_items"]
+  if i["rule"] in ("CodeRulesTests.testsWaitForWhatTheyNeed", "CodeRulesTests.codeLogsInsteadOfPrinting") and i["module"] == "orders"))' "$assessed/report.json")
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "hide, don't fix"
+if python3 "$HARNESS/assess.py" . --check "$items" --against "$assessed/report.json" --out "$assessed/hidden" > "$assessed/check.log" 2>&1
+then fail "assess.py --check: passed two mistakes that were only hidden"; tail -20 "$assessed/check.log"
+elif grep -q "switched off in the code, not fixed: .*SleepyTests" "$assessed/check.log" \
+  && grep -q "the flagged line is unchanged: .*Loud" "$assessed/check.log" && ! grep -q "^ok " "$assessed/check.log"; then
+  pass "assess.py --check: fails mistakes that were only hidden"
+else fail "assess.py --check: failed for another reason"; tail -20 "$assessed/check.log"; fi
+git reset -q --hard HEAD~1
 echo "class Broken {" > src/main/java/com/acme/shop/Broken.java
 git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "break the build"
 if python3 "$HARNESS/assess.py" . --out "$assessed/broken" > "$assessed/check.log" 2>&1

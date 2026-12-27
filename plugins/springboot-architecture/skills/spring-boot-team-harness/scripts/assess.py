@@ -2313,6 +2313,8 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
         silenced = [finding for finding in gone if switched_off(finding, report, previous)]
         passed &= not silenced
         lines += [f"FAIL {item_id} {item['rule']}: switched off in the code, not fixed: {finding['detail']}" for finding in silenced]
+        kept = [finding for finding in gone if finding["id"] in (report.get("unchanged_lines") or []) and finding not in silenced]
+        hidden = kept if item["rule"] in LINE_IS_THE_MISTAKE else []
         left = now.get(item_id, {}).get("count", 0)
         # A test can prove background work without naming its class; the reader's guarded verdict, citing that test,
         # settles a cover item the signal can't.
@@ -2322,11 +2324,13 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
         if left and item.get("action") == "cover" and cited:
             lines.append(f"ok   {item_id} {item['rule']}: guarded by {cited['where']}: {cited.get('why', '')}")
             left = 0
-        passed &= left == 0
+        passed &= left == 0 and not hidden
+        lines += [f"FAIL {item_id} {item['rule']}: gone, but the flagged line is unchanged: {finding['detail']}" for finding in hidden]
         modules = modules_of(item)
         where = f"in {item['module']}" if "module" in item else f"({item['cause']})"
-        lines.append(f"{'ok  ' if left == 0 and not silenced else 'FAIL'} {item_id} {item['rule']} {where}: "
-                     f"{item['count']} before, {left} now")
+        lines.append(f"{'ok  ' if left == 0 and not silenced and not hidden else 'FAIL'} {item_id} {item['rule']} {where}: "
+                     f"{item['count']} before, {left} now"
+                     + (f"; {len(kept)} with the flagged line unchanged, so say what fixed them" if kept and not hidden else ""))
         moved = [finding for finding in report["findings"] if finding["id"] not in before
                  and (finding["rule"] == item["rule"] or finding["module"] in modules)]
         passed &= not moved
@@ -2335,6 +2339,8 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             if tests_now.get(module, 0) < tests_before.get(module, 0):
                 passed = False
                 lines.append(f"FAIL {module} has {tests_now.get(module, 0)} test methods, {tests_before[module]} before")
+    if "unchanged_lines" in report and report["unchanged_lines"] is None:
+        lines.append("WARN " + LOST_COMMIT)
     others = [finding for finding in report["findings"] if finding["id"] not in before
               and all(finding["rule"] != items[item]["rule"] and finding["module"] not in modules_of(items[item])
                       for item in wanted)]
@@ -2349,9 +2355,23 @@ def checks_digest() -> str:
     return finding_id(*(path.read_text(encoding="utf-8") for path in sorted(sources)))
 
 
+BUILD_FILES = ("pom.xml", "build.gradle", "build.gradle.kts")
+# ArchUnit leaves out each violation that one of these patterns matches.
+IGNORED_VIOLATIONS = "src/test/resources/archunit_ignore_patterns.txt"
+
+
+def ignored(finding: dict, report: dict) -> bool:
+    def matches(pattern: str) -> bool:
+        try:
+            return bool(re.fullmatch(pattern, finding["detail"]))
+        except re.error:
+            return False
+    return finding["rule"].split(".")[0] in RULE_TESTS and any(map(matches, report.get("silenced", {}).get(IGNORED_VIOLATIONS, {})))
+
+
 def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
-    """Per source file, how many marks switch a compiler check off: @NullUnmarked for NullAway, and each name in a
-    @SuppressWarnings."""
+    """Per file, how many marks switch a compiler check off: @NullUnmarked for NullAway, each name in a
+    @SuppressWarnings, and each check the build file turns off. Also the patterns that make ArchUnit ignore a violation."""
     found = {}
     for source in filter(Path.is_file, (project / "src").rglob("*.java")):
         text = JAVA_COMMENT.sub(lambda part: "" if part[0].startswith("/") else part[0],
@@ -2362,6 +2382,16 @@ def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
         marks["NullAway"] += len(re.findall(r"@(?:[\w.]+\.)?NullUnmarked\b", text))
         if +marks:
             found[source.relative_to(project).as_posix()] = dict(+marks)
+    for build in filter(Path.is_file, (project / name for name in BUILD_FILES)):
+        text = build_text(build)
+        off = Counter([*re.findall(r"-Xep:(\w+):OFF\b", text), *(name for listed in re.findall(r"\bdisable\(([^)]*)\)", text)
+                                                                 for name in re.findall(r"[\"'](\w+)[\"']", listed))])
+        if off:
+            found[build.name] = dict(off)
+    ignored = project / IGNORED_VIOLATIONS
+    if ignored.is_file():
+        found[IGNORED_VIOLATIONS] = {line: 1 for line in ignored.read_text(encoding="utf-8", errors="replace").splitlines()
+                                     if line.strip() and not line.startswith("#")}
     return found
 
 
@@ -2373,6 +2403,67 @@ def silenced_before(project: Path, previous: dict) -> dict[str, dict[str, int]]:
         return previous.get("silenced", {})
     with snapshot(project, rev) as then:
         return silenced_checks(then)
+
+
+FLAGGED_LINE = re.compile(r"([\w$./-]*/)?([\w$-]+\.(?:java|kt)):([1-9]\d*)")
+
+
+def unchanged_lines(then: Path, now: Path, findings: list[dict], renamed: dict[str, str] | None = None) -> list[str]:
+    """The ids of the findings whose flagged line is as often in the files of that name, or the file it was renamed to,
+    now as it was then. One that is gone all the same was hidden or fixed elsewhere: this asks no rule how, so it also
+    holds for ways nobody listed."""
+    renamed = renamed or {}
+
+    def sources(root: Path) -> dict[str, list[tuple[str, list[str]]]]:
+        found = defaultdict(list)
+        for file in (root / "src").rglob("*"):
+            path = file.relative_to(root).as_posix()
+            name = came_from.get(path, file.name) if root == now else file.name
+            if name in names and file.is_file():
+                text = file.read_text(encoding="utf-8", errors="replace")
+                found[name].append((path, [line.strip() for line in text.splitlines()]))
+        return found
+
+    flagged = [(finding, match) for finding in findings if (match := FLAGGED_LINE.search(finding["detail"]))]
+    names = {match[2] for _, match in flagged}
+    came_from = {new: old.rpartition("/")[2] for old, new in renamed.items()}
+    before, after = sources(then), sources(now)
+    kept = []
+    for finding, match in flagged:
+        named = re.search(r"<(?:[a-z_]\w*\.)+", finding["detail"])
+        folder = match[1] or (named[0][1:].replace(".", "/") if named else "")
+        files = [lines for path, lines in before[match[2]] if path.endswith("/" + folder.lstrip("/") + match[2])
+                 or path == folder + match[2]]
+        line = files[0][int(match[3]) - 1] if len(files) == 1 and int(match[3]) <= len(files[0]) else ""
+        count = lambda texts: sum(lines.count(line) for _, lines in texts[match[2]])
+        if re.search(r"\w", line) and count(after) >= count(before):
+            kept.append(finding["id"])
+    return kept
+
+
+def lines_unchanged_since(project: Path, previous: dict, rev: str, gone: list[dict]) -> list[str] | None:
+    """unchanged_lines between an earlier report's commit and this one, or None when the repository lost that commit."""
+    old = previous.get("revision") or previous.get("commit", "")
+    if not any(FLAGGED_LINE.search(finding["detail"]) for finding in gone):
+        return []
+    if not old or run(["git", "cat-file", "-e", old + "^{commit}"], project).returncode != 0:
+        return None
+    moves = run(["git", "diff", "--relative", "--name-status", "-z", "--diff-filter=R", "-M30%", old, rev], project).stdout.split("\0")
+    with snapshot(project, old) as then, snapshot(project, rev) as now:
+        return unchanged_lines(then, now, gone, dict(zip(moves[1::3], moves[2::3])))
+
+
+LOST_COMMIT = ("The repository no longer has the earlier report's commit, so a finding that was hidden without changing its "
+               "line can read as fixed.")
+
+
+# Rules whose flagged line is the mistake itself, so it can't stay once the mistake is fixed. Any other rule can be
+# fixed elsewhere, such as by @Nullable on the method or an assertion below it: that is said, but doesn't fail a check.
+LINE_IS_THE_MISTAKE = {
+    "CodeRulesTests.codeLogsInsteadOfPrinting", "CodeRulesTests.controllerTestsGoThroughSpringMvc",
+    "CodeRulesTests.exceptionsGoToTheLogger", "CodeRulesTests.timeComesFromAClock",
+    "DesignRulesTests.threadsComeFromTheExecutor", "commented-out-code",
+    "constraint-comment", "suppression", "tautology-comment", "workaround-comment"}
 
 
 def null_marked(project: Path) -> list[str] | None:
@@ -2431,11 +2522,14 @@ def without_place(finding: dict) -> tuple[str, str]:
 
 
 def switched_off(finding: dict, report: dict, previous: dict) -> bool:
-    """Whether the code has a mark against a compiler finding's check that the earlier report didn't have."""
+    """Whether the code has a mark against a compiler finding's check that the earlier report didn't have, or a pattern
+    that makes ArchUnit ignore it: the earlier report held it, so the pattern is new."""
+    if ignored(finding, report):
+        return True
     check = finding["rule"].removeprefix("ErrorProne.")
     marks, old_marks = report.get("silenced", {}), previous.get("silenced", {})
     return (finding["rule"] == "NullAway" or check != finding["rule"]) and any(
-        marks.get(name, {}).get(check, 0) > old_marks.get(name, {}).get(check, 0) for name in file_and_package(finding))
+        marks.get(name, {}).get(check, 0) > old_marks.get(name, {}).get(check, 0) for name in (*file_and_package(finding), *BUILD_FILES))
 
 
 NOT_IN_BUILD = "not in the build"
@@ -2459,7 +2553,7 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
         return (re.sub(r"^.*?src/\w+/\w+/", "", path[0]) if path and "/" in path[0]
                 else named[0].replace(".", "/") + ".java" if named else "") in there
 
-    gone, moved = defaultdict(list), 0
+    gone, moved, kept = defaultdict(list), 0, set(report.get("unchanged_lines") or [])
     for name, finding in before.items():
         if name in now:
             continue
@@ -2468,7 +2562,7 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             moved += 1
         else:
             gone["unchecked" if not was_checked(report, finding) else "accepted" if switched_off(finding, report, previous)
-                 else "fixed"].append(finding)
+                 else "unexplained" if name in kept else "fixed"].append(finding)
     fresh = [finding for left in came.values() for finding in left]
 
     def per_rule(findings: list[dict], how: str = "") -> list[dict]:
@@ -2498,8 +2592,11 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
         notes.append("The harness's own checks changed in between, so some differences may come from them, not from the code.")
     if not old_rows or previous.get("harnessed") and "rules_in_build" not in previous:
         notes.append("The earlier report is from before these lists, so what was accepted or loosened is incomplete.")
+    if "unchanged_lines" in report and report["unchanged_lines"] is None:
+        notes.append(LOST_COMMIT)
     return {"commit": previous["commit"], "generated": previous.get("generated", "no date"), "unchanged": len(before.keys() & now.keys()) + moved,
             "moved": moved, "fixed": per_rule(gone["fixed"]), "unchecked": per_rule(gone["unchecked"]),
+            "unexplained": per_rule(gone["unexplained"]),
             "accepted": per_rule(gone["accepted"], "its check is switched off in the code"), "recorded": recorded,
             "new": per_rule([finding for finding in fresh if was_checked(previous, finding)]),
             "first_checked": per_rule([finding for finding in fresh if not was_checked(previous, finding)]),
@@ -2511,12 +2608,13 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
 
 
 PROGRESS_KINDS = (("new", "new"), ("fixed", "fixed or removed"), ("accepted", "accepted in the code"),
-                  ("unchecked", "not checked this time"), ("first_checked", "not known to be checked before"))
+                  ("unexplained", "gone, but the flagged line is unchanged"), ("unchecked", "not checked this time"),
+                  ("first_checked", "not known to be checked before"))
 
 
 def progress_line(since: dict) -> str:
     """Since abc1234 (date): 6 fixed or removed, 2 not checked this time, 40 still there."""
-    counts = [f"{sum(row['count'] for row in since[key])} {label}" for key, label in PROGRESS_KINDS if since[key]]
+    counts = [f"{sum(row['count'] for row in since[key])} {label}" for key, label in PROGRESS_KINDS if since.get(key)]
     counts += [f"{len(since['loosened'])} {'rule' if len(since['loosened']) == 1 else 'rules'} loosened"] if since["loosened"] else []
     saved = sum(row["now"] - row["before"] for row in since["recorded"])
     still = (f"{since['unchanged']} still there" + (f" ({since['moved']} in another place)" if since["moved"] else "")
@@ -2527,7 +2625,7 @@ def progress_line(since: dict) -> str:
 def progress_rows(since: dict) -> list[tuple[str, str, str]]:
     """What changed, the rule or module, and the detail: one row each, for the brief and the page."""
     rows = [(f"{row['count']} {label}", row["rule"], row.get("how") or "e.g. " + clip(finding_brief(shorten(row["example"])), 160))
-            for key, label in PROGRESS_KINDS for row in since[key]]
+            for key, label in PROGRESS_KINDS for row in since.get(key, [])]
     saved = since["recorded"]
     if len(saved) > 1 and not any(row["before"] for row in saved):
         rows.append(("saved in the baseline", f"{len(saved)} rules", f"{sum(row['now'] for row in saved)} older problems, in "
@@ -4792,8 +4890,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         status += (f'<p class="status">{html.escape(progress_line(since))}. <a href="#progress">What changed</a>.</p>')
         progress_body = (
             f'<h2 id="progress">Since {html.escape(since["commit"])}</h2><p class="lead">A finding counts as fixed only when its '
-            "check ran again and the code has no new @NullUnmarked or @SuppressWarnings against it. A check turned off in the "
-            "build file isn't noticed. A class renamed in place shows as fixed and new."
+            "check ran again and the line it named was changed or deleted. One that is gone while that line is unchanged was "
+            "fixed somewhere else or hidden: look. A class renamed in place shows as fixed and new."
             f'{"".join(" " + html.escape(note) for note in since["notes"])}</p>'
             '<div class="scroll"><table class="stack"><thead><tr><th>What changed</th><th>Rule or module</th><th>Detail</th></tr>'
             "</thead>" + "".join(
@@ -5148,6 +5246,9 @@ def main():
                                 and not rule.startswith("ModuleBoundariesTests."))}
     if previous:
         previous["silenced"] = silenced_before(project, previous)
+        present = {finding["id"] for finding in findings}
+        report["unchanged_lines"] = lines_unchanged_since(
+            project, previous, rev, [finding for finding in previous["findings"] if finding["id"] not in present])
         report["progress"] = progress(report, previous, run(["git", "ls-tree", "-r", "--name-only", rev], project).stdout.splitlines())
 
     out.mkdir(parents=True, exist_ok=True)
