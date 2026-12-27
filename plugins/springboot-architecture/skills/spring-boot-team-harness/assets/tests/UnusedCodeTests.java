@@ -191,6 +191,8 @@ class UnusedCodeTests {
                             || (method.getName().matches("set[A-Z].*") && method.getRawParameterTypes().size() == 1)
                             || ENTRY_POINTS.stream().anyMatch(method::isMetaAnnotatedWith)
                             || overridesAnother(type, method)
+                            || method.isAnnotatedWith("lombok.Generated")
+                            || ofABuilder(type, method)
                             || expressions.contains("." + method.getName() + "(")) {
                         continue;
                     }
@@ -290,6 +292,19 @@ class UnusedCodeTests {
                 || field.getOwner().getDirectDependenciesToSelf().stream()
                         .flatMap(dependency -> dependency.getOriginClass().getMethodCallsFromSelf().stream())
                         .anyMatch(call -> call.getTarget().getName().equals("copyProperties"));
+    }
+
+    /** Part of a set that Lombok or a template writes as a whole: a class's builder, or the method that hands it out. */
+    private static boolean ofABuilder(JavaClass type, JavaMethod method) {
+        return handsOutABuilder(method) || type.getEnclosingClass().stream()
+                .flatMap(built -> built.getMethods().stream())
+                .anyMatch(other -> handsOutABuilder(other) && other.getRawReturnType().equals(type));
+    }
+
+    private static boolean handsOutABuilder(JavaMethod method) {
+        JavaClass builder = method.getRawReturnType();
+        return method.getRawParameterTypes().isEmpty() && builder.getSimpleName().endsWith("Builder")
+                && builder.getEnclosingClass().filter(method.getOwner()::equals).isPresent();
     }
 
     private static boolean writtenByAnotherSystem(JavaField field) {
