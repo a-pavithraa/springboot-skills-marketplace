@@ -44,7 +44,7 @@ The first tab is the worklist, so a developer sees what to do without hunting fo
 
 A NullAway or Error Prone finding that is gone because the code now has `@NullUnmarked` or a `@SuppressWarnings` for the check, or because the build file now turns the check off, fails: it was switched off, not fixed. So does a rule's finding that a new pattern in `archunit_ignore_patterns.txt` matches.
 
-A finding that is gone while the line it named is unchanged fails when that line is itself the mistake, such as `Thread.sleep` or `Instant.now()`. For a rule that can be fixed elsewhere, the item passes and its line says how many such findings it has: say what fixed them. When the repository no longer has the earlier report's commit, the lines can't be compared and a `WARN` says so.
+A finding that is gone while the line it named is unchanged fails when that line is itself the mistake, such as `System.out.println` or `Instant.now()`. For a rule that can be fixed elsewhere, the item passes and its line says how many such findings it has: say what fixed them. When the repository no longer has the earlier report's commit, the lines can't be compared and a `WARN` says so.
 
 When the commit has more full-application (`@SpringBootTest`) test configurations than the report, it also prints a `WARN` line and each new configuration's classes with the settings that differ from the nearest existing one; that warns and doesn't fail, since a first integration test or a second shared annotation adds one legitimately.
 

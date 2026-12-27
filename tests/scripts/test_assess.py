@@ -2026,6 +2026,7 @@ class HiddenFindingTests(unittest.TestCase):
                 self.assertFalse(self.compared(rule)[0])
         for rule, fix in (("NullAway", "@Nullable on the method"), ("ErrorProne.EqualsHashCode", "a hashCode below it"),
                           ("async-code-without-test-reference", "the test the item asks for"),
+                          ("CodeRulesTests.testsWaitForWhatTheyNeed", "a helper that polls with a deadline"),
                           ("CodeRulesTests.testsWaitWithADeadline", "an atMost on its own line of the chain")):
             with self.subTest(rule):
                 self.assertTrue(self.compared(rule)[0], fix + " fixes it and leaves the line")
@@ -2062,6 +2063,17 @@ class HiddenFindingTests(unittest.TestCase):
                 self.assertTrue(assess.switched_off(gone, now, {"silenced": {}}))
                 self.assertFalse(assess.switched_off(gone, now, now), "it was off before too")
                 self.assertFalse(assess.switched_off({**gone, "rule": "ErrorProne.DeadException"}, now, {"silenced": {}}))
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+        write(project, {"pom.xml": "<!-- -Xep:ArrayEquals:OFF -->"})
+        self.assertEqual({}, assess.silenced_checks(project), "a commented-out flag turns nothing off")
+
+    def test_an_ignore_pattern_hides_only_what_archunit_reports(self):
+        now = {"silenced": {assess.IGNORED_VIOLATIONS: {".*Old.*": 1}}}
+        call = {**finding(self.CLOCK, "orders", 1), "detail": "Method <com.acme.shop.orders.Old.at()> in (Old.java:5)"}
+        self.assertTrue(assess.switched_off(call, now, {}))
+        for rule in ("BuildSetupTests.schemaComesFromMigrations", "ModuleBoundariesTests.internal"):
+            self.assertFalse(assess.switched_off({**call, "rule": rule}, now, {}), rule)
 
     def test_a_renamed_file_and_a_lost_commit(self):
         project = Path(tempfile.mkdtemp())
@@ -2077,6 +2089,7 @@ class HiddenFindingTests(unittest.TestCase):
         git("add", "-A"), git("commit", "-qm", "rename it out of sight")
         call = {"id": "x", "rule": self.CLOCK, "detail": "Method <com.acme.shop.orders.Old.at()> calls it in (Old.java:5)"}
         self.assertEqual(["x"], assess.lines_unchanged_since(project, {"revision": old}, "HEAD", [call]))
+        self.assertEqual(["x"], assess.lines_unchanged_since(project, {"commit": old[:7]}, "HEAD", [call]), "an older report")
         self.assertIsNone(assess.lines_unchanged_since(project, {"revision": "0" * 40}, "HEAD", [call]))
         ran = {"gates_run": [self.CLOCK], "commit": "abc1234"}
         before = {**report_of([finding(self.CLOCK, "orders", 1)], {"orders": 1}), **ran}

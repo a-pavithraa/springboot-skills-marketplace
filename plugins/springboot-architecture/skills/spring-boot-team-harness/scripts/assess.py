@@ -2366,7 +2366,7 @@ def ignored(finding: dict, report: dict) -> bool:
             return bool(re.fullmatch(pattern, finding["detail"]))
         except re.error:
             return False
-    return finding["rule"].split(".")[0] in HARNESS_TESTS and any(map(matches, report.get("silenced", {}).get(IGNORED_VIOLATIONS, {})))
+    return finding["rule"].split(".")[0] in RULE_TESTS and any(map(matches, report.get("silenced", {}).get(IGNORED_VIOLATIONS, {})))
 
 
 def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
@@ -2383,7 +2383,7 @@ def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
         if +marks:
             found[source.relative_to(project).as_posix()] = dict(+marks)
     for build in filter(Path.is_file, (project / name for name in BUILD_FILES)):
-        text = build.read_text(encoding="utf-8", errors="replace")
+        text = build_text(build)
         off = Counter([*re.findall(r"-Xep:(\w+):OFF\b", text), *(name for listed in re.findall(r"\bdisable\(([^)]*)\)", text)
                                                                  for name in re.findall(r"[\"'](\w+)[\"']", listed))])
         if off:
@@ -2443,7 +2443,7 @@ def unchanged_lines(then: Path, now: Path, findings: list[dict], renamed: dict[s
 
 def lines_unchanged_since(project: Path, previous: dict, rev: str, gone: list[dict]) -> list[str] | None:
     """unchanged_lines between an earlier report's commit and this one, or None when the repository lost that commit."""
-    old = previous.get("revision", "")
+    old = previous.get("revision") or previous.get("commit", "")
     if not any(FLAGGED_LINE.search(finding["detail"]) for finding in gone):
         return []
     if not old or run(["git", "cat-file", "-e", old + "^{commit}"], project).returncode != 0:
@@ -2461,8 +2461,8 @@ LOST_COMMIT = ("The repository no longer has the earlier report's commit, so a f
 # fixed elsewhere, such as by @Nullable on the method or an assertion below it: that is said, but doesn't fail a check.
 LINE_IS_THE_MISTAKE = {
     "CodeRulesTests.codeLogsInsteadOfPrinting", "CodeRulesTests.controllerTestsGoThroughSpringMvc",
-    "CodeRulesTests.exceptionsGoToTheLogger", "CodeRulesTests.testsWaitForWhatTheyNeed",
-    "CodeRulesTests.timeComesFromAClock", "DesignRulesTests.threadsComeFromTheExecutor", "commented-out-code",
+    "CodeRulesTests.exceptionsGoToTheLogger", "CodeRulesTests.timeComesFromAClock",
+    "DesignRulesTests.threadsComeFromTheExecutor", "commented-out-code",
     "constraint-comment", "suppression", "tautology-comment", "workaround-comment"}
 
 
