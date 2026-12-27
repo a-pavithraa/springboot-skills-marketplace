@@ -1995,6 +1995,68 @@ class CheckTests(unittest.TestCase):
         self.assertIn("unknown item W-nothere", lines[0])
 
 
+class HiddenFindingTests(unittest.TestCase):
+    """A finding that is gone while its flagged line is still in the code was hidden, or fixed somewhere else: nothing
+    may call it fixed. Every rule goes through this, so a new one can't be left out."""
+
+    CLOCK, PATH = "CodeRulesTests.timeComesFromAClock", "src/main/java/com/acme/shop/orders/Old.java"
+    OLD = "package com.acme.shop.orders;\n\nclass Old {\n    Instant at() {\n        return Instant.now();\n    }\n}\n"
+
+    def compared(self, rule: str, kept: bool = True) -> tuple[bool, list[str], dict]:
+        gone = {**finding(rule, "orders", 1), "detail": "Method <com.acme.shop.orders.Old.at()> calls method "
+                "<java.time.Instant.now()> in (Old.java:5)"}
+        ran = {"gates_run": [rule, "NullAway", "ErrorProne", "ModuleBoundariesTests"], "signals": [rule], "commit": "abc1234"}
+        before = {**report_of([gone], {"orders": 1}), **ran}
+        now = {**report_of([], {"orders": 1}), **ran, "unchanged_lines": [gone["id"]] if kept else []}
+        return *assess.check(now, before, [before["work_items"][0]["id"]]), assess.progress(now, before)
+
+    def test_no_rule_calls_a_finding_fixed_while_its_line_is_unchanged(self):
+        groups = {"ErrorProne", "ModuleBoundariesTests.other", "tests.cover", "tests.strengthen", "comments.prune"}
+        rules = {*assess.rule_catalog(), "ErrorProne.ArrayEquals", "ModuleBoundariesTests.unheard-of"} - groups
+        self.assertGreater(len(rules), 90)
+        for rule in sorted(rules):
+            with self.subTest(rule):
+                _, lines, since = self.compared(rule)
+                self.assertEqual([], since["fixed"])
+                self.assertFalse([line for line in lines if line.startswith("ok ") and "unchanged" not in line], lines)
+
+    def test_a_rule_whose_flagged_line_is_the_mistake_fails_the_check(self):
+        for rule in (self.CLOCK, "ErrorProne.ArrayEquals", "commented-out-code"):
+            with self.subTest(rule):
+                self.assertFalse(self.compared(rule)[0])
+        self.assertTrue(self.compared("NullAway")[0], "@Nullable on the method fixes it and leaves the line")
+        self.assertTrue(self.compared(self.CLOCK, kept=False)[0])
+
+    def test_ways_to_hide_a_line_without_fixing_it(self):
+        call = {"id": "x", "rule": self.CLOCK, "detail": "Method <com.acme.shop.orders.Old.at()> calls method "
+                "<java.time.Instant.now()> in (Old.java:5)"}
+        signal = {"id": "y", "rule": "stale-comment", "detail": f"{self.PATH}:5: whatever"}
+        config = {"id": "z", "rule": "BuildSetupTests.flywayMigrationsRun", "detail": "pom.xml: no line"}
+        for name, files, kept in (
+                ("nothing changed, so a filter or a flag hides it", {self.PATH: self.OLD}, ["x", "y"]),
+                ("another annotation", {self.PATH: self.OLD.replace("class", "@Configuration\nclass")}, ["x", "y"]),
+                ("moved out of the checked packages", {"src/main/java/com/acme/old/Old.java": self.OLD}, ["x", "y"]),
+                ("fixed", {self.PATH: self.OLD.replace("now()", "now(clock)")}, []),
+                ("deleted", {}, [])):
+            with self.subTest(name):
+                then, now = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+                for root in (then, now):
+                    self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+                write(then, {self.PATH: self.OLD})
+                write(now, files)
+                self.assertEqual(kept, assess.unchanged_lines(then, now, [call, signal, config]))
+
+    def test_one_of_two_equal_lines_fixed_is_a_fix(self):
+        then, now = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        for root in (then, now):
+            self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        twice = self.OLD.replace("        return", "        return Instant.now();\n        return", 1)
+        write(then, {self.PATH: twice})
+        write(now, {self.PATH: self.OLD})
+        call = {"id": "x", "rule": self.CLOCK, "detail": "Method <com.acme.shop.orders.Old.at()> calls it in (Old.java:6)"}
+        self.assertEqual([], assess.unchanged_lines(then, now, [call]))
+
+
 class ProgressTests(unittest.TestCase):
     """What changed between two reports: a finding that is gone isn't always fixed."""
 

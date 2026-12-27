@@ -24,8 +24,9 @@ With `--against <report.json>`, `progress` in `report.json` compares the two. Th
 
 | Group | Means |
 |---|---|
-| fixed or removed | gone, its check ran again, and the code has no new `@NullUnmarked` or `@SuppressWarnings` against it. A check turned off in the build file isn't noticed |
-| accepted in the code | gone because the code now has `@NullUnmarked` or a `@SuppressWarnings` that names the check |
+| fixed or removed | gone, its check ran again, and the line it named was changed or deleted. A mistake rewritten into a form the rule doesn't see still counts here |
+| accepted in the code | gone because the code now has `@NullUnmarked`, a `@SuppressWarnings` that names the check, or a pattern in `archunit_ignore_patterns.txt` that matches it |
+| gone, but the flagged line is unchanged | its check ran again and no longer reports it, yet the line it named is still in the code: fixed somewhere else, such as `@Nullable` on the method, or hidden, such as by a check turned off in the build file or a class moved where no rule looks |
 | saved in the baseline | the project's records hold more older problems than before, so the build lets more through. They are still there, and counted there too |
 | not checked this time | gone, but its check didn't run: a failed or skipped build, a build whose Java is too old for NullAway, another random order, no `--judge jev`, or NullAway now checks only `@NullMarked` code |
 | new | not there before, though its check ran |
@@ -41,7 +42,9 @@ The first tab is the worklist, so a developer sees what to do without hunting fo
 
 ## What `--check` warns about
 
-A NullAway or Error Prone finding that is gone because the code now has `@NullUnmarked` or a `@SuppressWarnings` for the check fails: it was switched off, not fixed.
+A NullAway or Error Prone finding that is gone because the code now has `@NullUnmarked` or a `@SuppressWarnings` for the check fails: it was switched off, not fixed. So does a rule's finding that a new pattern in `archunit_ignore_patterns.txt` matches.
+
+A finding that is gone while the line it named is unchanged fails when that line is itself the mistake, such as `Thread.sleep` or `Instant.now()`. For a rule that can be fixed elsewhere, the item passes and its line says how many such findings it has: say what fixed them.
 
 When the commit has more full-application (`@SpringBootTest`) test configurations than the report, it also prints a `WARN` line and each new configuration's classes with the settings that differ from the nearest existing one; that warns and doesn't fail, since a first integration test or a second shared annotation adds one legitimately.
 
