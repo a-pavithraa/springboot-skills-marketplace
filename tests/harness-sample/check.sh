@@ -3135,7 +3135,9 @@ printf 'spring.threads.virtual.enabled=true\n' >> src/main/resources/application
 if build_setup; then pass "BuildSetupTests: virtual threads with one fixedDelay job"
 else fail "BuildSetupTests: virtual threads with one fixedDelay job were rejected"; tail -40 out.log; fi
 reset
-# A dev profile that turns virtual threads on doesn't switch off the pool production uses.
+# A dev profile that turns virtual threads on doesn't switch off the pool production uses. A test's broken config file
+# is no concern of a rule about production's.
+mkdir -p src/test/resources && printf 'a: [\n' > src/test/resources/application-broken.yml
 jobs '@Scheduled(fixedDelay = 60000)'
 perl -pi -e 's/fixedRate = 60000/fixedDelay = 30000/' src/main/java/com/acme/shop/orders/Jobs.java
 printf 'spring.task.scheduling.pool.size=2\n' >> src/main/resources/application.properties
@@ -3194,11 +3196,18 @@ perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.postgresql</gr
 mkdir -p src/main/resources/db/migration src/test/resources
 printf 'create table orders (id bigint primary key);\n' > src/main/resources/db/migration/V1__init.sql
 printf 'spring.flyway.enabled=false\n' > src/test/resources/application-test.properties
+# What only a development profile sets says nothing about production, and a placeholder counts by its default.
+printf 'spring:\n  config.activate.on-profile: dev | !prod\n  modulith.events.completion-mode: delete\n' > src/main/resources/application.yml
+printf 'spring.config.activate.on-profile=postgres\nspring.task.scheduling.pool.size=2\nspring.threads.virtual.enabled=true\n' \
+  > src/main/resources/application-dev.properties
+printf 'spring.jpa.hibernate.ddl-auto=${DDL_AUTO:${SCHEMA:update}}\n' > src/main/resources/application-prod.properties
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>|' pom.xml
 printf 'package com.acme.shop.catalog;\n\nclass PriceFeed {\n    PriceFeed(org.springframework.web.client.RestClient.Builder builder) {}\n}\n' > src/main/java/com/acme/shop/catalog/PriceFeed.java
 expect_failures test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false -- \
-  "BuildSetupTests: the event publication registry keeps completed publications" 'event_publication table grows' \
-  "BuildSetupTests: two @Scheduled jobs on one scheduler thread, named" \
+  "BuildSetupTests: the event publication registry keeps completed publications, except in dev" 'event_publication table grows' \
+  "BuildSetupTests: a placeholder that lets Hibernate change the schema by default" \
+    'ddl-auto=..ddl_auto:..schema:update.. lets Hibernate change the schema' \
+  "BuildSetupTests: two @Scheduled jobs on one scheduler thread, except in dev, named" \
     '2 @Scheduled jobs \(Jobs.prices\(\), Jobs.stock\(\)\), and Boot runs them all on one scheduler thread' \
   "BuildSetupTests: a JVM per test class" 'maven-surefire-plugin reuseForks=false starts a new JVM for every test class' \
   "BuildSetupTests: H2 in the tests, PostgreSQL in production" 'the tests run on h2 while production runs postgresql' \
@@ -3207,15 +3216,22 @@ expect_failures test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=fa
     'spring-boot-starter-restclient is on the test classpath only'
 
 event_registry
-printf 'spring.modulith.events.completion-mode=delete\n' >> src/main/resources/application.properties
+# Production's own mode wins over the base one, and a profile named devops is not a dev profile.
+printf 'spring.modulith.events.completion-mode=update\n' | tee -a src/main/resources/application.properties \
+  > src/main/resources/application-dev.properties
+printf 'spring.modulith.events.completion-mode=delete\n' > src/main/resources/application-devops.properties
+mkdir -p src/main/resources/db/migration
+printf 'create table orders (id bigint primary key);\n' > src/main/resources/db/migration/V1__init.sql
+printf 'spring.jpa.hibernate.ddl-auto=${DDL_AUTO:validate}\nspring.jpa.generate-ddl=${GENERATE_DDL}\n' > src/main/resources/application-prod.properties
 jobs '@Scheduled(cron = "0 0 * * * *")'
 printf 'package com.acme.shop.orders;\n\nimport org.springframework.context.annotation.Bean;\nimport org.springframework.context.annotation.Configuration;\nimport org.springframework.scheduling.TaskScheduler;\nimport org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;\n\n@Configuration\nclass SchedulerConfig {\n    @Bean\n    TaskScheduler taskScheduler() {\n        return new ThreadPoolTaskScheduler();\n    }\n}\n' \
   > src/main/java/com/acme/shop/orders/SchedulerConfig.java
 surefire '<forkCount>2</forkCount><reuseForks>true</reuseForks>'
 # The seeded @IntegrationTest needs Boot's RestTestClient module, which exists only for tests.
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>|' pom.xml
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-flyway</artifactId></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>|' pom.xml
 expect_passes test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false -- \
-  "BuildSetupTests: completion-mode=delete removes completed publications" 'event_publication table grows' \
+  "BuildSetupTests: completion-mode=delete in a production profile removes completed publications" 'event_publication table grows' \
+  "BuildSetupTests: placeholders that leave the schema to the migrations" 'lets Hibernate change the schema' \
   "BuildSetupTests: the project's own TaskScheduler bean" 'one scheduler thread' \
   "BuildSetupTests: reused forks and an application that runs on H2" 'starts a new JVM|the tests run on h2' \
   "BuildSetupTests: Boot's test-only RestTestClient module in test scope" 'spring-boot-resttestclient is on the test classpath only' \
