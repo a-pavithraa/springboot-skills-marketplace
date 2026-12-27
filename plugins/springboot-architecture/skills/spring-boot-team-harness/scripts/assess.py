@@ -1486,8 +1486,11 @@ def failed_tests(target: Path, folders: list[Path] | None = None) -> set[str]:
 
 
 def passed_tests(target: Path) -> set[str]:
-    """Each test method that ran and didn't fail: a skipped or missing one shows nothing."""
-    return {test_name(case) for case in test_cases(target) if case.find("skipped") is None} - failed_tests(target)
+    """Each test method that ran and passed, every time: one with a skipped case, or that passed only on a retry, shows
+    nothing."""
+    cases = test_cases(target)
+    return {test_name(case) for case in cases} - {test_name(case) for case in cases for mark in case if mark.tag in (
+        "failure", "error", "skipped", "flakyFailure", "flakyError")}
 
 
 def test_times(target: Path) -> dict:
@@ -2303,9 +2306,11 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             failed = (report.get("test_contexts", {}).get("random_order") or {}).get("failed", [])
             passed = False
             lines += [f"FAIL {item_id} {item['rule']}: it fails in the default order now: {finding['detail'].split(' fails in ')[0]}"
-                      for finding in gone if finding["id"] in failed] or [
-                f"INCONCLUSIVE {item_id} {item['rule']}: nothing shows the tests ran and passed in that order; check again "
-                f"with --random-order {' or '.join(sorted(seeds))}"]
+                      for finding in gone if finding["id"] in failed]
+            if any(finding["id"] not in failed and not was_checked(report, finding) for finding in gone):
+                lines.append(
+                    f"INCONCLUSIVE {item_id} {item['rule']}: nothing shows the tests ran and passed in that order; check again "
+                    f"with --random-order {' or '.join(sorted(seeds))}")
             continue
         silenced = [finding for finding in gone if switched_off(finding, report, previous)]
         passed &= not silenced

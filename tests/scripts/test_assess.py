@@ -1837,7 +1837,7 @@ class RandomOrderTests(unittest.TestCase):
     def test_an_order_dependent_test_is_fixed_only_when_it_ran_and_passed_in_both_orders(self):
         write(self.root, {"pom.xml": "<project/>", "mvnw": "",
                           "src/test/java/com/acme/shop/orders/OrderTests.java": "class OrderTests {}\n"})
-        passes, fails, skipped = "", "<failure message='x'/>", "<skipped/>"
+        passes, fails, skipped, retried = "", "<failure message='x'/>", "<skipped/>", "<flakyFailure message='x'/>"
 
         def assessed(*outcomes: str | None) -> dict:
             left = list(outcomes)
@@ -1860,7 +1860,8 @@ class RandomOrderTests(unittest.TestCase):
         item = before["work_items"][0]["id"]
         for outcomes, start in (((passes, passes), "ok "), ((fails, fails), "FAIL"), ((fails, passes), "FAIL"),
                                 ((passes, fails), "FAIL"), ((skipped, skipped), "INCONCLUSIVE"),
-                                ((passes, skipped), "INCONCLUSIVE"), ((None, None), "INCONCLUSIVE")):
+                                ((passes, skipped), "INCONCLUSIVE"),
+                                ((passes, retried), "INCONCLUSIVE"), ((None, None), "INCONCLUSIVE")):
             with self.subTest(outcomes=outcomes):
                 now = assessed(*outcomes)
                 fixed, lines = assess.check(now, before, [item])
