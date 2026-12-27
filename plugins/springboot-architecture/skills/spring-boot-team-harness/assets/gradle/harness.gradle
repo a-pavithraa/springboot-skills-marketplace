@@ -56,9 +56,12 @@ tasks.named("compileJava") {
         option("NullAway:JSpecifyMode", "true")
     }
 }
-// Tests routinely dereference response bodies, so NullAway checks main code only.
-tasks.named("compileTestJava") {
-    options.errorprone.enabled = false
+// Tests routinely dereference response bodies, so NullAway checks main code only. The plugin puts Error Prone on every
+// source set, such as one of generated API classes, where NullAway without the options above stops the compiler.
+tasks.withType(JavaCompile).configureEach {
+    if (name != "compileJava") {
+        options.errorprone.enabled = false
+    }
 }
 // nullaway:end
 
@@ -149,7 +152,8 @@ tasks.register("harnessCheck", Test) {
     }
 }
 
-// Only baseline.py passes -Pharness.record=true: it records today's violations as accepted.
+// Only the harness's scripts pass -Pharness.record: true records today's violations as accepted, false only checks.
+def harnessRun = providers.gradleProperty("harness.record").present
 def recordViolations = providers.gradleProperty("harness.record").map { it == "true" }.orElse(false)
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
@@ -172,15 +176,22 @@ tasks.withType(Test).configureEach {
             }
         }
     }
+    if (harnessRun || name == "harnessCheck") {
+        // The scripts and the Stop hook need what every rule finds, also in a build that stops at the first failure.
+        doFirst { failFast = false }
+    }
     if (recordViolations.get()) {
         systemProperty "archunit.freeze.store.default.allowStoreCreation", "true"
         systemProperty "modulith.store.record", "true"
         systemProperty "harness.store.record", "true"
-        // One rule at a time, since the records share an index. As JVM arguments and in doFirst, so that the report of
-        // the test forks above still shows the project's own settings.
+        // One rule at a time, since the records share an index. In an argument provider and in doFirst, so that the
+        // report of the test forks above still shows the project's own settings: Gradle turns a -D in jvmArgs into a
+        // system property of the task.
         doFirst { maxParallelForks = 1 }
-        jvmArgs "-Djunit.jupiter.execution.parallel.mode.default=same_thread",
-                "-Djunit.jupiter.execution.parallel.mode.classes.default=same_thread"
+        jvmArgumentProviders.add({
+            ["-Djunit.jupiter.execution.parallel.mode.default=same_thread",
+             "-Djunit.jupiter.execution.parallel.mode.classes.default=same_thread"]
+        } as CommandLineArgumentProvider)
     }
     // The failure messages say how to fix each rule, so they must reach the console, also under -q.
     testLogging {

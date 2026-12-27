@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -62,7 +63,7 @@ class ModuleBoundariesTests {
             return;
         }
         if (level == RuleChoices.Level.ERROR) {
-            assertThat(violations.values()).as("module-boundary violations").isEmpty();
+            assertThat(violations.values()).as("module-boundary violations%s", cycleAdvice(violations.values())).isEmpty();
             return;
         }
         var unrecorded = violations.entrySet().stream()
@@ -70,9 +71,14 @@ class ModuleBoundariesTests {
                 .map(Map.Entry::getValue)
                 .toList();
         assertThat(unrecorded)
-                .as("%d module-boundary violations are new (%d older ones are recorded in %s)",
-                        unrecorded.size(), stillPresent.size(), STORE_PATH)
+                .as("%d module-boundary violations are new (%d older ones are recorded in %s)%s",
+                        unrecorded.size(), stillPresent.size(), STORE_PATH, cycleAdvice(unrecorded))
                 .isEmpty();
+    }
+
+    /** Said once, since a tangled codebase has dozens of cycles. */
+    private static String cycleAdvice(Collection<String> violations) {
+        return violations.stream().noneMatch(violation -> violation.startsWith(CYCLE)) ? "" : BREAK_A_CYCLE;
     }
 
     /**
@@ -88,6 +94,13 @@ class ModuleBoundariesTests {
         namedInterfacesThatExposeLayers(modules).forEach((key, message) -> found.putIfAbsent(key, message));
         return found;
     }
+
+    private static final String CYCLE = "Cycle detected:";
+
+    private static final String BREAK_A_CYCLE = ". To break a cycle, pick one dependency in it to remove. An event can replace a call "
+            + "that needs no answer. Its listener depends on the module that declares it, so declare it in a module that "
+            + "doesn't lead back to the listener's, or in the listener's own, as an interface the publisher's record "
+            + "implements";
 
     private static final Set<String> LAYER_NAMES = Set.of("service", "services", "dto", "dtos", "model", "models",
             "domain", "repository", "repositories", "controller", "controllers", "web", "impl", "internal", "util",
@@ -306,7 +319,7 @@ class ModuleBoundariesTests {
         private static final Pattern DEPENDENCY = Pattern.compile("^Module '([^']+)' depends on module '([^']+)' via ");
 
         static String of(String message) {
-            if (message.startsWith("Cycle detected:")) {
+            if (message.startsWith(CYCLE)) {
                 var path = message.lines().takeWhile(line -> !line.matches("\\s*1\\. .*")).collect(Collectors.joining(" "));
                 var slices = new TreeSet<String>();
                 CYCLE_SLICE.matcher(path).results().forEach(slice -> slices.add(slice.group(1)));

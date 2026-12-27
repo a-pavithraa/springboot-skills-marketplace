@@ -625,6 +625,19 @@ def boot_version_of(declared: str, gradle: bool) -> str:
     return "" if "$" in version else version
 
 
+def modulith_pin(poms: str) -> str:
+    """The Spring Modulith version these poms import where the harness can't raise it, or "". It raises the property
+    spring-modulith.version; on Gradle its own newer test platform wins."""
+    poms = re.sub(r"<!--.*?-->", "", poms, flags=re.S)
+    managed = next((block for block in re.findall(r"<dependency>(.*?)</dependency>", poms, re.S)
+                    if "<artifactId>spring-modulith-bom</artifactId>" in block), "")
+    version = pom_value(managed, r"<version>([^<]+)</version>", "").strip()
+    if prop := re.fullmatch(r"\$\{([\w.-]+)\}", version):
+        version = "" if prop[1] == "spring-modulith.version" else pom_value(
+            poms, rf"<{re.escape(prop[1])}>([^<$]+)</{re.escape(prop[1])}>", "")
+    return "" if "$" in version else version
+
+
 def version_key(version: str) -> tuple[int, ...]:
     return tuple(int(number) for number in re.findall(r"\d+", version.split("-")[0]))
 
@@ -695,10 +708,14 @@ def repository_root(project: Path) -> Path:
     return root if project.is_relative_to(root) else project
 
 
+# @Modulith is Spring Modulith's @SpringBootApplication. A line that has a * or / before it is a comment.
+APPLICATION = re.compile(r"(?m)^[^*/\n]*@(?:[\w.]+\.)?(?:SpringBootApplication|Modulith)\b")
+
+
 def find_application(project: Path) -> tuple[str, str]:
     for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
         text = source.read_text(encoding="utf-8", errors="replace")
-        if "@SpringBootApplication" in text:
+        if APPLICATION.search(text):
             package = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.M)
             if package:
                 return package.group(1), source.stem
@@ -731,7 +748,7 @@ def no_application(project: Path) -> str:
     """Why a project without an application can't take the harness, and which of its modules can."""
     modules = modules_of(maven_model(project / "pom.xml"))
     if not modules:
-        return "ERROR: no @SpringBootApplication class under src/main/java."
+        return "ERROR: no @SpringBootApplication or @Modulith class under src/main/java."
     able = [module for module in modules if find_application(project / module)[0]]
     unable = [module for module in modules if module not in able]
     if not able:
@@ -1714,8 +1731,12 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                             for key in changes.lock))
         kept += [] if modules else ["--no-modules"]
     if modules and not app_class:
-        sys.exit("ERROR: no @SpringBootApplication class under src/main/java, and the module boundary test starts "
+        sys.exit("ERROR: no @SpringBootApplication or @Modulith class under src/main/java, and the module boundary test starts "
                  "from it. Add one, or rerun with --no-modules.")
+    older = modulith_pin("\n".join(with_parents(project))) if modules and not gradle else ""
+    if older and version_key(older) < (1, 4):
+        sys.exit(f"ERROR: the build uses Spring Modulith {older}, and the module boundary test needs 1.4 or later. Raise "
+                 "spring-modulith-bom, or rerun with --no-modules.")
     if observability is None:
         observability = chosen.get("observability", (project / "docs" / "observability.md").exists())
     parallel = parallel_tests if parallel_tests is not None else chosen.get("parallel-tests", False)

@@ -2799,6 +2799,22 @@ else fail "ModuleBoundariesTests: an allowed dependency used only through a cons
 perl -pi -e 's|com\.acme\.shop\.catalog\.Catalog\.CURRENCY|"EUR"|' src/main/java/com/acme/shop/billing/Invoices.java
 expect_failure "ModuleBoundariesTests: an allowed dependency nothing uses" "allows a dependency on 'catalog' that no code uses" \
   test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
+# orders depends on catalog. An event of its own that catalog listens to closes the cycle; one catalog declares doesn't.
+stock_listener() {  # the event's import, the event
+  printf 'package com.acme.shop.catalog;\n\n%bimport org.springframework.context.event.EventListener;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass Stock {\n    @EventListener\n    void on(%s event) {}\n}\n' "$1" "$2" \
+    > src/main/java/com/acme/shop/catalog/Stock.java
+}
+stock_listener 'import com.acme.shop.orders.OrderPlaced;\n' OrderPlaced
+printf 'package com.acme.shop.orders;\n\npublic record OrderPlaced(String sku) {}\n' > src/main/java/com/acme/shop/orders/OrderPlaced.java
+expect_failure "ModuleBoundariesTests: an event that closes a cycle, and who should declare it" \
+  "To break a cycle, pick one dependency in it to remove" \
+  test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false
+stock_listener '' StockTaken
+printf 'package com.acme.shop.catalog;\n\npublic interface StockTaken {\n    String sku();\n}\n' > src/main/java/com/acme/shop/catalog/StockTaken.java
+printf 'package com.acme.shop.orders;\n\nimport com.acme.shop.catalog.StockTaken;\n\npublic record OrderPlaced(String sku) implements StockTaken {}\n' \
+  > src/main/java/com/acme/shop/orders/OrderPlaced.java
+expect_passes test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "ModuleBoundariesTests: an event the listener's module declares" 'Cycle detected'
 
 perl -0pi -e 's|(\n\}\s*)$|\n    public int size() {\n        return prices.size();\n    }$1|' src/main/java/com/acme/shop/catalog/Catalog.java
 printf 'package com.acme.shop;\n\nclass CatalogSizeTests {\n    @org.junit.jupiter.api.Test\n    void counts() {\n        new com.acme.shop.catalog.Catalog().size();\n    }\n}\n' > src/test/java/com/acme/shop/CatalogSizeTests.java
@@ -3227,8 +3243,9 @@ jobs '@Scheduled(cron = "0 0 * * * *")'
 printf 'package com.acme.shop.orders;\n\nimport org.springframework.context.annotation.Bean;\nimport org.springframework.context.annotation.Configuration;\nimport org.springframework.scheduling.TaskScheduler;\nimport org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;\n\n@Configuration\nclass SchedulerConfig {\n    @Bean\n    TaskScheduler taskScheduler() {\n        return new ThreadPoolTaskScheduler();\n    }\n}\n' \
   > src/main/java/com/acme/shop/orders/SchedulerConfig.java
 surefire '<forkCount>2</forkCount><reuseForks>true</reuseForks>'
+printf 'package com.acme.shop.catalog;\n\nclass PriceFeed {\n    PriceFeed(org.springframework.web.reactive.function.client.WebClient.Builder builder) {}\n}\n' > src/main/java/com/acme/shop/catalog/PriceFeed.java
 # The seeded @IntegrationTest needs Boot's RestTestClient module, which exists only for tests.
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-flyway</artifactId></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>|' pom.xml
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-flyway</artifactId></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webflux</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webclient</artifactId></dependency>|' pom.xml
 expect_passes test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "BuildSetupTests: completion-mode=delete in a production profile removes completed publications" 'event_publication table grows' \
   "BuildSetupTests: placeholders that leave the schema to the migrations" 'lets Hibernate change the schema' \
@@ -3236,7 +3253,9 @@ expect_passes test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=fals
   "BuildSetupTests: reused forks and an application that runs on H2" 'starts a new JVM|the tests run on h2' \
   "BuildSetupTests: Boot's test-only RestTestClient module in test scope" 'spring-boot-resttestclient is on the test classpath only' \
   "BuildSetupTests: a test-only HTTP client the application doesn't use is allowed" \
-    'spring-boot-starter-restclient is on the test classpath only'
+    'spring-boot-starter-restclient is on the test classpath only' \
+  "BuildSetupTests: WebFlux in the tests alone, for WebTestClient, is allowed" \
+    'spring-boot-starter-webflux is on the test classpath only'
 # build-setup test block end
 
 printf 'server.port=8080\nmanagement.server.port=8080\nmanagement.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties

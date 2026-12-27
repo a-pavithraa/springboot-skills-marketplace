@@ -59,7 +59,7 @@ HARNESS_STORE = "src/test/resources/harness_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
-                           RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of,
+                           RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of, find_application,
                            formatter, gradle_declared, gradle_formatter, gradle_nullaway_mode, GRADLE_SCRIPT, installed_rule_areas, last_install_options, maven_boot_version, no_application,
                            nullaway_mode, nullaway_stays_out, repository_root, rule_area, runs_nullaway)
 import jev  # noqa: E402
@@ -89,8 +89,9 @@ FIXED_RULES = {
                  "error sits outside a method), so it is skipped until someone annotates it with @Nullable and "
                  "handles the null; the rest of the class and new code are checked from the start."),
     "ModuleBoundariesTests.cycle": ("Modules depend on each other in a cycle", "Neither module can change, be tested "
-                                    "or be extracted without the other. Break the cycle with an event, or move the "
-                                    "shared type to the module both need."),
+                                    "or be extracted without the other. Replace a call that needs no answer with an "
+                                    "event, declared where it doesn't close the cycle again, or move the shared type "
+                                    "to a module that depends on none of them."),
     "ModuleBoundariesTests.dependency": ("A module uses one it isn't allowed to", "allowedDependencies in "
                                          "package-info.java lists which modules each may use, and this crosses a "
                                          "boundary nobody agreed to. Go through the published API or an event, or "
@@ -358,13 +359,7 @@ def finding_id(*parts: str) -> str:
 
 
 def base_package(project: Path) -> str:
-    for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
-        text = source.read_text(encoding="utf-8", errors="replace")
-        if "@SpringBootApplication" in text:
-            package = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.M)
-            if package:
-                return package.group(1)
-    sys.exit(no_application(project))
+    return find_application(project)[0] or sys.exit(no_application(project))
 
 
 CONTAINER_PACKAGES = {"modules", "module", "features", "domains", "domain", "components"}
@@ -1298,12 +1293,12 @@ def run_build_setup(target: Path) -> tuple[int, str]:
     shutil.rmtree(target / HARNESS_STORE, ignore_errors=True)
     if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
         command = [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun",
-                   *(argument for name in BUILD_TESTS for argument in ("--tests", f"*.{name}"))]
+                   "-Pharness.record=false", *(argument for name in BUILD_TESTS for argument in ("--tests", f"*.{name}"))]
     else:
         command = [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "test",
                    "-Dtest=" + ",".join(BUILD_TESTS),
-                   "-Dsurefire.failIfNoSpecifiedTests=false", "-Dspotless.check.skip=true",
-                   "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
+                   "-Dsurefire.failIfNoSpecifiedTests=false", "-Dsurefire.skipAfterFailureCount=0",
+                   "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
     # Like baseline.py, with Error Prone's other checks off: their errors would stop the compile before the tests run.
     with nullaway_only(target):
         done = run(command, target)
@@ -1380,17 +1375,25 @@ def uses_containers(target: Path) -> bool:
                and source.suffix in (".java", ".kt", ".properties", ".yml", ".yaml"))
 
 
+EVERY_TEST = "allprojects { tasks.withType(Test).configureEach { doFirst { failFast = false } } }\n"
+
+
 def suite_command(target: Path) -> list[str]:
     """The build command that runs every test: Failsafe's run only from verify. A failed test doesn't stop it, so the
     classes and modules after it are counted too."""
     if any((target / name).exists() for name in ("build.gradle", "build.gradle.kts")):
-        return [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue"]
+        init = target / ".gradle" / "every-test.gradle"
+        init.parent.mkdir(exist_ok=True)
+        init.write_text(EVERY_TEST, encoding="utf-8")
+        return [str(target / ("gradlew.bat" if os.name == "nt" else "gradlew")), "test", "--rerun", "--continue",
+                "--init-script", str(init)]
     failsafe = any("<artifactId>maven-failsafe-plugin</artifactId>" in BUILD_COMMENT[".xml"].sub(
         "", pom.read_text(encoding="utf-8", errors="replace"))
         for pom in target.rglob("pom.xml") if "target" not in pom.relative_to(target).parts)
     return [str(target / ("mvnw.cmd" if os.name == "nt" else "mvnw")), "-B", "verify" if failsafe else "test",
-            "-Dmaven.test.failure.ignore=true", "-Djacoco.haltOnFailure=false", "-Dspotless.check.skip=true", "-Dspring-javaformat.skip=true",
-            "-Dformatter.skip=true"]
+            "-Dmaven.test.failure.ignore=true", "-Dsurefire.skipAfterFailureCount=0",
+            "-Dfailsafe.skipAfterFailureCount=0", "-Djacoco.haltOnFailure=false", "-Dspotless.check.skip=true",
+            "-Dspring-javaformat.skip=true", "-Dformatter.skip=true"]
 
 
 def left_out(target: Path) -> list[str]:
@@ -1578,9 +1581,11 @@ def nullaway_preview(target: Path) -> dict | None:
         return None
 
 
-# An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too.
+# The event a test publishes: OrderPlaced in publish(new Orders.OrderPlaced(
+PUBLISHED = re.compile(r"\.publish\w*\s*\(\s*(?:\(\)\s*->\s*)?new\s+(?:\w+\.)*(\w+)")
+# An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too, as is a Modulith Scenario's wait.
 ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|should\w*|StepVerifier|await)\s*\(|"
-                     r"\.check\s*\(")
+                     r"\.check\s*\(|\bassert\s+[^\s(]|\.(?:andWaitForStateChange|andVerify\w*|toArrive\w*|notToArrive\w*)\s*\(")
 EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
 # Between a method's parentheses, with an annotation's own: @Header(KafkaHeaders.RECEIVED_KEY) String key.
@@ -1807,12 +1812,16 @@ def parameter_types(code: str) -> str:
 def async_signals(project: Path, base: str) -> list[dict]:
     """A finding for each method that runs later (on another thread, a schedule or a broker's delivery) in a class no
     test refers to once comments, strings and imports are left out. It starts a review: a workflow test can prove the
-    outcome without naming the class, and a test that names it can prove nothing."""
+    outcome without naming the class, and a test that names it can prove nothing. A Scenario test of the listener's
+    module that publishes its event counts: it waits for what the listener does."""
     tests = project / "src" / "test" / "java"
-    words = set()
+    words, published = set(), defaultdict(set)
     for source in (tests.rglob("*.java") if tests.is_dir() else []):
         code = JAVA_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
-        words |= set(re.findall(r"\w+", re.sub(r"^\s*import\s[^;]*;", " ", code, flags=re.M)))
+        named = set(re.findall(r"\w+", re.sub(r"^\s*import\s[^;]*;", " ", code, flags=re.M)))
+        words |= named
+        if "Scenario" in named:
+            published[module_of_path(source, project, base)] |= set(PUBLISHED.findall(code))
     findings = []
     for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
         module = module_of_path(source, project, base)
@@ -1828,6 +1837,9 @@ def async_signals(project: Path, base: str) -> list[dict]:
                 runs.setdefault((method.start(1), method.group(1), parameter_types(code[method.end(1):])), []).append("@" + match.group(1))
         names = Counter(name for _, name, _ in runs)
         for (at, name, types), annotations in runs.items():
+            if types[1:-1].rpartition(".")[2] in published[module] and any(
+                    annotation.endswith(("EventListener", "ApplicationModuleListener")) for annotation in annotations):
+                continue
             found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
                            f"{source.stem}.{name}{types} runs {annotations[0]}")
             # The id stays the first annotation's, and names the types only to tell overloads apart, so conclusions and
