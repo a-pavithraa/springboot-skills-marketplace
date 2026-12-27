@@ -191,10 +191,14 @@ JAVA
 cat > src/main/java/com/acme/shop/orders/Tracking.java <<'JAVA'
 package com.acme.shop.orders;
 
+import java.net.URI;
+import java.net.http.HttpRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.service.annotation.PostExchange;
 
 @Service
 @Transactional
@@ -216,6 +220,20 @@ public class Tracking {
 
     public void stop(Dispatch dispatch) {
         dispatch.send();
+    }
+
+    public void open(Parcels parcels) {
+        parcels.create();
+    }
+
+    public String explain(RestClientResponseException answer) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("https://carrier.example.com")).build();
+        return request.uri() + answer.getResponseBodyAsString();
+    }
+
+    interface Parcels {
+        @PostExchange("/parcels")
+        void create();
     }
 }
 JAVA
@@ -553,7 +571,9 @@ if grep "Shipping.resend(" out.log | grep -qF "RestClient"; then fail "CodeRules
 else pass "CodeRulesTests: a remote call before the TransactionTemplate passes"; fi
 if grep -qE "Tracking\.(follow|locate)\(" out.log; then fail "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method was rejected"
 else pass "CodeRulesTests: a remote call in a NOT_SUPPORTED or NEVER method passes, on a @Transactional class too"; fi
-for inside in confirm stop; do
+if grep -qF "Tracking.explain(" out.log; then fail "CodeRulesTests: building a request or reading an exception in a transaction was rejected"
+else pass "CodeRulesTests: building a request and reading an exception in a transaction pass"; fi
+for inside in confirm stop open; do
   if grep -qF "Tracking.$inside(" out.log; then pass "CodeRulesTests: Tracking.$inside makes a remote call inside a transaction"
   else fail "CodeRulesTests: Tracking.$inside's remote call was not reported"; fi
 done

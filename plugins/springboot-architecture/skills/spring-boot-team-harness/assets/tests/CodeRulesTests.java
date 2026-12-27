@@ -2018,15 +2018,9 @@ class CodeRulesTests {
         return declared.isMetaAnnotatedWith("org.springframework.scheduling.annotation.Async");
     }
 
-    /** The client packages also hold requests, builders and exceptions, which send nothing. */
     private static boolean waitsForAnotherSystem(JavaMethodCall call) {
         JavaClass owner = call.getTargetOwner();
-        if (Set.of("builder", "create", "close").contains(call.getName()) || owner.getSimpleName().endsWith("Builder")
-                || owner.isAssignableTo(Throwable.class)
-                || (owner.getPackageName().equals("java.net.http") && !call.getName().equals("send"))) {
-            return false;
-        }
-        return remote(call)
+        return (remote(call) && !call.getName().equals("sendAsync"))
                 || owner.isMetaAnnotatedWith("org.springframework.cloud.openfeign.FeignClient")
                 || WAITING_CLIENTS.entrySet().stream().anyMatch(client -> owner.isAssignableTo(client.getKey())
                         && client.getValue().matcher(call.getName()).matches());
@@ -2078,13 +2072,23 @@ class CodeRulesTests {
     /** A call on Spring's or the JDK's HTTP clients, an HTTP interface, or an AWS SDK client. */
     private static boolean remote(JavaMethodCall call) {
         JavaClass owner = call.getTargetOwner();
-        return REMOTE_CLIENT_PACKAGES.contains(owner.getPackageName())
-                || owner.isAssignableTo("software.amazon.awssdk.core.SdkClient")
+        return ((REMOTE_CLIENT_PACKAGES.contains(owner.getPackageName())
+                                || owner.isAssignableTo("software.amazon.awssdk.core.SdkClient"))
+                        && maySend(call))
                 || owner.isMetaAnnotatedWith("org.springframework.web.service.annotation.HttpExchange")
                 || call.getTarget().resolveMember()
                         .filter(target -> target.isMetaAnnotatedWith(
                                 "org.springframework.web.service.annotation.HttpExchange"))
                         .isPresent();
+    }
+
+    /** The clients' packages also hold requests, builders and exceptions, and making or closing a client sends nothing. */
+    private static boolean maySend(JavaMethodCall call) {
+        JavaClass owner = call.getTargetOwner();
+        return !Set.of("builder", "create", "close").contains(call.getName())
+                && !owner.getSimpleName().endsWith("Builder")
+                && !owner.isAssignableTo(Throwable.class)
+                && (!owner.getPackageName().equals("java.net.http") || call.getName().startsWith("send"));
     }
 
     private static Set<JavaMethod> remoteCallers() {
