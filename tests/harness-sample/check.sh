@@ -3450,7 +3450,7 @@ if (
   cd "$strict" && git init -q
   perl -0pi -e 's|(<plugins>\n)|$1      <plugin>\n        <groupId>org.apache.maven.plugins</groupId>\n        <artifactId>maven-compiler-plugin</artifactId>\n        <configuration>\n          <failOnWarning>true</failOnWarning>\n        </configuration>\n      </plugin>\n|' pom.xml
   grep -q failOnWarning pom.xml
-  printf 'package com.acme.shop.orders;\n\nclass Sizes {\n    static int size(String text) {\n        int unused = 3;\n        return text.length();\n    }\n}\n' \
+  printf 'package com.acme.shop.orders;\n\nclass Sizes {\n    static int size(String text) {\n        int spare = 3;\n        return text.length();\n    }\n}\n' \
     > src/main/java/com/acme/shop/orders/Sizes.java
   ./mvnw -B -q compile && python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" && python3 "$HARNESS/baseline.py" . \
     && ./mvnw -B -q clean compile

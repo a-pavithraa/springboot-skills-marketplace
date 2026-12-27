@@ -809,10 +809,13 @@ def main():
                          "commit.", output))
     ran_file.parent.mkdir(exist_ok=True)
     ran_file.write_text("".join(rule + "\n" for rule in sorted(ran)), encoding="utf-8")
-    if listed:
-        print(f"Then run this again: it checks that {verify} runs the rules once Error Prone's errors are fixed.")
-    elif not args.keep_partial and (problem := not_enforced(project, ran)):
-        sys.exit(problem)
+    if not args.keep_partial:
+        # The errors listed above would stop the compile, and say nothing about which tests the build picks.
+        with nullaway_only(project) if listed else contextlib.nullcontext():
+            problem = not_enforced(project, ran)
+        touch(listed)
+        if problem:
+            sys.exit(problem)
     print(f"\nNext: {verify}, then commit the marked classes, archunit_store, harness_store, modulith_store and "
           "harness-rules.properties.")
 

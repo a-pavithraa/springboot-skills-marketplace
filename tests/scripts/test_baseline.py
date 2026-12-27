@@ -397,6 +397,15 @@ class AdoptionTests(unittest.TestCase):
         self.left_out = set()
         self.assertTrue(self.baseline()[0])
 
+    def test_error_prones_errors_dont_hide_that_the_build_leaves_the_rules_out(self):
+        bug = f"[ERROR] {self.project / 'src/main/java/A.java'}:[11,9] [BoxedPrimitiveEquality] Comparison using reference equality\n"
+        self.compile = [(1, bug), (0, "")]
+        self.left_out = {"CodeRulesTests"}
+        passed, printed = self.baseline()
+        self.assertIn("Not recorded (fix these before the build compiles): Error Prone", printed)
+        self.assertFalse(passed)
+        self.assertIn("./mvnw verify doesn't run CodeRulesTests", printed)
+
     def test_a_build_that_fails_with_the_harness_in_it_stops(self):
         self.own_build = (1, "error: warnings found and -Werror specified")
         passed, printed = self.baseline()

@@ -158,6 +158,17 @@ class ApplyHarnessTests(unittest.TestCase):
             pom = (root / "pom.xml").read_text(encoding="utf-8")
             self.assertEqual(expected, "-Xplugin:ErrorProne -XepDisableAllWarnings " in pom, setting)
 
+    def test_a_rerun_switches_the_warnings_off_once_the_build_fails_on_them(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--nullaway", "all")
+        pom = root / "pom.xml"
+        pom.write_text(pom.read_text(encoding="utf-8").replace("</project>", "  <profiles><profile><id>ci</id><properties>"
+                       "<maven.compiler.failOnWarning>true</maven.compiler.failOnWarning></properties></profile></profiles>\n"
+                       "</project>"), encoding="utf-8")
+        for _ in range(2):
+            self.assertEqual(self.run_script(root).returncode, 0)
+            self.assertEqual(1, pom.read_text(encoding="utf-8").count("-XepDisableAllWarnings"))
+
     def run_script(self, root: Path, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(SCRIPT), str(root), *args], capture_output=True, text=True,
                               encoding="utf-8")

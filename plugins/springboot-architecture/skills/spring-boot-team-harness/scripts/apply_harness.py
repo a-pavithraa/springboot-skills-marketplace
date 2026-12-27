@@ -453,6 +453,10 @@ def fails_on_warnings(pom: str) -> bool:
         for plugin in re.findall(r"<plugin>.*?</plugin>", bare, re.S))
 
 
+def with_warnings_off(plugins: str) -> str:
+    return re.sub(r"-Xplugin:ErrorProne (?!-XepDisableAllWarnings )", "-Xplugin:ErrorProne -XepDisableAllWarnings ", plugins)
+
+
 def compiler_plugin_managed(pom: str) -> str:
     """Move the project's maven-compiler-plugin from <build><plugins> to <pluginManagement>. The harness's plugin
     block appends its compiler arguments and processor paths to it there (combine.children="append"), so MapStruct
@@ -523,14 +527,16 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
     pom = HARNESS_PLUGINS.sub(lambda block: NULLAWAY_OPTION.sub(lambda _: nullaway_scope(nullaway), block.group(0),
                                                                 count=1), pom)
 
+    if fails_on_warnings(pom):
+        # The checks that fail the build stay on; Error Prone's warnings would fail it too.
+        pom = HARNESS_PLUGINS.sub(lambda block: with_warnings_off(block.group(0)), pom)
+
     fragments = {name: (ASSETS / "pom" / f"{name}.xml").read_text(encoding="utf-8")
                  .replace("{{NULLAWAY_SCOPE}}", nullaway_scope(nullaway)).replace("{{BASE_PACKAGE}}", base_package)
                  for name in ("properties", "dependencies", "modules-dependencies", "managed-dependencies", "plugins",
                               "rules-dependencies", "observability-dependencies")}
     if fails_on_warnings(pom):
-        # The checks that fail the build stay on; Error Prone's warnings would fail it too.
-        fragments["plugins"] = fragments["plugins"].replace("-Xplugin:ErrorProne ",
-                                                            "-Xplugin:ErrorProne -XepDisableAllWarnings ")
+        fragments["plugins"] = with_warnings_off(fragments["plugins"])
     if not jspecify:
         fragments["properties"] = re.sub(r".*jspecify\.version.*\n", "", fragments["properties"])
     if not modules:
