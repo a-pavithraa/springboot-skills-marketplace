@@ -60,11 +60,11 @@ RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
 from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
                            RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of,
-                           formatter, gradle_declared, gradle_formatter, installed_rule_areas, last_install_options, maven_boot_version, no_application,
-                           nullaway_stays_out, repository_root, rule_area, runs_nullaway)
+                           formatter, gradle_declared, gradle_formatter, gradle_nullaway_mode, GRADLE_SCRIPT, installed_rule_areas, last_install_options, maven_boot_version, no_application,
+                           nullaway_mode, nullaway_stays_out, repository_root, rule_area, runs_nullaway)
 import jev  # noqa: E402
 from baseline import (ARCHUNIT_STORE, BOUNDARY_RULE, CHOICE, EMAIL_IN_LOGS, NEVER_RECORDED, RULE_CHOICES, RULES_RAN,  # noqa: E402
-                      TRADE_OFFS, build_folder, declared_rules, masked, nullaway_only, rule_names, rules_run, test_reports)
+                      TRADE_OFFS, build_folder, declared_rules, java_code, masked, nullaway_only, rule_names, rules_run, test_reports)
 
 AREAS = (*INSTALLABLE, "comments")
 # The harness's own tests, timed apart: a suite measured before it was installed didn't run them.
@@ -2260,7 +2260,7 @@ def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
     """Per source file, how many marks switch a compiler check off: @NullUnmarked for NullAway, and each name in a
     @SuppressWarnings."""
     found = {}
-    for source in (project / "src").rglob("*.java"):
+    for source in filter(Path.is_file, (project / "src").rglob("*.java")):
         text = JAVA_COMMENT.sub(lambda part: "" if part[0].startswith("/") else part[0],
                                 source.read_text(encoding="utf-8", errors="replace"))
         marks = Counter(name for listed in re.findall(r"@SuppressWarnings\s*\(([^)]*)\)", text)
@@ -2271,6 +2271,24 @@ def silenced_checks(project: Path) -> dict[str, dict[str, int]]:
     return found
 
 
+def null_marked(project: Path) -> list[str] | None:
+    """The @NullMarked files when the project's build has NullAway check only those; None when it checks everything, as
+    the assessment does where the build has no NullAway."""
+    tool, build_file = build_of(project)
+    script = project / GRADLE_SCRIPT
+    marked = (gradle_nullaway_mode(script.read_text(encoding="utf-8")) if script.is_file() else "all") if tool == "gradle" \
+        else nullaway_mode(build_file.read_text(encoding="utf-8"))
+    return None if marked == "all" else sorted(
+        source.relative_to(project).as_posix() for source in filter(Path.is_file, (project / "src").rglob("*.java"))
+        if re.search(r"@(?:[\w.]+\.)?NullMarked\b", java_code(source.read_text(encoding="utf-8", errors="replace"))))
+
+
+def file_and_package(finding: dict) -> tuple[str, ...]:
+    """The file a compiler finding is in, and the package-info.java beside it, where a mark covers it too."""
+    path = re.match(r"(.+?\.java)\b", finding["detail"])
+    return (path[1], path[1].rpartition("/")[0] + "/package-info.java") if path else ()
+
+
 def was_checked(report: dict, finding: dict) -> bool:
     """Whether this report could have held the finding. A report from before a list existed vouches only for the rules
     it has findings under."""
@@ -2278,8 +2296,13 @@ def was_checked(report: dict, finding: dict) -> bool:
     if finding.get("by") and finding["by"] not in report.get("detectors", []):
         return False
     gate = rule.split(".")[0]
+    if gate == "NullAway" and report.get("null_marked") is not None and not (
+            set(file_and_package(finding)) & set(report["null_marked"])):
+        return False
     if gate in HARNESS_TESTS | {"NullAway", "ErrorProne"}:
-        return not report["build_note"] and bool({gate, rule} & set(report.get("gates_run", known)))
+        # gates_run lists a rule only once its test finished, but the compiler's checks whenever the build has them.
+        finished = gate in HARNESS_TESTS or not report["build_note"]
+        return finished and bool({gate, rule} & set(report.get("gates_run", known)))
     if rule == "test-depends-on-order":
         # Another order proves nothing about a test that failed in this one.
         seed = re.search(r"\(seed (\d+)\)", finding["detail"])
@@ -2298,9 +2321,10 @@ def without_place(finding: dict) -> tuple[str, str]:
 NOT_IN_BUILD = "not in the build"
 
 
-def progress(report: dict, previous: dict) -> dict:
+def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
     """What changed since an earlier report. A finding that is gone counts as fixed only when its check ran again and
-    nothing in the code switches that check off."""
+    nothing in the code switches that check off. It moved only when its old file isn't among files, the assessed
+    commit's."""
     before = {finding["id"]: finding for finding in previous["findings"]}
     now = {finding["id"]: finding for finding in report["findings"]}
     came = defaultdict(list)
@@ -2308,20 +2332,24 @@ def progress(report: dict, previous: dict) -> dict:
         if name not in before:
             came[without_place(finding)].append(finding)
     marks, old_marks = report.get("silenced", {}), previous.get("silenced", {})
+    there = {re.sub(r"^.*?src/\w+/\w+/", "", path) for path in files}
+
+    def still_has_its_file(finding: dict) -> bool:
+        path = file_and_package(finding)
+        named = re.search(r"\b(?:[a-z_]\w*\.)+[A-Z]\w*", finding["detail"])
+        return (re.sub(r"^.*?src/\w+/\w+/", "", path[0]) if path and "/" in path[0]
+                else named[0].replace(".", "/") + ".java" if named else "") in there
 
     def switched_off(finding: dict) -> bool:
         check = finding["rule"].removeprefix("ErrorProne.")
-        path = re.match(r"(.+?\.java)\b", finding["detail"])
-        if finding["rule"] != "NullAway" and check == finding["rule"] or not path:
-            return False
-        return any(marks.get(name, {}).get(check, 0) > old_marks.get(name, {}).get(check, 0)
-                   for name in (path[1], path[1].rpartition("/")[0] + "/package-info.java"))
+        return (finding["rule"] == "NullAway" or check != finding["rule"]) and any(
+            marks.get(name, {}).get(check, 0) > old_marks.get(name, {}).get(check, 0) for name in file_and_package(finding))
 
     gone, moved = defaultdict(list), 0
     for name, finding in before.items():
         if name in now:
             continue
-        if came[without_place(finding)]:
+        if came[without_place(finding)] and not still_has_its_file(finding):
             came[without_place(finding)].pop()
             moved += 1
         else:
@@ -2348,18 +2376,17 @@ def progress(report: dict, previous: dict) -> dict:
     old_rows = {row["rule"]: row for row in previous.get("rules", [])}
     rows = [(old_rows[row["rule"]], row) for row in report.get("rules", []) if row["rule"] in old_rows]
     levels = [(row, level(previous, old), level(report, row)) for old, row in rows]
-    recorded = [{"rule": row["rule"], "count": (row["recorded"] or 0) - (old["recorded"] or 0),
-                 "how": "saved as older problems"} for old, row in rows
+    recorded = [{"rule": row["rule"], "before": old["recorded"] or 0, "now": row["recorded"] or 0} for old, row in rows
                 if (row["recorded"] or 0) > (old["recorded"] or 0)]
     tests = {row["module"]: row["tests"] for row in report["modules"]}
     notes = []
     if previous.get("checks") != report.get("checks"):
-        notes.append("The harness's own checks changed in between, so some differences come from them, not from the code.")
+        notes.append("The harness's own checks changed in between, so some differences may come from them, not from the code.")
     if not old_rows or previous.get("harnessed") and "rules_in_build" not in previous:
         notes.append("The earlier report is from before these lists, so what was accepted or loosened is incomplete.")
     return {"commit": previous["commit"], "generated": previous["generated"], "unchanged": len(before.keys() & now.keys()) + moved,
             "moved": moved, "fixed": per_rule(gone["fixed"]), "unchecked": per_rule(gone["unchecked"]),
-            "accepted": per_rule(gone["accepted"], "its check is switched off in the code") + recorded,
+            "accepted": per_rule(gone["accepted"], "its check is switched off in the code"), "recorded": recorded,
             "new": per_rule([finding for finding in fresh if was_checked(previous, finding)]),
             "first_checked": per_rule([finding for finding in fresh if not was_checked(previous, finding)]),
             "loosened": [{"rule": row["rule"], "before": old, "now": new, "reason": row["reason"]}
@@ -2369,15 +2396,17 @@ def progress(report: dict, previous: dict) -> dict:
             "notes": notes}
 
 
-PROGRESS_KINDS = (("new", "new"), ("fixed", "fixed or removed"), ("accepted", "accepted, not fixed"),
-                  ("unchecked", "not checked this time"), ("first_checked", "found by a check that didn't run before"))
+PROGRESS_KINDS = (("new", "new"), ("fixed", "fixed or removed"), ("accepted", "accepted in the code"),
+                  ("unchecked", "not checked this time"), ("first_checked", "not known to be checked before"))
 
 
 def progress_line(since: dict) -> str:
     """Since abc1234 (date): 6 fixed or removed, 2 not checked this time, 40 still there."""
     counts = [f"{sum(row['count'] for row in since[key])} {label}" for key, label in PROGRESS_KINDS if since[key]]
     counts += [f"{len(since['loosened'])} {'rule' if len(since['loosened']) == 1 else 'rules'} loosened"] if since["loosened"] else []
-    still = f"{since['unchanged']} still there" + (f" ({since['moved']} in another place)" if since["moved"] else "")
+    saved = sum(row["now"] - row["before"] for row in since["recorded"])
+    still = (f"{since['unchanged']} still there" + (f" ({since['moved']} in another place)" if since["moved"] else "")
+             + (f"; {saved} more saved in the baseline" if saved else ""))
     return f"Since {since['commit']} ({since['generated']}): {', '.join([*counts, still])}"
 
 
@@ -2385,6 +2414,8 @@ def progress_rows(since: dict) -> list[tuple[str, str, str]]:
     """What changed, the rule or module, and the detail: one row each, for the brief and the page."""
     rows = [(f"{row['count']} {label}", row["rule"], row.get("how") or "e.g. " + clip(finding_brief(shorten(row["example"])), 160))
             for key, label in PROGRESS_KINDS for row in since[key]]
+    rows += [("saved in the baseline", row["rule"], f"{row['before']} before, {row['now']} now: the build lets them through")
+             for row in since["recorded"]]
     rows += [("loosened", row["rule"], f"{row['before']} before, {row['now']} now"
               + ("" if row["now"] == NOT_IN_BUILD else f": {row['reason'] or 'no reason given'}")) for row in since["loosened"]]
     rows += [("fewer tests", row["module"], f"{row['before']} test methods before, {row['now']} now: a finding can be gone "
@@ -3154,7 +3185,7 @@ table.stack tr{padding:10px 0;border-bottom:1px solid var(--line)}
 table.stack td,table.stack th,.areas td.part,.areas td.where,.areas td.effect,.grid td{border:0;padding:2px 0;
 text-align:left;min-width:0;max-width:none;white-space:normal;background:none}
 table.stack td[data-label]::before{content:attr(data-label) ": ";color:var(--muted)}
-table.stack td{overflow-wrap:anywhere} .levels td:empty{display:none}
+table.stack td,#blind td{overflow-wrap:anywhere} .levels td:empty{display:none}
 table.grid.stack tr{display:flex;flex-wrap:wrap;gap:2px 14px}table.grid.stack th{flex-basis:100%}
 table.grid.stack td:empty{display:none}table.grid.stack td.harms{flex-basis:100%}
 .conclusion dl{grid-template-columns:1fr;gap:2px} .conclusion dd{margin-bottom:8px}}
@@ -4861,7 +4892,10 @@ def main():
     if args.check and args.no_build:
         parser.error("--check needs the build: a gate item can't be confirmed fixed without it")
     # Read before the build: --out can be the same folder, and a wrong file should not cost a whole run.
-    previous = json.loads(Path(args.against).read_text(encoding="utf-8")) if args.against else None
+    try:
+        previous = json.loads(Path(args.against).read_text(encoding="utf-8")) if args.against else None
+    except (OSError, ValueError) as error:
+        parser.error(f"--against {args.against} can't be read: {error}")
     if previous is not None and not (isinstance(previous, dict) and {"findings", "modules", "commit"} <= previous.keys()):
         parser.error(f"--against {args.against} is not a report.json of an assessment")
     sys.stdout.reconfigure(encoding="utf-8")
@@ -4886,6 +4920,7 @@ def main():
                  "harnessed": installed_rule_areas(source / "src" / "test" / "java" / Path(*base.split("."))) is not None,
                  "observability_installed": (source / "docs" / "observability.md").exists(),
                  "own_rule_tests": own_rule_tests(source), "silenced": silenced_checks(source),
+                 "null_marked": null_marked(source) if any((source / name).exists() for name in ("pom.xml", *GRADLE_BUILD_FILES)) else None,
                  "rules_in_build": sorted(declared_rules(source, HARNESS_TESTS)),
                  "extras_on": extras_on(source) if any((source / name).exists() for name in ("pom.xml", *GRADLE_BUILD_FILES)) else []}
         chosen, mistakes = team_choices(source)
@@ -4945,11 +4980,11 @@ def main():
               "rules": rule_rows({rule: chosen[rule] for rule in chosen if rule not in unread}, recorded, ran, findings),
               "choice_mistakes": mistakes, "unread_choices": unread,
               "own_rule_tests": facts["own_rule_tests"], "extras_on": facts["extras_on"],
-              "silenced": facts["silenced"], "rules_in_build": facts["rules_in_build"], "checks": checks_digest(),
+              "silenced": facts["silenced"], "rules_in_build": facts["rules_in_build"], "null_marked": facts["null_marked"], "checks": checks_digest(),
               "signals": sorted(rule for rule in FIXED_RULES if rule not in ("NullAway", "ErrorProne", REMOTE_CALLS)
                                 and not rule.startswith("ModuleBoundariesTests."))}
     if previous:
-        report["progress"] = progress(report, previous)
+        report["progress"] = progress(report, previous, run(["git", "ls-tree", "-r", "--name-only", rev], project).stdout.splitlines())
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

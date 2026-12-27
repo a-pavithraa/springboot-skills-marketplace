@@ -1887,7 +1887,9 @@ class ProgressTests(unittest.TestCase):
         before = self.report([finding(self.CLOCK, "orders", 1), finding(self.SLEEP, "orders", 1), finding("stale-comment", "orders", 1, "signal")])
         self.assertEqual({"fixed": 3}, self.counts(self.report([]), before))
         self.assertEqual({"fixed": 2, "unchecked": 1}, self.counts(self.report([], gates_run=[self.CLOCK]), before))
-        self.assertEqual({"fixed": 1, "unchecked": 2}, self.counts(self.report([], build_note="The build failed"), before))
+        before["findings"].append(self.null("Desk"))
+        self.assertEqual({"fixed": 3, "unchecked": 1}, self.counts(self.report([], build_note="BuildSetupTests didn't finish"), before),
+                         "a rule in gates_run finished; the compiler's checks may not have")
 
     def test_a_check_that_did_not_run_before_brings_no_new_problems(self):
         now = self.report([finding(self.CLOCK, "orders", 1), finding(self.SLEEP, "orders", 1), finding("suppression", "orders", 1, "signal")])
@@ -1915,6 +1917,26 @@ class ProgressTests(unittest.TestCase):
         package = {"src/main/java/com/acme/shop/orders/package-info.java": {"NullAway": 1}}
         self.assertEqual({"accepted": 1}, self.counts(self.report([], silenced=package), self.report([self.null("Fixed")])))
 
+    def test_null_checks_cut_down_to_marked_packages_fix_nothing(self):
+        root = Path(tempfile.mkdtemp())
+        marked = "src/main/java/com/acme/shop/desk/package-info.java"
+        write(root, {"pom.xml": "<!-- <arg>-XepOpt:NullAway:AnnotatedPackages=com.acme </arg> -->", marked: "@NullMarked\npackage com.acme.shop.desk;\n",
+                     "src/main/java/com/acme/shop/orders/Desk.java": "// not @NullMarked yet\nclass Desk {}\n"})
+        self.assertIsNone(assess.null_marked(root))
+        with mock.patch.object(assess, "nullaway_mode", return_value="marked"):
+            self.assertEqual([marked], assess.null_marked(root))
+        covered = {**self.null("Desk"), "id": "2", "detail": "src/main/java/com/acme/shop/desk/Desk.java:3: NullAway: x"}
+        before = self.report([self.null("Desk"), covered])
+        self.assertEqual({"fixed": 1, "unchecked": 1}, self.counts(self.report([], null_marked=[marked]), before))
+
+    def test_the_same_problem_in_another_class_of_that_name_is_new_when_the_first_class_is_still_there(self):
+        def reads(package: str) -> dict:
+            return {**finding(self.CLOCK, package, 1), "detail": f"Method <com.acme.shop.{package}.Desk.now()> calls method <java.time.Instant.now()>"}
+        before, now = self.report([reads("orders"), self.null("Desk")]), self.report([reads("billing"), {
+            **self.null("Desk"), "id": "2", "detail": "src/main/java/com/acme/shop/billing/Desk.java:3: NullAway: x"}])
+        self.assertEqual((2, 0), tuple(assess.progress(now, before, [f"shop/src/main/java/com/acme/shop/{package}/Desk.java" for package in paths])["moved"]
+                                       for paths in (["billing"], ["billing", "orders"])))
+
     def test_a_class_moved_to_another_package_is_neither_fixed_nor_new(self):
         def reads(package: str, line: int) -> dict:
             return {**finding(self.CLOCK, package, 1), "detail": f"Method <com.acme.shop.{package}.Desk.now()> calls method "
@@ -1924,11 +1946,12 @@ class ProgressTests(unittest.TestCase):
         since = assess.progress(self.report([reads("desk", 9), there]), before)
         self.assertEqual((2, 2, [], []), tuple(since[key] for key in ("unchanged", "moved", "fixed", "new")))
 
-    def test_more_recorded_problems_are_accepted_and_a_weaker_level_is_loosened(self):
+    def test_more_recorded_problems_are_named_and_a_weaker_level_is_loosened(self):
         before = self.report([], rules=assess.rule_rows({self.SLEEP: ("warn", "")}, {self.CLOCK: 2}, [], []))
         now = self.report([], rules=assess.rule_rows({self.CLOCK: ("warn", "until Q2")}, {self.CLOCK: 5}, [], []))
         since = assess.progress(now, before)
-        self.assertEqual([{"rule": self.CLOCK, "count": 3, "how": "saved as older problems"}], since["accepted"])
+        self.assertEqual([{"rule": self.CLOCK, "before": 2, "now": 5}], since["recorded"])
+        self.assertIn("0 still there; 3 more saved in the baseline", assess.progress_line(since))
         self.assertEqual([{"rule": self.CLOCK, "before": "new-only", "now": "warn", "reason": "until Q2"}], since["loosened"])
         gone = assess.progress(self.report([], rules_in_build=[self.SLEEP]), before)["loosened"]
         self.assertEqual([(self.CLOCK, "not in the build")], [(row["rule"], row["now"]) for row in gone])

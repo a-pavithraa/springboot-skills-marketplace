@@ -25,10 +25,11 @@ With `--against <report.json>`, `progress` in `report.json` compares the two. Th
 | Group | Means |
 |---|---|
 | fixed or removed | gone, its check ran again, and nothing in the code switches that check off |
-| accepted | gone because the code now has `@NullUnmarked` or a `@SuppressWarnings` that names the check, or still there and added to the project's records since |
-| not checked this time | gone, but its check didn't run: a failed or skipped build, another random order, no `--judge jev` |
+| accepted in the code | gone because the code now has `@NullUnmarked` or a `@SuppressWarnings` that names the check |
+| saved in the baseline | the project's records hold more older problems than before, so the build lets more through. They are still there, and counted there too |
+| not checked this time | gone, but its check didn't run: a failed or skipped build, another random order, no `--judge jev`, or NullAway now checks only `@NullMarked` code |
 | new | not there before, though its check ran |
-| found by a check that didn't run before | not there before, but nobody looked: a rule from a newer harness, or an earlier build that failed |
+| not known to be checked before | not there before, but nobody looked, or the earlier report doesn't say: a rule from a newer harness, or an earlier build that failed |
 | loosened | the team set a weaker level, or the rule is no longer in the build. Adopting the harness loosens nothing |
 | fewer tests | a module lost test methods, so a finding can be gone because its test is |
 
