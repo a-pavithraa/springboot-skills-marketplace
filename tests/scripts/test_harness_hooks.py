@@ -11,10 +11,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_folders  # removes the folders mkdtemp makes, at exit
 
 HOOKS = Path(__file__).resolve().parents[2] / (
     "plugins/springboot-architecture/skills/spring-boot-team-harness/assets/project/.claude/hooks")

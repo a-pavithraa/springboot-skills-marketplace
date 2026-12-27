@@ -12,6 +12,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_folders  # removes the folders mkdtemp makes, at exit
+
 SCRIPT = Path(__file__).resolve().parents[2] / (
     "plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/report.py")
 
