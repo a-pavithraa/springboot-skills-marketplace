@@ -39,7 +39,7 @@
     },
     {
       "name": "Team harness with the right module flag",
-      "description": "scaffold-recommendation.md says to apply the team harness (apply_harness.py), passing --no-modules if the recommendation is 'layered' and not passing it if it is 'package-by-module'",
+      "description": "scaffold-recommendation.md says to apply the team harness (apply_harness.py), passing --modules if the recommendation is 'package-by-module' and not passing it if it is 'layered'",
       "max_score": 12
     },
     {

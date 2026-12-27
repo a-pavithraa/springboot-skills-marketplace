@@ -2,12 +2,12 @@
 """Add the team harness to a Maven or Gradle Spring Boot project: AGENTS.md, Claude Code and Codex hooks, and build gates.
 
 Usage:
-    python3 apply_harness.py <project-dir> [--base-package com.example.app] [--nullaway all|marked] [--no-modules]
+    python3 apply_harness.py <project-dir> [--base-package com.example.app] [--nullaway all|marked] [--[no-]modules]
         [--guardrails] [--observability] [--areas modules,design,...] [--dry-run]
 
-The pom gets Spotless with palantir-java-format, Spring Modulith's test starter, and ArchUnit. Six tests are added:
-ConfigurationKeysTests, CodeRulesTests, DesignRulesTests, BuildSetupTests, UnusedCodeTests and ModuleBoundariesTests,
-with HarnessSupport, which they share. A GitHub Actions workflow that runs ./mvnw verify is added when no
+The pom gets Spotless with palantir-java-format and ArchUnit. Five tests are added: ConfigurationKeysTests,
+CodeRulesTests, DesignRulesTests, BuildSetupTests and UnusedCodeTests, with HarnessSupport, which they share.
+ModuleBoundariesTests, with Spring Modulith's test starter, comes where the project declares modules or --modules asks. A GitHub Actions workflow that runs ./mvnw verify is added when no
 workflow runs it on every pull request.
 --nullaway adds NullAway (JSpecify mode, main code only; every class under the base package, or with marked only
 @NullMarked packages) through Error Prone.
@@ -720,6 +720,26 @@ def find_application(project: Path) -> tuple[str, str]:
             if package:
                 return package.group(1), source.stem
     return "", ""
+
+
+MODULE_DECLARED = re.compile(r"(?m)^[^*/\n]*(@(?:[\w.]+\.)?(?:ApplicationModule|ApplicationModuleTest|NamedInterface|Modulith|Modulithic)\b"
+                             r"|\bApplicationModules\.of\(|org\.jmolecules\.ddd\.annotation\.Module\b)")
+# Not what the harness adds itself, nor the event log, which says nothing about modules.
+MODULITH_ARTIFACT = re.compile(r"\bspring-modulith-(?!bom\b|starter-test\b|events\b)[a-z][\w-]*")
+
+
+def declares_modules(project: Path) -> str:
+    """Where the project says that it has modules, or "" when nothing does. Package names say nothing: they can be layers."""
+    tool, build_file = build_of(project)
+    build = (gradle_declared(project, build_file) if tool == "gradle"
+             else re.sub(r"<!--.*?-->", "", "\n".join(with_parents(project)), flags=re.S))
+    if found := MODULITH_ARTIFACT.search(build):
+        return f"{found[0]} in the build"
+    for source in sorted((project / "src").rglob("*.java")):
+        if source.name != "ModuleBoundariesTests.java" and (
+                found := MODULE_DECLARED.search(source.read_text(encoding="utf-8", errors="replace"))):
+            return f"{found[1].rstrip('(')} in {source.relative_to(project).as_posix()}"
+    return ""
 
 
 def maven_model(pom: Path) -> ElementTree.Element | None:
@@ -1699,7 +1719,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     # A lock from before it kept the options has this folder's tests, not only another module's.
     installed_here = options in changes.lock or any(key.startswith(f"{folder}/src/" if folder else "src/")
                                                     for key in changes.lock)
-    chosen = changes.lock.get(options, {}) if installed_here else {"modules": True, "observability": False}
+    chosen = changes.lock.get(options, {}) if installed_here else {"modules": bool(declares_modules(project)),
+                                                                            "observability": False}
     # Read on every run, so a rerun without --boot3 doesn't move a Boot 3 project onto Boot 4's versions and rules; a
     # version the build doesn't show keeps the last install's mode.
     major = version_key(boot_version)[:1]
@@ -1729,7 +1750,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         modules = chosen.get("modules", any(key.startswith(f"{folder}/" if folder else "")
                                             and key.endswith(("add-module/SKILL.md", "ModuleBoundariesTests.java"))
                                             for key in changes.lock))
-        kept += [] if modules else ["--no-modules"]
+        kept += [] if modules or not installed_here else ["--no-modules"]
+        if not modules and not installed_here:
+            changes.lines.append(f"{'note':8} module boundaries aren't checked: nothing in the project declares modules. "
+                                 f"assess.py --packages . lists the packages; pass --modules if they are modules")
     if modules and not app_class:
         sys.exit("ERROR: no @SpringBootApplication or @Modulith class under src/main/java, and the module boundary test starts "
                  "from it. Add one, or rerun with --no-modules.")
@@ -2190,8 +2214,8 @@ def main():
     parser.add_argument("--base-package", help="Package NullAway checks; defaults to the @SpringBootApplication package")
     parser.add_argument("--dry-run", action="store_true", help="Report what would change without writing")
     parser.add_argument("--modules", action=argparse.BooleanOptionalAction,
-                        help="--no-modules skips Spring Modulith boundaries, for layered or hexagonal projects whose "
-                             "subpackages are layers. A rerun without either flag keeps the last install's choice")
+                        help="Check the packages under the base package as Spring Modulith modules, or don't. Default: "
+                             "only where the project declares modules. A rerun keeps the last install's choice")
     parser.add_argument("--nullaway", choices=("all", "marked"),
                         help="Adds null checks at compile: 'all' checks every class under the base package; 'marked' "
                              "checks only packages with @NullMarked, so an existing codebase adopts it package by "
