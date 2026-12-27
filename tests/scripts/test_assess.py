@@ -2076,7 +2076,7 @@ class HiddenFindingTests(unittest.TestCase):
             self.assertFalse(assess.switched_off({**call, "rule": rule}, now, {}), rule)
 
     def test_a_renamed_file_and_a_lost_commit(self):
-        project = Path(tempfile.mkdtemp())
+        project = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, project, ignore_errors=True)
         git = lambda *args: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=project,
                                            check=True, capture_output=True, text=True).stdout.strip()
