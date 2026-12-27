@@ -896,23 +896,28 @@ class ApplyHarnessTests(unittest.TestCase):
                       "  application:\n", config)
 
     def test_a_first_install_checks_modules_only_where_the_project_declares_them(self):
-        layers = {"src/main/java/com/acme/orders/service/OrderService.java": "package com.acme.orders.service;\n\n"
-                  "import org.springframework.modulith.events.ApplicationModuleListener;\n\n"
-                  "// Not an @ApplicationModule yet.\npublic class OrderService {\n    @ApplicationModuleListener\n    void on(String event) {}\n}\n"}
-        events = STANDARD.replace("<dependencies>\n", """<dependencies>
-    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-events-api</artifactId></dependency>
-    <!-- <artifactId>spring-modulith-starter-core</artifactId> -->
-""", 1)
-        core = STANDARD.replace("<dependencies>\n", """<dependencies>
-    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-starter-core</artifactId></dependency>
-""", 1)
-        package = {"src/main/java/com/acme/orders/billing/package-info.java":
-                   "@org.springframework.modulith.ApplicationModule\npackage com.acme.orders.billing;\n"}
-        own_test = {"src/test/java/com/acme/orders/ModularityTests.java": "package com.acme.orders;\n\nclass ModularityTests {\n"
-                    "    void verify() {\n        ApplicationModules.of(OrdersApplication.class).verify();\n    }\n}\n"}
-        for build, sources, declared in ((STANDARD, {}, False), (events, layers, False), (core, {}, True),
-                                         (STANDARD, package, True), (STANDARD, own_test, True)):
-            with self.subTest(declared=declared, sources=list(sources)):
+        def dependency(name: str) -> str:
+            return (f"<dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-{name}"
+                    "</artifactId></dependency>")
+
+        def using(xml: str) -> str:
+            return STANDARD.replace("<dependencies>\n", "<dependencies>\n    " + xml + "\n", 1)
+        java, kotlin, test = "src/main/java/com/acme/orders/", "src/main/kotlin/com/acme/orders/", "src/test/java/com/acme/orders/"
+        for name, build, sources, declared in (
+                ("nothing", STANDARD, {}, False),
+                ("the event log", using(dependency("events-api") + dependency("starter-jpa")), {java + "service/On.java":
+                 "class On {\n    @ApplicationModuleListener\n    void on(String event) {}\n}\n"}, False),
+                ("comments and texts", using(f"<!-- {dependency('starter-core')} -->"), {java + "service/On.java":
+                 "/*\n   @ApplicationModule\n*/\nclass On { String text = \"@NamedInterface\"; } // @Modulith\n"}, False),
+                ("managed only", STANDARD.replace("<dependencies>\n", "<dependencyManagement><dependencies>"
+                 f"{dependency('starter-core')}</dependencies></dependencyManagement>\n  <dependencies>\n", 1), {}, False),
+                ("a dependency", using(dependency("starter-core")), {}, True),
+                ("a package", STANDARD, {java + "billing/package-info.java":
+                 "@org.springframework.modulith.ApplicationModule\npackage com.acme.orders.billing;\n"}, True),
+                ("a test", STANDARD, {test + "ModularityTests.java":
+                 "class ModularityTests {\n    void verify() {\n        ApplicationModules\n            .of(OrdersApplication.class).verify();\n    }\n}\n"}, True),
+                ("Kotlin", STANDARD, {kotlin + "billing/Billing.kt": "@ApplicationModule\nclass Billing\n"}, True)):
+            with self.subTest(name):
                 root = self.project(build, sources)
                 first = self.run_script(root)
                 self.assertEqual(0, first.returncode, first.stderr)
@@ -922,11 +927,18 @@ class ApplyHarnessTests(unittest.TestCase):
                 self.run_script(root)
                 self.assertEqual(declared, gate.exists(), "a rerun keeps the choice and doesn't read back what the harness added")
 
-    def test_an_install_from_when_modules_were_on_by_default_keeps_them(self):
+    def test_an_install_that_checked_undeclared_modules_keeps_checking_them(self):
         root = self.project(STANDARD)
         self.run_script(root, "--modules")
+        lock, gate = root / ".claude/harness.lock", root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java"
+        saved = json.loads(lock.read_text(encoding="utf-8"))
+        del saved["options"]
+        lock.write_text(json.dumps(saved), encoding="utf-8")
         self.run_script(root)
-        self.assertTrue((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
+        self.assertTrue(gate.exists(), "a lock from before it kept the options")
+        lock.unlink()
+        self.run_script(root)
+        self.assertTrue(gate.exists(), "a lock that git ignores")
 
     def test_no_modules_leaves_out_modulith_for_layered_projects(self):
         root = self.project(STANDARD)
@@ -3095,7 +3107,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         (root / "src/main/java/com/acme/orders/OrdersApplication.java").unlink()
         unnamed = self.run_script(root)
         self.assertNotEqual(unnamed.returncode, 0)
-        self.assertIn("pass --base-package with --no-modules", unnamed.stderr)
+        self.assertIn("pass --base-package, with --no-modules if", unnamed.stderr)
         with_modules = self.run_script(root, "--base-package", "com.acme.orders", "--modules")
         self.assertNotEqual(with_modules.returncode, 0)
         self.assertIn("rerun with --no-modules", with_modules.stderr)

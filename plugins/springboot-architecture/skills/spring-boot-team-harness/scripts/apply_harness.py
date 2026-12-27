@@ -722,24 +722,27 @@ def find_application(project: Path) -> tuple[str, str]:
     return "", ""
 
 
-MODULE_DECLARED = re.compile(r"(?m)^[^*/\n]*(@(?:[\w.]+\.)?(?:ApplicationModule|ApplicationModuleTest|NamedInterface|Modulith|Modulithic)\b"
-                             r"|\bApplicationModules\.of\(|org\.jmolecules\.ddd\.annotation\.Module\b)")
-# Not what the harness adds itself, nor the event log, which says nothing about modules.
-MODULITH_ARTIFACT = re.compile(r"\bspring-modulith-(?!bom\b|starter-test\b|events\b)[a-z][\w-]*")
+MODULE_DECLARED = re.compile(r"@(?:[\w.]+\.)?(?:ApplicationModule|ApplicationModuleTest|NamedInterface|Modulith|Modulithic)\b"
+                             r"|\bApplicationModules\s*\.\s*of\b|\borg\.jmolecules\.ddd\.annotation\.Module\b")
+# The event log and its starters say nothing about modules, and the harness adds the bom and starter-test itself.
+MODULITH_ARTIFACT = re.compile(r"\bspring-modulith-(?:starter-core|starter-insight|core|api|apt|docs|actuator|observability|runtime)\b")
 
 
-def declares_modules(project: Path) -> str:
-    """Where the project says that it has modules, or "" when nothing does. Package names say nothing: they can be layers."""
+def declares_modules(project: Path) -> bool:
+    """Whether the project says that it has modules. Package names say nothing: they can be layers."""
     tool, build_file = build_of(project)
     build = (gradle_declared(project, build_file) if tool == "gradle"
-             else re.sub(r"<!--.*?-->", "", "\n".join(with_parents(project)), flags=re.S))
-    if found := MODULITH_ARTIFACT.search(build):
-        return f"{found[0]} in the build"
-    for source in sorted((project / "src").rglob("*.java")):
-        if source.name != "ModuleBoundariesTests.java" and (
-                found := MODULE_DECLARED.search(source.read_text(encoding="utf-8", errors="replace"))):
-            return f"{found[1].rstrip('(')} in {source.relative_to(project).as_posix()}"
-    return ""
+             else "\n".join(declared_part(pom) for pom in with_parents(project)))
+    return bool(MODULITH_ARTIFACT.search(build)) or any(
+        MODULE_DECLARED.search(TEXT_OR_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace")))
+        for source in (project / "src").rglob("*") if source.suffix in (".java", ".kt") and source.is_file())
+
+
+def checks_modules(project: Path, base_package: str) -> bool:
+    """Whether an install without a choice of its own checks module boundaries. The test is there without a lock where git
+    ignores the lock."""
+    return ((project / "src/test/java" / Path(*base_package.split(".")) / "ModuleBoundariesTests.java").is_file()
+            or declares_modules(project))
 
 
 def maven_model(pom: Path) -> ElementTree.Element | None:
@@ -1657,7 +1660,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     app_package, app_class = find_application(project)
     if not (base_package or app_package):
         reason = no_application(project)
-        sys.exit(reason if "only groups modules" in reason else f"{reason} Add one, or pass --base-package with --no-modules.")
+        sys.exit(reason if "only groups modules" in reason else f"{reason} Add one, or pass --base-package, with --no-modules if the project declares modules.")
     base_package = base_package or app_package
     script_path = project / GRADLE_SCRIPT
     # Spring Boot's parent sets Java 17 when the pom doesn't.
@@ -1719,7 +1722,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     # A lock from before it kept the options has this folder's tests, not only another module's.
     installed_here = options in changes.lock or any(key.startswith(f"{folder}/src/" if folder else "src/")
                                                     for key in changes.lock)
-    chosen = changes.lock.get(options, {}) if installed_here else {"modules": bool(declares_modules(project)),
+    chosen = changes.lock.get(options, {}) if installed_here else {"modules": checks_modules(project, base_package),
                                                                             "observability": False}
     # Read on every run, so a rerun without --boot3 doesn't move a Boot 3 project onto Boot 4's versions and rules; a
     # version the build doesn't show keeps the last install's mode.
