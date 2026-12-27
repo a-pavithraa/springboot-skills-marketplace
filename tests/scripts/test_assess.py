@@ -1426,7 +1426,7 @@ class RuleRowsTests(unittest.TestCase):
         leak = setup.split('<tr data-rule="LogLeakCheck.credential">')[1].split("</tr>")[0]
         self.assertIn("not run", leak)
         self.assertNotIn("new-only", leak, "it keeps no record")
-        self.assertIn('value="--formatter" checked disabled', setup)
+        self.assertIn('value="--formatter" checked disabled data-on=1', setup)
         self.assertIn('value="--guardrails">', setup)
         self.assertNotIn("level-filter", assess.render(modules_report([], {})).split('id="apply"')[1].split("</section>")[0], "an older report has no rows")
 

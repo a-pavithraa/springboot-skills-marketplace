@@ -1112,8 +1112,8 @@ EXTRAS = (("--guardrails", "Agent hooks and their CI check", "Claude Code and Co
            "ends and can't edit the rules, and CI fails a pull request that weakens one."),
           ("--formatter", "Formatter", "Adds Spotless with palantir-java-format. Its first run changes most files, so "
            "commit that on its own."),
-          ("--parallel-tests", "Parallel tests", "Test classes run side by side, and Spring tests take turns. Tests "
-           "that share state without a lock then fail the build."))
+          ("--parallel-tests", "Parallel tests", "Test classes run side by side, and Spring tests take turns. A Spring "
+           "test without the lock for that fails the build until it has one. Needs the tests part."))
 
 
 def extras_on(project: Path) -> list[str]:
@@ -1145,7 +1145,7 @@ def with_questions(report: dict) -> list[dict]:
             return False
         return row["rule"] == EMAIL_IN_LOGS or bool(row["rule"] in TRADE_OFFS and row["found"] and (
             not row["rule"].endswith(".schemaComesFromMigrations")
-            or all(finding["detail"].startswith("src/test/") for finding in report["findings"] if finding["rule"] == row["rule"])))
+            or all(finding["detail"].replace("\\", "/").startswith("src/test/") for finding in report["findings"] if finding["rule"] == row["rule"])))
 
     return [{**row, "level": "warn", "asked": True} if asks(row) else row for row in report.get("rules", [])]
 
@@ -1168,7 +1168,8 @@ def level_table(rows: list[dict], catalog: dict, area: str) -> str:
         name = html.escape(entry["title"])
         levels = [level for level in ("error", "new-only", "warn") if level != "new-only" or row["default"] == "new-only"]
         choices = "".join(f'<option{" selected" if level == row["level"] else ""}>{level}</option>' for level in levels)
-        count = (f'<a href="#causes?q={rule}">{row["found"]}</a>' if row["found"] else "0" if row["ran"] else "not run")
+        where = "part=modules" if row["rule"] == BOUNDARY_RULE else f"q={rule}"
+        count = (f'<a href="#causes?{where}">{row["found"]}</a>' if row["found"] else "0" if row["ran"] else "not run")
         shown += (f'<tr data-rule="{rule}"><td class="part"><b>{name}</b><span>{html.escape(entry.get("problem", ""))}</span></td>'
                   f'<td class="num" data-label="Found today">{count}</td>'
                   f'<td data-label="Level"><select class="level" aria-label="Level of {name}">{choices}</select>'
@@ -3035,6 +3036,8 @@ document.documentElement.classList.add('js');
     if (panel === 'causes') Object.entries(filters).forEach(([key, control]) =>
       control.value && control.value !== 'order' && chosen.set(key, control.value));
     if (panel === 'apply') chosen.set('parts', boxes.filter(box => box.checked).map(box => box.value).join(','));
+    if (panel === 'apply' && added().length) chosen.set('extras', added().join(','));
+    if (panel === 'apply' && $('level-filter') && $('level-filter').value) chosen.set('show', $('level-filter').value);
     if (panel === 'apply' && edits().length) chosen.set('levels', edits().map(([rule, level]) => rule + '=' + level).join(','));
     const hash = '#' + panel + (chosen.toString() ? '?' + chosen : '');
     if (location.hash !== hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash);
@@ -3074,15 +3077,16 @@ document.documentElement.classList.add('js');
     if (!found) return ran ? 'passes' : rule.startsWith('LogLeakCheck.') ? 'needs a run of your whole test suite' : 'unknown: it didn’t run';
     if (level === 'error') return 'fails until ' + (found === 1 ? 'it is' : 'all ' + found + ' are') + ' fixed';
     if (level === 'warn') return reason && level === LEVELS[rule].level ? 'accepted: one line in the build' : 'reported, for the team to decide';
-    return recorded === null ? 'saves ' + found + ' in the baseline' : found > recorded
-      ? (found - recorded) + ' more than the ' + recorded + ' in the baseline' : 'in the baseline';
+    // Counts can't tell an old violation from a new one in its place, so this promises nothing.
+    return recorded === null ? 'saves ' + found + ' in the baseline' : 'fails on any that the baseline’s ' + recorded + ' don’t cover';
   }
+  const installs = rule => LEVELS[rule].always || boxes.some(box => box.checked && box.value === LEVELS[rule].part);
   function drawLevels() {
     const show = $('level-filter') ? $('level-filter').value : '';
     let hidden = 0;
     selects.forEach((select, rule) => {
       const row = select.closest('tr'), data = LEVELS[rule], edited = select.value !== data.level;
-      row.querySelector('.does').textContent = does(rule, select.value);
+      row.querySelector('.does').textContent = installs(rule) ? does(rule, select.value) : 'left out with its part';
       row.querySelector('.whose').textContent = edited ? 'changed here, was ' + data.level
         : data.asked ? 'set by the first run, as a question' : data.level !== data.default ? 'the team’s choice; default ' + data.default : data.reason ? 'the team’s choice' : '';
       row.hidden = show === 'found' ? !data.found : show === 'open' ? data.ran || data.found > 0
@@ -3091,7 +3095,7 @@ document.documentElement.classList.add('js');
     });
     document.querySelectorAll('details.levels').forEach(group => {
       const mine = [...group.querySelectorAll('tr[data-rule]')], shown = mine.filter(row => !row.hidden).length;
-      const waiting = mine.filter(row => does(row.dataset.rule, selects.get(row.dataset.rule).value).startsWith('reported')).length;
+      const waiting = mine.filter(row => row.querySelector('.does').textContent.startsWith('reported')).length;
       group.hidden = !shown;
       group.querySelector('.how').textContent = (shown < mine.length ? shown + ' of ' : '') + mine.length + ' rules'
         + (waiting ? ', ' + waiting + ' to decide' : '');
@@ -3099,12 +3103,11 @@ document.documentElement.classList.add('js');
     const changed = edits().length;
     if ($('level-edits')) $('level-edits').textContent = changed ? changed + (changed === 1 ? ' change' : ' changes')
       + (hidden ? ', ' + hidden + ' hidden by the filter' : '') : '';
-    const lines = [...selects].filter(([rule, select]) => select.value !== LEVELS[rule].default || LEVELS[rule].level !== LEVELS[rule].default
-      || LEVELS[rule].reason).map(([rule, select]) =>
-        rule + '=' + select.value + (select.value === LEVELS[rule].level && LEVELS[rule].reason ? ' ' + LEVELS[rule].reason : ''));
     $('choices').hidden = !changed;
-    $('choice-lines').textContent = lines.join('\n');
+    $('choice-lines').textContent = edits().map(([rule, level]) => rule + '=' + level).join('\n');
   }
+  const extras = [...document.querySelectorAll('input.extra')], parallel = extras.find(box => box.value === '--parallel-tests');
+  const added = () => extras.filter(box => box.checked && !box.dataset.on).map(box => box.value);
   function choose() {
     if (!boxes.length) return;
     const chosen = boxes.filter(box => box.checked).map(box => box.value);
@@ -3123,17 +3126,24 @@ document.documentElement.classList.add('js');
     let reported = 0, raised = 0, pending = 0;
     const treats = {error: 'fix', warn: 'report', 'new-only': 'save'};
     selects.forEach((select, rule) => {
-      const {part, always, found, ran} = LEVELS[rule], installed = chosen.includes(part);
-      if (!installed && !always) return;
+      const {part, found, ran} = LEVELS[rule];
+      if (!installs(rule)) return;
       if (!ran && !found) pending++;
-      const before = treats[LEVELS[rule].default], after = treats[select.value];
-      if (after === 'report') reported += found || 0;
-      if (before === after || !found) return;
+      if (!found) return;
+      const after = treats[select.value];
+      let before = treats[LEVELS[rule].default];
+      // A rule that goes in without its part: the counts above hold only the ones nothing can save.
+      if (before === 'save' && !chosen.includes(part)) before = '';
+      if (after === 'report') reported += found;
+      if (before === after) return;
       if (before === 'fix') fix -= found;
+      if (before === 'save') frozen -= found;
       if (after === 'fix') { fix += found; raised += found; }
-      if (installed) frozen += (after === 'save' ? found : 0) - (before === 'save' ? found : 0);
+      if (after === 'save') frozen += found;
     });
     if ($('choices')) drawLevels();
+    // The installer refuses parallel tests without the rules that make tests take turns.
+    if (parallel && !parallel.dataset.on) parallel.disabled = !chosen.includes('tests');
     $('impact').textContent = !chosen.length ? 'Pick at least one part to apply.'
       : (APPLY.built === false ? 'The build didn’t finish, so how many of today’s violations a baseline would save, and '
         + 'whether it passes is unknown.' : 'Applying ' + chosen.length + ' of ' + boxes.length + ' parts saves ' + frozen + ' of today’s violations as a baseline'
@@ -3142,9 +3152,11 @@ document.documentElement.classList.add('js');
         + (fix ? fix + (fix === 1 ? ' finding' : ' findings') + ' can’t be saved in the baseline, so the build fails until '
                  + (fix === 1 ? 'it is' : 'they are') + ' fixed: '
                  + [fix > raised ? 'listed below' : '', raised ? 'in the rules set to error' : ''].filter(Boolean).join(', or ') + '.'
+               : APPLY.replace ? 'A violation the project’s baseline doesn’t hold fails the build.'
                : 'The build still passes; only new violations fail it.')
         + (reported ? ' ' + reported + (reported === 1 ? ' is' : ' are') + ' only reported.' : '')
-        + (pending ? ' ' + pending + (pending === 1 ? ' check is' : ' checks are') + ' still open: ' + (pending === 1 ? 'it' : 'they') + ' didn’t run here.' : ''))
+        + (pending ? ' ' + pending + (pending === 1 ? ' check is' : ' checks are') + ' still open: ' + (pending === 1 ? 'it' : 'they') + ' didn’t run here.' : '')
+        + (added().includes('--parallel-tests') ? ' Parallel tests bring checks this run didn’t make.' : ''))
         + (APPLY.replace ? removal(left) : left.length ? ' Left out: ' + left.join(', ') + '.' : '')
         + (kept.length ? ' Build-setup and configuration-key rules install whatever is ticked, so their findings '
                          + 'stay with ' + kept.join(', ') + ' left out.' : '');
@@ -3154,11 +3166,12 @@ document.documentElement.classList.add('js');
     if ($('fix-first')) $('fix-first').hidden = !chosen.length || !document.querySelector('#fix-first li:not([hidden])');
     $('apply-command').textContent = chosen.length
       ? APPLY.apply + ' --areas ' + chosen.join(',') + (APPLY.replace && left.length ? ' --replace-areas' : '')
-        + [...document.querySelectorAll('input.extra:checked:enabled')].map(box => ' ' + box.value).join('')
+        + extras.filter(box => box.checked && !box.disabled).map(box => ' ' + box.value).join('')
+        + (parallel && parallel.dataset.on && !chosen.includes('tests') ? ' --no-parallel-tests' : '')
         + ' && ' + APPLY.baseline : '';
     $('apply-copy').disabled = !chosen.length;
   }
-  [...boxes, ...selects.values(), ...document.querySelectorAll('input.extra, #level-filter')].forEach(control =>
+  [...boxes, ...selects.values(), ...extras, ...document.querySelectorAll('#level-filter')].forEach(control =>
     control.addEventListener('change', () => { choose(); remember('apply', true); }));
   if ($('level-filter')) $('level-filter').addEventListener('change', event =>
     document.querySelectorAll('details.levels').forEach(group => { group.open = !!event.target.value
@@ -3328,8 +3341,11 @@ document.documentElement.classList.add('js');
     const parts = new URLSearchParams(params || '').get('parts');
     if (target === 'apply' && parts !== null) {
       boxes.forEach(box => box.checked = parts.split(',').includes(box.value));
-      const kept = new Map((new URLSearchParams(params).get('levels') || '').split(',').map(line => line.split('=')));
-      selects.forEach((select, rule) => { select.value = kept.get(rule) || LEVELS[rule].level; });
+      const read = new URLSearchParams(params), offers = (select, value) => [...select.options].some(option => option.value === value);
+      const kept = new Map((read.get('levels') || '').split(',').map(line => line.split('=')));
+      selects.forEach((select, rule) => { select.value = offers(select, kept.get(rule)) ? kept.get(rule) : LEVELS[rule].level; });
+      extras.forEach(box => { if (!box.dataset.on) box.checked = (read.get('extras') || '').split(',').includes(box.value); });
+      if ($('level-filter')) $('level-filter').value = offers($('level-filter'), read.get('show')) ? read.get('show') : '';
       edits().forEach(([rule]) => { selects.get(rule).closest('details').open = true; });
       choose();
     }
@@ -4526,7 +4542,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     fix_first = (f'<div class="limits" id="fix-first" hidden><h3>Fix these before the build passes</h3><ul>'
                  + "".join(map(blocker, must)) + '</ul></div>' if must else "")
     apply_body = ('<div class="scroll"><table class="areas stack"><thead><tr><th scope="col"></th><th scope="col">Part'
-                  '</th><th scope="col">Findings today</th><th scope="col">Modules</th><th scope="col">When applied</th>'
+                  '</th><th scope="col">Findings today</th><th scope="col">Modules</th><th scope="col">When applied, at the default levels</th>'
                   f'</tr></thead>{"".join(area_rows)}</table></div>')
     rule_levels = with_questions(report)
     levels_body = "".join(level_table(rule_levels, catalog, area) for area in AREAS)
@@ -4540,7 +4556,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                        f'<span id="level-edits" aria-live="polite"></span></div>{levels_body}')
     on = report.get("extras_on", [])
     extras_body = ('<h3 class="group">Extras</h3><ul class="extras">' + "".join(
-        f'<li><label><input type="checkbox" class="extra" value="{flag}"{" checked disabled" if flag in on else ""}> '
+        f'<li><label><input type="checkbox" class="extra" value="{flag}"{" checked disabled data-on=1" if flag in on else ""}> '
         f'<b>{name}</b></label>{" (already on)" if flag in on else ""} {html.escape(does)}</li>'
         for flag, name, does in EXTRAS) + '</ul>')
     if dual_build:

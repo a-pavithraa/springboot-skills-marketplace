@@ -122,6 +122,18 @@ function playwright() {
       await level.selectOption('new-only');
       check(await impact() === before && await page.locator('#choices').isHidden(), 'the old level brings back the summary');
     }
+    const spare = page.locator('input.extra[value="--parallel-tests"]:not([data-on])');
+    if (await spare.count()) {
+      await spare.check();
+      await page.locator('input.area[value="tests"]').uncheck();
+      check(!(await page.locator('#apply-command').innerText()).includes('--parallel-tests'), 'parallel tests stay out without the tests part');
+      await page.locator('input.area[value="tests"]').check();
+      await spare.uncheck();
+    }
+    await go(page, '#apply?parts=design&levels=LogLeakCheck.credential=new-only,CodeRulesTests.testsAreNotDisabled=nonsense');
+    check(await page.locator('#choices').isHidden(), 'a level the rule does not offer is ignored in the address');
+    check((await page.locator('tr[data-rule="CodeRulesTests.testsAreNotDisabled"] .does').textContent()) === 'left out with its part',
+      'a rule of an unticked part says it is left out');
     const leak = page.locator('tr[data-rule="LogLeakCheck.credential"]');
     check((await leak.locator('td.num').innerText()).includes('not run') && (await leak.locator('option').allInnerTexts()).join() === 'error,warn',
       'a log check reads "not run", never 0, and offers no new-only');
@@ -130,6 +142,8 @@ function playwright() {
       const flag = await extra.getAttribute('value');
       await extra.check();
       check((await page.locator('#apply-command').innerText()).includes(' ' + flag), 'an extra puts its flag in the command');
+      await page.reload();
+      check(await extra.isChecked(), 'a ticked extra stays ticked on refresh');
       await extra.uncheck();
     }
   }
