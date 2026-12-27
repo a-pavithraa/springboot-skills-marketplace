@@ -741,7 +741,7 @@ public class Freight {
         }
 
         void send() {
-            RestClient.create().post().uri("https://carrier.example.com").retrieve();
+            RestClient.create().post().uri("https://carrier.example.com").retrieve().toBodilessEntity();
         }
     }
 
@@ -753,7 +753,7 @@ public class Freight {
 
         @Override
         public void run(String input) {
-            RestClient.create().get().uri("https://carrier.example.com").retrieve();
+            RestClient.create().get().uri("https://carrier.example.com").retrieve().toBodilessEntity();
         }
 
         @Override
@@ -766,20 +766,20 @@ public class Freight {
         @Async
         @Override
         public void send() {
-            RestClient.create().put().uri("https://carrier.example.com").retrieve();
+            RestClient.create().put().uri("https://carrier.example.com").retrieve().toBodilessEntity();
         }
     }
 
     static class MailedReminder implements Reminder {
         @Override
         public void remind() {
-            RestClient.create().put().uri("https://carrier.example.com").retrieve();
+            RestClient.create().put().uri("https://carrier.example.com").retrieve().toBodilessEntity();
         }
     }
 
     static class Loader {
         public void load() {
-            RestClient.create().get().uri("https://carrier.example.com").retrieve();
+            RestClient.create().get().uri("https://carrier.example.com").retrieve().toBodilessEntity();
         }
     }
 
