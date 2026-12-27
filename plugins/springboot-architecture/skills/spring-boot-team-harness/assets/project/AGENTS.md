@@ -37,7 +37,7 @@ Before you say a change to runtime behaviour works, prove it on one request: sta
 Don't add meters (`Counter`, `@Timed`, `@Counted`, `Gauge`, a log metric filter or an EMF line). Only listed meters are exported, and a person adds to the list. If a number would have helped, write the question in the pull request description.
 
 <!-- observability:end -->
-The rule tests above, `HarnessSupport` and `RuleChoices`, which they share, and any test named `*ArchRuleTests` or `*PropertyTests` hold the team's rules, and `src/test/resources/harness-rules.properties` holds what the team decided about them: don't edit one to get a change through<!-- guardrails:begin -->, and the harness blocks edits to them once they exist<!-- guardrails:end -->. Agree a new property test's rules with the user before you write the file. When a rule or a property seems wrong, say so and ask the user. When the user states a rule of this project that the code must keep, use the `add-rule` skill to make it a test.
+The rule tests above, `HarnessSupport` and `RuleChoices`, which they share, and any test named `*ArchRuleTests` or `*PropertyTests` hold the team's rules, and `src/test/resources/harness-rules.properties` holds what the team decided about them: don't edit one to get a change through<!-- guardrails:begin -->, and the harness blocks edits to them once they exist<!-- guardrails:end -->. Agree a new property test's rules with the user before you write the file. When a rule or a property seems wrong, say so and ask the user.
 
 `{{VERIFY}}` also runs the tests that start containers, so Docker must be running. If it isn't, say that those tests didn't run. Don't skip or disable them.
 
@@ -64,7 +64,7 @@ In Claude Code, a hook runs the gates that need no Docker whenever a turn ends w
 ## How to work here
 
 - If you can describe the change in one sentence, make it. Otherwise read the code it touches and agree a plan with the user first, with the `grilling` or `html-plan` skill if installed.
-- For a bug, first write a test that fails because of it, then fix the code.
+- For a bug, first write a test that fails because of it, then fix the code. That test guards one place. In your report, say whether another class could make the same mistake; when one could, offer the check that stops it everywhere: a type or a narrower constructor where the compiler can hold the rule, otherwise `add-rule`.
 - A new setting, column, flag, status or permission is finished when something sets it, something acts on it, and a test shows that changing it changes the outcome. Storing it and showing it again on its own screen isn't that. When a call to another system fails, say so to the caller or log it at WARN with what is now missing: an empty result reads as "nothing found".
 - Before you write a method or component, search the repository's own code, backend and frontend, for code that already does it. Reuse it, or move the shared logic into one place in this change. Don't leave a note to extract it later: the next session won't see it.
 - Write tests with the `writing-springboot-tests` skill if installed, also when working test-first with `tdd`: it has the Boot 4 wiring and the WireMock and Testcontainers templates.

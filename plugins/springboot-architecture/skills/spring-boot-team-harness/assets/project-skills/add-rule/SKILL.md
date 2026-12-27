@@ -1,13 +1,15 @@
 ---
 name: add-rule
-description: Turns a rule this project's code must keep (only one module may read a database, only one service may create an access proof, no controller may call a lookup that trusts its input) into an ArchUnit test the build enforces and the harness protects. Use when the user states such a rule, when a review finds a break of one, when a decision record says "always" or "never" about code, or when the user asks to find the rules the code relies on but nothing enforces.
+description: Turns a rule this project's code must keep (only one module may read a database, only one service may create an access proof, no controller may call a lookup that trusts its input) into an ArchUnit test the build enforces and the harness protects. Use when the user states such a rule, when the user corrects a mistake that another class could make in the same way, when a review finds a break of one, when a decision record says "always" or "never" about code, or when the user asks to find the rules the code relies on but nothing enforces.
 ---
 
 # Add a rule
 
 The harness's `CodeRulesTests` holds rules every Spring Boot project shares. A rule that belongs to this project, such as "only `caller` reads the patient database" or "only `AccessDecisions` makes an `AccessGrant`", goes in its own test, so the build fails on the next break instead of a reviewer having to remember it.
 
-When asked to find rules nobody wrote down, list candidates before writing any test. A candidate is a pattern every current caller follows: one package builds a type, one module asks for a bean, no controller touches a lookup. Give each one its evidence (the callers that follow it, a fix in `git log` that restored it, a decision record that implies it) and any code that already breaks it, which may be a bug. The user picks which ones become rules; take each through the steps below. A rule about values rather than structure, such as "a balance never goes negative", is a property test, not an ArchUnit rule: use `writing-springboot-tests`.
+Only a rule about structure is an ArchUnit test. One the compiler can hold is a type. One about values, such as "a balance never goes negative", is a property test, and a single wrong result is a plain test: use `writing-springboot-tests` for both.
+
+When asked to find rules nobody wrote down, list candidates before writing any test. A candidate is a pattern every current caller follows: one package builds a type, one module asks for a bean, no controller touches a lookup. Give each one its evidence (the callers that follow it, a fix in `git log` that restored it, a decision record that implies it) and any code that already breaks it, which may be a bug. The user picks which ones become rules; take each through the steps below.
 
 1. Write the rule in one sentence, with its reason, and agree it with the user. Add that sentence to the `Failures` list in `REVIEW.md`, since a reviewer must still catch what the test can't see.
 2. Pick the shape that fits. Each is one ArchUnit rule on the production classes:
