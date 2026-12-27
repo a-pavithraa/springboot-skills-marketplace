@@ -131,7 +131,7 @@ fi
 
 # Gradle indents test failures, and repeats compiler errors indented under "What went wrong".
 errors() {
-  sed 's/^[[:space:]]*//' \
+  sed 's/^[[:space:]]*//' | grep -vF '[WARNING] harness: ' \
     | grep -E "\[ERROR\]|\.java:[0-9]+: error:|was violated|^(Method|Field|Class|Constructor) <|is defined by no dependency|is deprecated|$BUILD_FILE_LINE|lets Hibernate change the schema|writes Flyway" \
     | grep -vE 'Re-run Maven|-> \[Help|To see the full stack trace|^\[ERROR\] *$|^\[ERROR\] +[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*:[0-9]+ ' \
     | awk '!seen[$0]++'
@@ -140,7 +140,7 @@ errors() {
 # stdin as the inside of a JSON string.
 json_text() {
   awk 'BEGIN { ORS = "" }
-       { gsub(/\r/, ""); gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
+       { gsub(/\r/, ""); gsub(/\\/, "&&"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
 }
 
 block() {
@@ -233,14 +233,6 @@ if $GRADLE; then
 else
   run_gates() { "$MAVEN" -q -B test -Dtest="$FAST_TESTS" -Dsurefire.failIfNoSpecifiedTests=false; }
 fi
-if output=$(run_gates 2>&1); then
-  printf '%s\n' "$state" > "$PASSED"
-  rm -f "$FAILED"
-  record passed "" "$count"
-  exit 0
-fi
-
-stop_if_not_run "$output"
 
 # How a diagnostic names a file: compiler errors by path, ArchUnit by class name, other checks by file name.
 names() {
@@ -256,6 +248,29 @@ names() {
   done
 }
 owned=$(printf '%s\n' "$changed" | names)
+
+# warnings: what a rule at warn found in a file this session changed, under the rule's heading. A rule the team accepted
+# with a reason has only a heading, so it says nothing here.
+warnings() {
+  cat "$($GRADLE && echo build/harness-warnings/harnessCheck || echo target/harness-warnings)"/*.txt 2> /dev/null | tr -d '\r' \
+    | owned="$owned" awk '
+        BEGIN { count = split(ENVIRON["owned"], names, "\n") }
+        /^[^ ]/ { heading = $0; next }
+        { for (i = 1; i <= count; i++) if (names[i] != "" && index($0, names[i])) {
+            if (heading != "") print heading
+            heading = ""; print; next } }'
+}
+if output=$(run_gates 2>&1); then
+  printf '%s\n' "$state" > "$PASSED"
+  rm -f "$FAILED"
+  record passed "" "$count"
+  mentioned=$(warnings)
+  [ -z "$mentioned" ] || printf '{"systemMessage":"%s"}\n' "$({ echo "Harness: the gates pass. The team still has to decide about these in files this session changed:"
+    printf '%s\n' "$mentioned" | head -20; } | json_text)"
+  exit 0
+fi
+
+stop_if_not_run "$output"
 found=$(printf '%s\n' "$output" | errors)
 mine=$( [ -n "$owned" ] && printf '%s\n' "$found" | grep -F -f <(printf '%s\n' "$owned") || true)
 if [ -n "$mine" ]; then

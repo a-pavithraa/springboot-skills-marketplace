@@ -55,7 +55,7 @@ LogLeakCheck.email-address=warn
 - A line that isn't in this form, or a rule named twice, fails `BuildSetupTests.teamChoicesAreReadable`. A rule nothing here checks prints a warning.
 - `baseline.py` records nothing for a rule at `error` or `warn`. NullAway has no level.
 - The assessment ignores the file: it reports what every rule finds.
-- Warnings are in the test output. Gradle hides the output of passing tests, so there they show with `--info`.
+- Warnings are in the test output, and in `target/harness-warnings/`, one file per rule. Gradle hides the output of passing tests, so there each rule's first line follows the test task, and the rest is in `build/harness-warnings/<task>/`; a task Gradle skips as up to date prints nothing. A rule's file changes when its test runs. On GitHub Actions the run's summary page lists them and each undecided rule is an annotation, with no change to the workflow. With `--guardrails`, the Stop hook names the undecided ones in files the session changed; it never blocks on them.
 - With `--guardrails`, agents can't edit the file, and a pull request that lowers a level needs the `harness-rule-change` label. Without it, only the diff shows the change.
 - A rule test the team edited before this file existed ignores it. The installer names each one.
 

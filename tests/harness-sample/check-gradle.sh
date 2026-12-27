@@ -253,6 +253,15 @@ reset
 base=$(git rev-parse HEAD)
 echo 'CodeRulesTests.codeLogsInsteadOfPrinting=error' > src/test/resources/harness-rules.properties
 expect_failure "choices: at error a recorded violation fails" 'was violated' test --tests '*.CodeRulesTests'
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=warn' > src/test/resources/harness-rules.properties
+if GITHUB_STEP_SUMMARY=$PWD/build/summary.md ./gradlew test --tests '*.CodeRulesTests' > out.log 2>&1 \
+  && grep -q '^.WARNING. harness: CodeRulesTests.codeLogsInsteadOfPrinting: 1 to decide on' out.log \
+  && [ "$(grep -c '^::warning title=Team harness::' out.log)" -eq 1 ] \
+  && grep -q 'Method <com.acme.shop.orders.Orders' build/summary.md \
+  && grep -q 'Method <com.acme.shop.orders.Orders' build/harness-warnings/test/CodeRulesTests.codeLogsInsteadOfPrinting.txt; then
+  pass "warnings: shown after the tests, in a file and on GitHub"
+else fail "warnings: not shown"; tail -30 out.log; ls -R build/harness-warnings; fi
+reset
 perl -pi -e 's|return catalog|System.out.println(quantity);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "baseline: a new violation still fails" 'was violated' test --tests '*.CodeRulesTests'
 perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discounts.cap();\n        return catalog|' \
