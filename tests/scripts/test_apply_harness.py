@@ -923,6 +923,7 @@ class ApplyHarnessTests(unittest.TestCase):
                 self.assertEqual(0, first.returncode, first.stderr)
                 gate = root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java"
                 self.assertEqual(declared, gate.exists())
+                self.assertIn(f"HAS_MODULES = {str(declared).lower()};", gate.with_name("HarnessSupport.java").read_text(encoding="utf-8"))
                 self.assertEqual(not declared, "module boundaries aren't checked: nothing in the project declares modules" in first.stdout)
                 self.run_script(root)
                 self.assertEqual(declared, gate.exists(), "a rerun keeps the choice and doesn't read back what the harness added")
@@ -945,6 +946,7 @@ class ApplyHarnessTests(unittest.TestCase):
         text = gate.read_text(encoding="utf-8")
         self.assertIn('> MODULES = List.of("web", "modules.billing");', text)
         self.assertIn('NOT_MODULES = List.of("common", "modules", "modules.shipping");', text)
+        self.assertIn('MODULES = List.of("web", "modules.billing");', gate.with_name("HarnessSupport.java").read_text(encoding="utf-8"))
         self.assertIn("The modules, under `com.acme.orders`, are `web`, `modules.billing`", (root / "AGENTS.md").read_text(encoding="utf-8"))
 
         (root / java / "modules/returns").mkdir()

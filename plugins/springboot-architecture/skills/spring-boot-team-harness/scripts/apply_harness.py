@@ -1942,6 +1942,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         "{{BASE_PACKAGE}}": base_package,
         "{{TEST_PACKAGE}}": base_package,
         "{{APP_CLASS}}": f"{app_package}.{app_class}",
+        "{{HAS_MODULES}}": str(bool(modules)).lower(),
         "{{MODULES}}": ", ".join(f'"{name}"' for name in names),
         "{{NOT_MODULES}}": ", ".join(f'"{name}"' for name in others),
         "{{MODULES_ARE}}": (f"The modules, under `{base_package}`, are " + ", ".join(f"`{name}`" for name in names)
