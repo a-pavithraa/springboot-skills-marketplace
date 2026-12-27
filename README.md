@@ -150,13 +150,13 @@ The page it draws has these tabs:
 | **Findings** | Causes grouped by harm, worst first: confirmed bugs, runtime misbehaviour, boundaries, null safety, tests, shape, comments. Filter by module, harm, action or search; tick cards to build one `fix-audit` command |
 | **Tests** | Flagged test methods with their bodies, slow or flaky tests, Spring contexts |
 | **Modules** | Findings per module and part, beside churn; a click filters Findings |
-| **Set up** | Each part of the harness, what it would flag here, and the `apply_harness.py --areas` command for the ticked parts |
+| **Set up** | Each part of the harness and each of its rules: what it would flag here, how strict it is and what that does. Change a level or tick an extra, and copy the `apply_harness.py` command and the lines for `harness-rules.properties` |
 | **Limits** | What the assessment read and what it couldn't |
 
 | Script | What it does |
 | --- | --- |
 | `apply_harness.py` | Adds the harness. `--areas` picks the parts, `--guardrails` adds the hooks and integrity check, `--nullaway` null checks, `--observability` adds the [observability pack](#observability), `--parallel-tests` (experimental) runs unit tests side by side and Spring tests one at a time |
-| `assess.py` | Records what the harness would find, by rule and module, with comment, test-context and churn signals. `--measure-contexts` times the project's own test suite before the harness is in it. `--render` draws the page from the agent's `conclusions.json`; `--check` proves a cause fixed |
+| `assess.py` | Records what the harness would find, by rule and module, with comment, test-context and churn signals. `--measure-contexts` times the project's own test suite before the harness is in it. `--render` draws the page from the agent's `conclusions.json`; `--check` proves a cause fixed; `--against` an earlier report tells what was fixed from what was accepted, loosened or not checked |
 | `serve.py` | Serves the page locally with an Agent panel: ask about a finding, click **Prove it**, or ask about a module or any selected text |
 | `baseline.py` | Marks methods NullAway rejects `@NullUnmarked`, freezes ArchUnit violations with `FreezingArchRule`, records Modulith violations in `modulith_store` by module and type, so the record survives edits, and build and configuration problems in `harness_store`. Fixed violations drop out |
 | `fix_nullaway.py` | Previews record components that may need `@Nullable` and groups findings with their call sites. `--apply` updates code and removes marks it no longer needs; `--mark-new` keeps fixes and re-marks newly failing code |
