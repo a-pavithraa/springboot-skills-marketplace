@@ -62,8 +62,8 @@ from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_
                            gradle_declared, installed_rule_areas, last_install_options, maven_boot_version, no_application,
                            nullaway_stays_out, rule_area, runs_nullaway)
 import jev  # noqa: E402
-from baseline import (ARCHUNIT_STORE, NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder, declared_rules, masked,  # noqa: E402
-                      nullaway_only, rule_names, rules_run, test_reports)
+from baseline import (ARCHUNIT_STORE, BOUNDARY_RULE, CHOICE, NEVER_RECORDED, RULE_CHOICES, RULES_RAN, build_folder,  # noqa: E402
+                      declared_rules, masked, nullaway_only, rule_names, rules_run, test_reports)
 
 AREAS = (*INSTALLABLE, "comments")
 # The harness's own tests, timed apart: a suite measured before it was installed didn't run them.
@@ -1026,6 +1026,80 @@ def gates_run(target: Path) -> list[str]:
     return sorted(tests | ({"NullAway", "ErrorProne"} if runs_nullaway(target, declared, tool == "gradle") else set()))
 
 
+def default_level(rule: str) -> str:
+    """The level of a rule the team's file doesn't name, as in RuleChoices.java."""
+    if rule == REMOTE_CALLS:
+        return "warn"
+    return "error" if rule.startswith("LogLeakCheck.") or rule.partition(".")[2] in NEVER_RECORDED else "new-only"
+
+
+def team_choices(project: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """The level and the reason the team gave each rule, and the lines of its file that stop every rule until they are
+    fixed, as RuleChoices.java reads them."""
+    file = project / RULE_CHOICES
+    lines = file.read_text(encoding="utf-8-sig", errors="replace").splitlines() if file.is_file() else []
+    chosen, mistakes = {}, []
+    for number, line in enumerate(lines, 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        read = CHOICE.fullmatch(line)
+        wrong = (f"not <rule>=<level> <reason>: {masked(line)}" if not read else
+                 f"{read[1]} keeps no record, so new-only can't work" if read[2] == "new-only" != default_level(read[1]) else
+                 f"{read[1]} is already set above" if read[1] in chosen else "")
+        if wrong:
+            mistakes.append(f"{Path(RULE_CHOICES).name}, line {number}: {wrong}")
+        else:
+            chosen[read[1]] = read[2], masked(line.partition("=")[2].partition(" ")[2].strip())
+    return chosen, mistakes
+
+
+def recorded_counts(project: Path) -> dict[str, int]:
+    """How many older problems the commit's records hold per rule. A rule that is missing has no record: 0 is one whose
+    record is empty."""
+    names = rule_names([path for name in RULE_TESTS for path in (project / "src" / "test").rglob(name + ".java")])
+    counts = {}
+    for description, violations in read_archunit_store(project / ARCHUNIT_STORE).items():
+        test_class, rule = name_rule(description, names)
+        if test_class in RULE_TESTS:
+            counts[f"{test_class}.{rule}"] = counts.get(f"{test_class}.{rule}", 0) + len(violations)
+    for record in (project / HARNESS_STORE).glob("*.txt"):
+        counts[record.stem] = len(record.read_text(encoding="utf-8").splitlines())
+    boundaries = project / MODULITH_STORE
+    if boundaries.is_file():
+        counts[BOUNDARY_RULE] = len(boundaries.read_text(encoding="utf-8").splitlines())
+    return counts
+
+
+def own_rule_tests(project: Path) -> list[str]:
+    """The team's own ArchUnit tests, which this report says nothing about."""
+    ours = {source.stem for source in (SCRIPTS.parent / "assets" / "tests").glob("*.java")}
+    return sorted(source.stem for source in (project / "src" / "test").rglob("*.java") if source.stem not in ours
+                  and re.search(r"^import (?:static )?com\.tngtech\.archunit\.", source.read_text(encoding="utf-8", errors="replace"), re.M))
+
+
+def rule_rows(chosen: dict[str, tuple[str, str]], recorded: dict[str, int], ran: list[str], findings: list[dict]) -> list[dict]:
+    """Each rule a team can set a level for: that level and its default, the team's reason, how many older problems the
+    commit records (None without a record), and what the rule found (None when it didn't run). The findings are what the
+    rule sees with no choice and no record."""
+    leaks = re.findall(r'"(LogLeakCheck\.[\w-]+)"', (SCRIPTS.parent / "assets" / "observability" / "LogLeakCheck.java")
+                       .read_text(encoding="utf-8"))
+    rules = {*(rule for rule in rule_catalog() if rule not in FIXED_RULES), BOUNDARY_RULE, *leaks}
+    found = Counter(BOUNDARY_RULE if finding["rule"].startswith("ModuleBoundariesTests.") else finding["rule"]
+                    for finding in findings)
+    rows = []
+    for rule in sorted(rules):
+        level, reason = chosen.get(rule, (default_level(rule), ""))
+        checked = rule in ran or rule == BOUNDARY_RULE and "ModuleBoundariesTests" in ran
+        rows.append({"rule": rule, "level": level, "default": default_level(rule), "reason": reason,
+                     "recorded": recorded.get(rule), "ran": checked, "found": found[rule] if checked else None})
+    return rows
+
+
+def not_covered(report: dict) -> str:
+    own = report.get("own_rule_tests", [])
+    return "the project's own rule tests: " + ", ".join(own) if own else ""
+
+
 def null_checks(target: Path) -> list[str]:
     """What turns NullAway on for the assessment: an install leaves it out unless asked, and the report shows what it
     would find. A build that runs it keeps its mode, and one whose Java is too old goes without."""
@@ -1921,6 +1995,13 @@ def brief(report: dict, limit: int = 60) -> str:
               if text]
     if module_api_note(report):
         lines.append(f"NOTE: {module_api_note(report)}")
+    for row in report.get("rules", []):
+        if row["level"] != row["default"] or row["reason"]:
+            lines.append(f"CHOICE: {row['rule']}={row['level']} (default {row['default']}): "
+                         f"{row['reason'] or 'no reason given'}")
+    lines += [f"MISTAKE: {mistake}. Every rule stops until it is fixed" for mistake in report.get("choice_mistakes", [])]
+    if not_covered(report):
+        lines.append(f"NOT COVERED: {not_covered(report)}")
     lines.append("Each line: cause id, gate or signal, count, rule, cause, modules; then one example. "
                  "assess.py --show FOLDER ID prints every finding of a cause, work item or rule.")
     later = settled_later(report)
@@ -4115,6 +4196,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 f'<a href="#blind">{f"{rest} more in Limits" if rest else "See Limits"}</a></p></div>')
 
     skipped, todo, other = plain_limits(report.get("build_warning", ""))
+    todo += [f"Fix {mistake}. Until then every rule stops." for mistake in report.get("choice_mistakes", [])]
     if module_api_note(report):
         todo.append(module_api_note(report))
     say = (f"Some checks didn't run, and the harness needs {len(todo)} setup "
@@ -4235,6 +4317,11 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     if report["build_note"]:
         blind.insert(0, ("The build", first_line))
     blind[:0] = [("Note", sentence) for sentence in other]
+    if report.get("rules"):
+        blind.append(("Log leaks", "Whether passwords, tokens or email addresses reach the logs. Only the whole test suite "
+                                   "with the harness's log check in it shows that."))
+    if not_covered(report):
+        blind.append(("Your own rules", f"This report leaves out {not_covered(report)}."))
     blind.append(("Behaviour", "How the code behaves when it runs, its configuration per environment, and whether the "
                                "tests would catch a bug. Mutation testing answers the last one; this assessment ran no "
                                "tests for it."))
@@ -4426,7 +4513,10 @@ def main():
                      "*.java")), "tests": test_counts(source, base),
                  "module_api_declared": module_api_declared(source),
                  "harnessed": installed_rule_areas(source / "src" / "test" / "java" / Path(*base.split("."))) is not None,
-                 "observability_installed": (source / "docs" / "observability.md").exists()}
+                 "observability_installed": (source / "docs" / "observability.md").exists(),
+                 "own_rule_tests": own_rule_tests(source)}
+        chosen, mistakes = team_choices(source)
+        recorded = recorded_counts(source)
         # Read before the gates change the checkout: the build, its lock and this machine's JDK decide it, with or
         # without --no-build, as they do for the installer.
         left_out = (nullaway_stays_out(source, last_install_options(source))
@@ -4477,7 +4567,9 @@ def main():
               "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
               "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],
               "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
-              "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview}
+              "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview,
+              "rules": rule_rows(chosen, recorded, ran, findings), "choice_mistakes": mistakes,
+              "own_rule_tests": facts["own_rule_tests"]}
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
