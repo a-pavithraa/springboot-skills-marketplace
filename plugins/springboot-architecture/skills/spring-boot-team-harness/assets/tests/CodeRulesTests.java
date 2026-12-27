@@ -168,7 +168,9 @@ class CodeRulesTests {
             "org.springframework.kafka.core.KafkaOperations",
             "org.springframework.amqp.core.AmqpTemplate",
             "org.springframework.amqp.core.AsyncAmqpTemplate",
-            "org.springframework.messaging.core.MessageSendingOperations",
+            "org.springframework.jms.core.JmsMessageOperations",
+            "org.springframework.amqp.rabbit.core.RabbitMessageOperations",
+            "org.springframework.messaging.simp.SimpMessageSendingOperations",
             "org.springframework.cloud.stream.function.StreamOperations",
             "io.awspring.cloud.sqs.operations.MessagingOperations",
             "io.awspring.cloud.sqs.operations.AsyncMessagingOperations",
@@ -177,8 +179,8 @@ class CodeRulesTests {
             "jakarta.jms.JMSProducer",
             "org.apache.kafka.clients.producer.Producer");
 
-    private static final Pattern SENDS_A_MESSAGE =
-            Pattern.compile("send(Default|Async|Many|ManyAsync|Notification)?|\\w*[cC]onvertAndSend(ToUser)?");
+    private static final Pattern SENDS_A_MESSAGE = Pattern.compile("send(Default|Async|Many|ManyAsync|Notification)?"
+            + "|\\w*[cC]onvertAndSend(ToUser)?|\\w*[sS]endAndReceive\\w*");
 
     /** Methods of this project that make a remote call, directly or through other methods of this project. */
     private static final Set<JavaMethod> REMOTE_CALLERS = remoteCallers();
@@ -630,8 +632,9 @@ class CodeRulesTests {
                 .should(notSendAMessageInsideATransaction())
                 .because("the message can arrive before the transaction commits, so whoever reads it doesn't find the "
                         + "rows yet, and a rollback leaves a message about nothing. Publish an event and send the "
-                        + "message from a @TransactionalEventListener or an @ApplicationModuleListener, or store it "
-                        + "with the rows in an outbox. A sender that takes part in the transaction is fine")
+                        + "message from a listener that runs after the commit, or store it with the rows in an outbox "
+                        + "if it must not get lost. A sender that waits for this commit, such as a transacted session "
+                        + "Spring synchronizes with it, is fine")
                 .allowEmptyShould(true))
                 .check(MAIN);
     }
@@ -1994,13 +1997,17 @@ class CodeRulesTests {
                 CodeRulesTests::startsATransaction, CodeRulesTests::waitsForAnotherSystem);
     }
 
-    /** A listener that runs after the commit, or gets the event again until it succeeds, is where sending belongs. */
+    /** A listener that runs after the commit is where sending belongs; one that runs before it is in the transaction. */
     private static ArchCondition<JavaMethod> notSendAMessageInsideATransaction() {
         return notReachInsideATransaction("not send a message inside a transaction",
-                method -> startsATransaction(method) && Stream.of(
-                                "org.springframework.transaction.event.TransactionalEventListener",
-                                "org.springframework.modulith.events.ApplicationModuleListener")
-                        .noneMatch(method::isMetaAnnotatedWith),
+                method -> {
+                    Optional<? extends JavaAnnotation<?>> listener = method.tryGetAnnotationOfType(
+                            "org.springframework.transaction.event.TransactionalEventListener");
+                    return listener.isPresent()
+                            ? enumValue(listener.get(), "phase").equals(Optional.of("BEFORE_COMMIT"))
+                            : startsATransaction(method) && !method.isAnnotatedWith(
+                                    "org.springframework.modulith.events.ApplicationModuleListener");
+                },
                 call -> SENDS_A_MESSAGE.matcher(call.getName()).matches()
                         && MESSAGE_SENDERS.stream().anyMatch(call.getTargetOwner()::isAssignableTo));
     }

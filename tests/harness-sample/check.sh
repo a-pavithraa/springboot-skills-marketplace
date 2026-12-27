@@ -1012,6 +1012,8 @@ public interface JmsOperations {
     void convertAndSend(String destination, Object message);
 
     Object receiveAndConvert(String destination);
+
+    Object sendAndReceive(String destination, Object message);
 }
 JAVA
 stub org/springframework/kafka/core/KafkaOperations <<'JAVA'
@@ -1029,6 +1031,7 @@ import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -1045,6 +1048,22 @@ public class Labels {
 
     public void inACallback(TransactionTemplate transaction, KafkaOperations<String, Long> kafka) {
         transaction.executeWithoutResult(status -> kafka.send("labels", 1L));
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)
+    public void justBeforeTheCommit(JmsOperations jms) {
+        jms.convertAndSend("labels", 1L);
+    }
+
+    @Transactional
+    public Object andWaitsForTheAnswer(JmsOperations jms) {
+        return jms.sendAndReceive("labels", 1L);
+    }
+
+    @TransactionalEventListener
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void afterTheCommitToAPrinter(Printer printer) {
+        printer.print(1L);
     }
 
     public void withoutATransaction(JmsOperations jms) {
@@ -1103,11 +1122,11 @@ if [ "$(grep -c '^  Method ' $waits)" -eq 8 ] && grep -q 'Dispatched.send()> cal
   pass "CodeRulesTests: one warning for a remote call that five transactions may reach"
 else fail "CodeRulesTests: expected 8 warnings, one of them for 5 transactions"; cat $waits; fi
 sent=target/harness-warnings/CodeRulesTests.messagesWaitForTheCommit.txt
-for early in printed queuedForAPrinter inACallback; do
+for early in printed queuedForAPrinter inACallback justBeforeTheCommit andWaitsForTheAnswer; do
   if grep -qF ".$early(" $sent; then pass "CodeRulesTests: a message sent before the commit is reported, $early"
   else fail "CodeRulesTests: a message sent before the commit was not reported, $early"; fi
 done
-for allowed in withoutATransaction onlyReading afterTheCommit inAModulesListener; do
+for allowed in withoutATransaction onlyReading afterTheCommit afterTheCommitToAPrinter inAModulesListener; do
   if grep -qF ".$allowed(" $sent; then fail "CodeRulesTests: reported as a message sent before the commit, $allowed"
   else pass "CodeRulesTests: not reported as a message sent before the commit, $allowed"; fi
 done
