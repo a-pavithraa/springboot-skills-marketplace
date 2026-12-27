@@ -100,6 +100,7 @@ lowered_levels() {
   { git show "$fork:$1" 2> /dev/null | tr -d '\r' | sed "1s/^$mark//; s/^/B/"
     git show "HEAD:$1" 2> /dev/null | tr -d '\r' | sed "1s/^$mark//; s/^/H/"; } | awk '
     function unnamed(rule) {
+      if (rule == "CodeRulesTests.messagesWaitForTheCommit") return 1
       if (rule == "CodeRulesTests.transactionsDontReachRemoteCalls") return 1
       return rule ~ /^LogLeakCheck\.|\.(springTestsHoldTheContextLock|testsThatChangeGlobalStateHoldItsLock|parallelSettingsLiveInOneFile)$/ ? 3 : 2
     }

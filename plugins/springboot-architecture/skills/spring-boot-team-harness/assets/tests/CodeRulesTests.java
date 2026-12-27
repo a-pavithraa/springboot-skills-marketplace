@@ -161,6 +161,25 @@ class CodeRulesTests {
             "org.springframework.ai.model.Model", Pattern.compile("call|embed\\w*"),
             "org.springframework.ai.chat.client.ChatClient$CallResponseSpec", Pattern.compile(".*"));
 
+    /** Hand a message to a broker or a WebSocket: JMS, Kafka, RabbitMQ, SQS, SNS, Spring Cloud Stream and STOMP. */
+    private static final List<String> MESSAGE_SENDERS = List.of(
+            "org.springframework.jms.core.JmsOperations",
+            "org.springframework.jms.core.JmsClient$OperationSpec",
+            "org.springframework.kafka.core.KafkaOperations",
+            "org.springframework.amqp.core.AmqpTemplate",
+            "org.springframework.amqp.core.AsyncAmqpTemplate",
+            "org.springframework.messaging.core.MessageSendingOperations",
+            "org.springframework.cloud.stream.function.StreamOperations",
+            "io.awspring.cloud.sqs.operations.MessagingOperations",
+            "io.awspring.cloud.sqs.operations.AsyncMessagingOperations",
+            "io.awspring.cloud.sns.core.SnsOperations",
+            "jakarta.jms.MessageProducer",
+            "jakarta.jms.JMSProducer",
+            "org.apache.kafka.clients.producer.Producer");
+
+    private static final Pattern SENDS_A_MESSAGE =
+            Pattern.compile("send(Default|Async|Many|ManyAsync|Notification)?|\\w*[cC]onvertAndSend(ToUser)?");
+
     /** Methods of this project that make a remote call, directly or through other methods of this project. */
     private static final Set<JavaMethod> REMOTE_CALLERS = remoteCallers();
 
@@ -600,6 +619,19 @@ class CodeRulesTests {
                 .because("a transaction may hold its database connection while another system answers, so a slow "
                         + "server can drain the connection pool. Follow the calls named here: if they really happen, "
                         + "make the remote call before or after the transaction")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    /** Only reported, like the rule above: a sender that joins the transaction, or an outbox, makes the same call safe. */
+    @Test
+    void messagesWaitForTheCommit() {
+        chosen("CodeRulesTests.messagesWaitForTheCommit", methods()
+                .should(notSendAMessageInsideATransaction())
+                .because("the message can arrive before the transaction commits, so whoever reads it doesn't find the "
+                        + "rows yet, and a rollback leaves a message about nothing. Publish an event and send the "
+                        + "message from a @TransactionalEventListener or an @ApplicationModuleListener, or store it "
+                        + "with the rows in an outbox. A sender that takes part in the transaction is fine")
                 .allowEmptyShould(true))
                 .check(MAIN);
     }
@@ -1928,7 +1960,7 @@ class CodeRulesTests {
                 .toList();
     }
 
-    /** One transaction that waits for a remote call: where it starts, and the methods on the way to the call. */
+    /** One transaction that leads to a call: where it starts, and the methods on the way to the call. */
     private record Wait(JavaCodeUnitAccess<?> first, String client, List<JavaMethod> way) {
 
         String transaction() {
@@ -1943,7 +1975,7 @@ class CodeRulesTests {
         }
     }
 
-    /** A call that matters on the way to a remote one: it waits for another system, or runs these methods. */
+    /** A call that matters on the way: the one looked for, or one that runs these methods. */
     private record Step(JavaCodeUnitAccess<?> call, List<JavaMethod> runs) {}
 
     private static String signature(JavaMethod method) {
@@ -1958,7 +1990,25 @@ class CodeRulesTests {
      * violation per method that makes the call, however many transactions lead to it, since that is what to decide on.
      */
     private static ArchCondition<JavaMethod> notReachARemoteSystemInsideATransaction() {
-        return new ArchCondition<>("not reach a remote system inside a transaction") {
+        return notReachInsideATransaction("not reach a remote system inside a transaction",
+                CodeRulesTests::startsATransaction, CodeRulesTests::waitsForAnotherSystem);
+    }
+
+    /** A listener that runs after the commit, or gets the event again until it succeeds, is where sending belongs. */
+    private static ArchCondition<JavaMethod> notSendAMessageInsideATransaction() {
+        return notReachInsideATransaction("not send a message inside a transaction",
+                method -> startsATransaction(method) && Stream.of(
+                                "org.springframework.transaction.event.TransactionalEventListener",
+                                "org.springframework.modulith.events.ApplicationModuleListener")
+                        .noneMatch(method::isMetaAnnotatedWith),
+                call -> SENDS_A_MESSAGE.matcher(call.getName()).matches()
+                        && MESSAGE_SENDERS.stream().anyMatch(call.getTargetOwner()::isAssignableTo));
+    }
+
+    /** One violation per method that makes such a call, with the transactions that lead to it. */
+    private static ArchCondition<JavaMethod> notReachInsideATransaction(
+            String description, Predicate<JavaMethod> starts, Predicate<JavaCodeUnitAccess<?>> lookedFor) {
+        return new ArchCondition<>(description) {
             private final Map<String, List<Wait>> waits = new TreeMap<>();
 
             private final Map<JavaMethod, List<Step>> steps = new HashMap<>();
@@ -1970,7 +2020,7 @@ class CodeRulesTests {
 
             @Override
             public void check(JavaMethod method, ConditionEvents events) {
-                List<JavaCodeUnitAccess<?>> calls = callsInATransaction(method, startsATransaction(method));
+                List<JavaCodeUnitAccess<?>> calls = callsInATransaction(method, starts.test(method));
                 if (calls.isEmpty()) {
                     return;
                 }
@@ -1986,7 +2036,7 @@ class CodeRulesTests {
                         if (!step.runs().isEmpty()) {
                             step.runs().stream().filter(seen::add).forEach(target -> next.add(new Wait(here.first(), "",
                                     Stream.concat(here.way().stream(), Stream.of(target)).toList())));
-                        } else if (waitsForAnotherSystem(step.call()) && !(remote(step.call()) && reported.contains(last))) {
+                        } else if (lookedFor.test(step.call()) && !(remote(step.call()) && reported.contains(last))) {
                             // The last call of a chain such as post().uri().retrieve() names it best.
                             String client = step.call().getTargetOwner().getSimpleName() + "." + step.call().getName() + "()";
                             reached.merge(signature(last), new Wait(here.first(), client, here.way()),
@@ -2000,12 +2050,12 @@ class CodeRulesTests {
             private List<Step> stepsOf(JavaMethod method) {
                 return steps.computeIfAbsent(method, from -> inOrder(from).stream()
                         .map(call -> step(call))
-                        .filter(step -> !step.runs().isEmpty() || waitsForAnotherSystem(step.call()))
+                        .filter(step -> !step.runs().isEmpty() || lookedFor.test(step.call()))
                         .toList());
             }
 
             private Step step(JavaCodeUnitAccess<?> call) {
-                return new Step(call, waitsForAnotherSystem(call) ? List.of() : methodsThatMayRun(call));
+                return new Step(call, lookedFor.test(call) ? List.of() : methodsThatMayRun(call));
             }
 
             @Override

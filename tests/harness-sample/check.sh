@@ -1007,7 +1007,86 @@ public class Freight {
     }
 }
 JAVA
-reached() { "$MVN" -B test '-Dtest=CodeRulesTests#transactionsDontReachRemoteCalls' -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; }
+stub org/springframework/jms/core/JmsOperations <<'JAVA'
+public interface JmsOperations {
+    void convertAndSend(String destination, Object message);
+
+    Object receiveAndConvert(String destination);
+}
+JAVA
+stub org/springframework/kafka/core/KafkaOperations <<'JAVA'
+public interface KafkaOperations<K, V> {
+    void send(String topic, V value);
+
+    void flush();
+}
+JAVA
+cat > src/main/java/com/acme/shop/orders/Labels.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.jms.core.JmsOperations;
+import org.springframework.kafka.core.KafkaOperations;
+import org.springframework.modulith.events.ApplicationModuleListener;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
+
+public class Labels {
+    @Transactional
+    public void printed(JmsOperations jms) {
+        jms.convertAndSend("labels", 1L);
+    }
+
+    @Transactional
+    public void queuedForAPrinter(Printer printer) {
+        printer.print(1L);
+    }
+
+    public void inACallback(TransactionTemplate transaction, KafkaOperations<String, Long> kafka) {
+        transaction.executeWithoutResult(status -> kafka.send("labels", 1L));
+    }
+
+    public void withoutATransaction(JmsOperations jms) {
+        jms.convertAndSend("labels", 1L);
+    }
+
+    @Transactional
+    public Object onlyReading(JmsOperations jms, KafkaOperations<String, Long> kafka) {
+        kafka.flush();
+        return jms.receiveAndConvert("labels");
+    }
+
+    @TransactionalEventListener
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void afterTheCommit(JmsOperations jms) {
+        jms.convertAndSend("labels", 1L);
+    }
+
+    @ApplicationModuleListener
+    public void inAModulesListener(JmsOperations jms) {
+        jms.convertAndSend("labels", 1L);
+    }
+
+    interface Printer {
+        void print(long label);
+    }
+
+    static class QueuedPrinter implements Printer {
+        private final JmsOperations jms;
+
+        QueuedPrinter(JmsOperations jms) {
+            this.jms = jms;
+        }
+
+        @Override
+        public void print(long label) {
+            jms.convertAndSend("labels", label);
+        }
+    }
+}
+JAVA
+reached() { "$MVN" -B test '-Dtest=CodeRulesTests#transactionsDontReachRemoteCalls+messagesWaitForTheCommit' -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; }
 waits=target/harness-warnings/CodeRulesTests.transactionsDontReachRemoteCalls.txt
 if reached; then pass "CodeRulesTests: a remote call a transaction may reach doesn't fail the build"
 else fail "CodeRulesTests: a remote call a transaction may reach failed the build"; tail -40 out.log; fi
@@ -1023,6 +1102,15 @@ done
 if [ "$(grep -c '^  Method ' $waits)" -eq 8 ] && grep -q 'Dispatched.send()> calls .* inside 5 transactions: ' $waits; then
   pass "CodeRulesTests: one warning for a remote call that five transactions may reach"
 else fail "CodeRulesTests: expected 8 warnings, one of them for 5 transactions"; cat $waits; fi
+sent=target/harness-warnings/CodeRulesTests.messagesWaitForTheCommit.txt
+for early in printed queuedForAPrinter inACallback; do
+  if grep -qF ".$early(" $sent; then pass "CodeRulesTests: a message sent before the commit is reported, $early"
+  else fail "CodeRulesTests: a message sent before the commit was not reported, $early"; fi
+done
+for allowed in withoutATransaction onlyReading afterTheCommit inAModulesListener; do
+  if grep -qF ".$allowed(" $sent; then fail "CodeRulesTests: reported as a message sent before the commit, $allowed"
+  else pass "CodeRulesTests: not reported as a message sent before the commit, $allowed"; fi
+done
 mkdir -p src/test/resources
 echo "CodeRulesTests.transactionsDontReachRemoteCalls=error" > src/test/resources/harness-rules.properties
 if reached; then fail "rule levels: error on a rule that only reports was ignored"
