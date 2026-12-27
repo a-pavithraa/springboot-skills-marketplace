@@ -31,8 +31,9 @@ packages it checks changed. --adopt starts over and accepts what every rule find
 A build can pass without running a test. So the rules that ran are read from the reports this run wrote, and one that
 is missing stops the script. They are listed in target/harness-rules-ran.txt (build/ on Gradle).
 
-Those runs name the rule classes. The project's own build picks its tests itself and can leave them out, so last comes a
-dry run of that build. It stops the script when that build doesn't compile or wouldn't run a rule; the records stay.
+Those runs switch Error Prone's other checks off, and on Maven they name the rule classes, which goes around the build's
+own choice of tests. So last comes the project's own build: compiled with every check on and, on Maven, a dry run of its
+tests with the default profiles. The script stops when it doesn't compile or leaves a rule out; the records stay.
 """
 
 import argparse
@@ -113,8 +114,9 @@ KNOWN_FAILURES = (
     ("The forked VM terminated without properly saying goodbye", "The test JVM was killed, usually because the "
      "machine or container ran out of memory. Give it more memory, or lower the heaps."),
     ("warnings found and -Werror specified", "The build turns compiler warnings into errors. If the warnings are Error "
-     "Prone's, add -XepDisableAllWarnings after the harness's -Xplugin:ErrorProne in the pom: the checks that fail the "
-     "build stay on."),
+     "Prone's, switch those off: -XepDisableAllWarnings after the harness's -Xplugin:ErrorProne in the pom, or "
+     "options.errorprone.disableAllWarnings = true for compileJava in the Gradle build. The checks that fail the build "
+     "stay on."),
 )
 
 
@@ -490,7 +492,7 @@ def steps(project: Path) -> dict[str, tuple[str, ...]]:
     record_modules = () if (project / MODULITH_STORE).exists() else (
         "-Pharness.record=true" if gradle_build_file(project) else f"-D{RECORD_FLAG}",)
     if gradle_build_file(project):
-        return {"compile": ("compileJava",), "plain": ("test", "--rerun", "--test-dry-run"),
+        return {"compile": ("compileJava",), "plain": ("testClasses",),
                 "rules": ("test", "--rerun", *(part for name in recording_tests(project) for part in ("--tests", f"*.{name}")),
                           "-Pharness.record=true"),
                 "modules": ("test", "--rerun", "--tests", "*.ModuleBoundariesTests", *record_modules)}
@@ -568,12 +570,14 @@ def record_rule_violations(project: Path) -> set[str]:
 
 def not_enforced(project: Path, ran: set[str]) -> str:
     """Why the project's own build wouldn't fail on the rules this run checked, or "". JUnit's dry run picks the tests
-    as that build does and runs none; a JUnit too old for it runs them, which shows the same."""
+    as that build does and runs none; a JUnit too old for it runs them, which shows the same. Gradle's --tests keeps to
+    the build's own filters, so the run before showed that already."""
     if not ran:
         return ""
     before = test_reports(project)
     code, output = build(project, *steps(project)["plain"])
-    left_out = sorted({rule.split(".")[0] for rule in ran - set().union(*rules_run(project, before))})
+    selected = ran if gradle_build_file(project) and code == 0 else set().union(*rules_run(project, before))
+    left_out = sorted({rule.split(".")[0] for rule in ran - selected})
     if not left_out:
         return ""
     kept = "What was recorded is in place"
@@ -581,11 +585,10 @@ def not_enforced(project: Path, ran: set[str]) -> str:
         return failure(project, f"the project's own build fails with the harness in it. {kept}: fix the build and run "
                        "this again.", output)
     _, verify = wrapper_and_verify(project)
-    advice = ("the test task's filter, tags or enabled" if gradle_build_file(project) else
-              "Surefire's includes, excludes and groups, or skipTests. Where it lists <includes>, add "
-              + "".join(f"<include>**/{name}.java</include>" for name in left_out))
     return (f"ERROR: {verify} doesn't run {', '.join(left_out)}, so it passes whatever their rules would find. {kept}: "
-            f"let the build run these classes and run this again. Look at {advice}.")
+            "let the build run these classes and run this again. Look at Surefire's includes, excludes and groups, or "
+            "skipTests. Where it lists <includes>, add "
+            + "".join(f"<include>**/{name}.java</include>" for name in left_out) + ".")
 
 
 def records(project: Path) -> dict[Path, bytes]:

@@ -313,5 +313,19 @@ if (
 else fail "--areas: a formatter was added or the rules failed"; tail -40 out.log; fi
 rm -rf "$partial" out.log
 
+# A build that fails on warnings, with code that Error Prone only warns about.
+strict=$(mktemp -d)
+git archive "$(git rev-list --max-parents=0 HEAD)" | tar -x -C "$strict"
+if (
+  cd "$strict" && git init -q
+  if [ "$DSL" = kotlin ]; then echo 'tasks.withType<JavaCompile>().configureEach { options.compilerArgs.add("-Werror") }' >> "$BUILD"
+  else echo "tasks.withType(JavaCompile).configureEach { options.compilerArgs << '-Werror' }" >> "$BUILD"; fi
+  printf 'package com.acme.shop.orders;\n\nclass Sizes {\n    static int size(String text) {\n        int unused = 3;\n        return text.length();\n    }\n}\n' \
+    > src/main/java/com/acme/shop/orders/Sizes.java
+  python3 "$HARNESS/apply_harness.py" . --nullaway all && python3 "$HARNESS/baseline.py" . && ./gradlew -q compileJava --rerun
+) > out.log 2>&1; then pass "a build that fails on warnings still compiles with the harness"
+else fail "a build that fails on warnings doesn't compile with the harness"; tail -40 out.log; fi
+rm -rf "$strict" out.log
+
 echo
 if [ "$failures" -eq 0 ]; then echo "All Gradle harness checks passed ($DSL DSL)."; else echo "$failures Gradle harness check(s) failed ($DSL DSL)."; exit 1; fi

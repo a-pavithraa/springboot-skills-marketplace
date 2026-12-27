@@ -147,11 +147,13 @@ class ApplyHarnessTests(unittest.TestCase):
             self.assertEqual(pom, (root / "pom.xml").read_text(encoding="utf-8"))
 
     def test_error_prones_warnings_are_off_where_a_warning_fails_the_build(self):
-        for setting, expected in (("<!-- <failOnWarning>true</failOnWarning> -->", False),
-                                  ("<failOnWarning>true</failOnWarning>", True),
-                                  ("<compilerArgs><arg>-Werror</arg></compilerArgs>", True)):
-            root = self.project(STANDARD.replace("</project>", "  <profiles><profile><id>strict</id><properties>"
-                                                 f"{setting}</properties></profile></profiles>\n</project>"))
+        plugin = ("<plugin><artifactId>{}</artifactId><configuration><failOnWarning>true</failOnWarning></configuration>"
+                  "</plugin>").format
+        for setting, expected in ((plugin("maven-compiler-plugin"), True), (plugin("maven-dependency-plugin"), False),
+                                  (f"<!-- {plugin('maven-compiler-plugin')} -->", False),
+                                  ("<!-- --><arg>-Werror</arg>", True)):
+            root = self.project(STANDARD.replace("</project>", "  <profiles><profile><id>strict</id><build><plugins>"
+                                                 f"{setting}</plugins></build></profile></profiles>\n</project>"))
             self.assertEqual(self.run_script(root, "--nullaway", "all").returncode, 0)
             pom = (root / "pom.xml").read_text(encoding="utf-8")
             self.assertEqual(expected, "-Xplugin:ErrorProne -XepDisableAllWarnings " in pom, setting)

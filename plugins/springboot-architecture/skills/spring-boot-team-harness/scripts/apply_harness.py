@@ -317,7 +317,6 @@ def nullaway_checked(nullaway: str, base_package: str) -> str:
             "`@org.jspecify.annotations.NullMarked`)") if nullaway == "marked" else f"Code under `{base_package}`"
 
 
-FAILS_ON_WARNINGS = re.compile(r"-Werror\b|<failOnWarning>\s*true\b")
 GRADLE_BUILD_FILES = ("build.gradle.kts", "build.gradle")
 DUAL_BUILD_LIMIT = ("The rule tests in shared src/test/java import ArchUnit. The installer adds it to only one "
                     "build, so the other build would fail to compile the tests.")
@@ -446,6 +445,14 @@ def configures_compiler(pom: str) -> bool:
     return not ours and bool(COMPILER_PLUGIN.search(declared_part(pom)))
 
 
+def fails_on_warnings(pom: str) -> bool:
+    """Whether a compiler warning fails the build, also in one profile. Other plugins have a failOnWarning too."""
+    bare = re.sub(r"<!--.*?-->", "", pom, flags=re.S)
+    return bool(re.search(r"-Werror\b|<maven\.compiler\.failOnWarning>\s*true\b", bare)) or any(
+        COMPILER_PLUGIN.search(plugin) and re.search(r"<failOnWarning>\s*true\b", plugin)
+        for plugin in re.findall(r"<plugin>.*?</plugin>", bare, re.S))
+
+
 def compiler_plugin_managed(pom: str) -> str:
     """Move the project's maven-compiler-plugin from <build><plugins> to <pluginManagement>. The harness's plugin
     block appends its compiler arguments and processor paths to it there (combine.children="append"), so MapStruct
@@ -520,7 +527,7 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
                  .replace("{{NULLAWAY_SCOPE}}", nullaway_scope(nullaway)).replace("{{BASE_PACKAGE}}", base_package)
                  for name in ("properties", "dependencies", "modules-dependencies", "managed-dependencies", "plugins",
                               "rules-dependencies", "observability-dependencies")}
-    if FAILS_ON_WARNINGS.search(re.sub(r"<!--.*?-->", "", pom, flags=re.S)):
+    if fails_on_warnings(pom):
         # The checks that fail the build stay on; Error Prone's warnings would fail it too.
         fragments["plugins"] = fragments["plugins"].replace("-Xplugin:ErrorProne ",
                                                             "-Xplugin:ErrorProne -XepDisableAllWarnings ")
