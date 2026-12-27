@@ -44,8 +44,12 @@ import org.w3c.dom.Node;
 class BuildSetupTests {
 
     /** Boot artifacts that belong on the test classpath. */
+    private static final Pattern PROFILES_ON = Pattern.compile("(?:\\s-P\\s*|--activate-profiles[ =])[\"']?([\\w.,-]+)");
+
     private static final Set<String> TEST_ONLY =
-            Set.of("spring-boot-testcontainers", "spring-boot-docker-compose", "spring-boot-resttestclient");
+            Set.of("spring-boot-testcontainers", "spring-boot-docker-compose", "spring-boot-resttestclient",
+                    "spring-boot-webtestclient", "spring-boot-restdocs", "spring-boot-starter-restdocs",
+                    "spring-boot-test-autoconfigure");
 
     /**
      * HTTP client starters, with what main code uses from them. Tests often use one to call the running app; it
@@ -477,10 +481,11 @@ class BuildSetupTests {
             return List.of();
         }
         boolean failsafe = false;
+        Set<String> ciProfiles = profilesCiSwitchesOn();
         var plugins = pom().getElementsByTagName("plugin");
         for (int i = 0; i < plugins.getLength(); i++) {
             Element plugin = (Element) plugins.item(i);
-            if (inside(plugin, "profile")) {
+            if (inside(plugin, "profile") && !ciProfiles.contains(text(enclosing(plugin, "profile"), "id"))) {
                 continue;
             }
             boolean surefire = text(plugin, "artifactId").equals("maven-surefire-plugin");
@@ -507,6 +512,29 @@ class BuildSetupTests {
             }
         }
         return problems;
+    }
+
+    /** The Maven profiles a CI file at the repository's root names after -P: what runs there isn't "never run". */
+    private static Set<String> profilesCiSwitchesOn() throws IOException {
+        Path root = Path.of("").toAbsolutePath();
+        while (root.getParent() != null && !Files.exists(root.resolve(".git"))) {
+            root = root.getParent();
+        }
+        List<Path> files = new ArrayList<>(List.of(root.resolve(".gitlab-ci.yml"), root.resolve("Jenkinsfile")));
+        if (Files.isDirectory(root.resolve(".github/workflows"))) {
+            try (Stream<Path> workflows = Files.list(root.resolve(".github/workflows"))) {
+                workflows.forEach(files::add);
+            }
+        }
+        return files.stream().filter(Files::isRegularFile)
+                .flatMap(file -> PROFILES_ON.matcher(read(file)).results())
+                .flatMap(names -> Stream.of(names.group(1).split(",")))
+                .collect(Collectors.toSet());
+    }
+
+    private static Element enclosing(Element element, String name) {
+        Element parent = (Element) element.getParentNode();
+        return parent.getTagName().equals(name) ? parent : enclosing(parent, name);
     }
 
     private static boolean driverIn(Set<String> drivers, Dependency dependency) {

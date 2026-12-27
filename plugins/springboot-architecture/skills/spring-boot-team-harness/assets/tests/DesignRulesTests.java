@@ -88,6 +88,15 @@ class DesignRulesTests {
             "are domain types",
             type -> inLayer(type, "domain", "model") || type.isAnnotatedWith("jakarta.persistence.Entity"));
 
+    /**
+     * The domain types the rule checks. A JPA entity in an adapter's package, as in infra.persistence.entity, is the
+     * adapter's own row type: the domain is elsewhere. Other domain types may still use one, so DOMAIN keeps it.
+     */
+    private static final DescribedPredicate<JavaClass> CHECKED_DOMAIN = DescribedPredicate.describe(
+            "are domain types", // names the rule's record, so it stays as it was
+            type -> DOMAIN.test(type) && (inLayer(type, "domain")
+                    || !inLayer(type, "persistence", "infrastructure", "infra", "adapter")));
+
     private static final List<String> OUTER_LAYERS = List.of("controller", "web", "rest", "service", "application",
             "repository", "persistence", "infrastructure", "config", "client", "gateway", "adapter");
 
@@ -214,7 +223,7 @@ class DesignRulesTests {
     @Test
     void domainDependsOnNothingOuter() {
         chosen("DesignRulesTests.domainDependsOnNothingOuter", noClasses()
-                .that(DOMAIN)
+                .that(CHECKED_DOMAIN)
                 .should()
                 .dependOnClassesThat(OUTER.and(DescribedPredicate.not(DOMAIN)))
                 .orShould()
