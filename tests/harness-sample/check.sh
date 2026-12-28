@@ -3831,6 +3831,19 @@ rm -rf target/classes
 if "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 && git diff --quiet HEAD -- src; then
   pass "records: old code moved away and put back before the commit isn't new, and keeps its record"
 else fail "records: old code that was put back failed, or lost its record"; git status --short src; tail -40 out.log; fi
+# The end-of-turn run without the test classes: what a full run dropped stays dropped, and what is put back is written.
+perl -ni -e 'print unless /System\.out|int legacy = /' src/main/java/com/acme/shop/orders/Orders.java
+"$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || { fail "records: the fixed code failed"; tail -40 out.log; }
+fixed=$(git diff HEAD -- src/test/resources | cksum)
+if ! git diff --quiet HEAD -- src/test/resources/archunit_store \
+  && "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false -Dharness.productionOnly=true > out.log 2>&1 \
+  && [ "$(git diff HEAD -- src/test/resources | cksum)" = "$fixed" ]; then
+  pass "end of turn: a violation the full run dropped from the record stays out"
+else fail "end of turn: a fixed violation is back in the record"; git diff HEAD -- src/test/resources; tail -40 out.log; fi
+git checkout -q HEAD -- src/main && rm -rf target/classes
+if "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false -Dharness.productionOnly=true > out.log 2>&1 \
+  && git diff --quiet HEAD -- src; then pass "end of turn: old code that is put back is written to the record again"
+else fail "end of turn: put-back code failed, or its record is short"; git status --short src; tail -40 out.log; fi
 rm {src/test/resources,target/test-classes}/META-INF/services/org.junit.jupiter.api.extension.Extension \
   src/test/java/com/acme/shop/LogLeakCheck.java
 printf '%s\n' 'CodeRulesTests.codeLogsInsteadOfPrinting:warn' 'CodeRulesTests.springTestsHoldTheContextLock=new-only' \

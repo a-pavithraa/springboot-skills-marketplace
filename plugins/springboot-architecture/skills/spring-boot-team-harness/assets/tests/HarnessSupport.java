@@ -169,9 +169,9 @@ final class HarnessSupport {
     }
 
     /** Reads and updates a rule's record under the description it was recorded with. */
-    private record StoredAs(String description, ViolationStore store) implements ViolationStore {
+    private record StoredAs(String description, ViolationStore store, List<String> before) implements ViolationStore {
         StoredAs(String description) {
-            this(description, new TextFileBasedViolationStore());
+            this(description, new TextFileBasedViolationStore(), new ArrayList<>());
         }
 
         @Override
@@ -184,19 +184,24 @@ final class HarnessSupport {
             return store.contains(rule.as(description));
         }
 
+        /** ArchUnit saves what it still finds. A run without the test classes only adds to the record, and drops nothing. */
         @Override
         public void save(ArchRule rule, List<String> violations) {
-            if (!PRODUCTION_ONLY) {
-                store.save(rule.as(description), violations);
+            List<String> kept = new ArrayList<>(violations);
+            if (PRODUCTION_ONLY) {
+                before.forEach(kept::remove);
+                kept.addAll(0, before);
             }
+            store.save(rule.as(description), kept);
         }
 
         @Override
         public List<String> getViolations(ArchRule rule) {
             List<String> recorded = store.getViolations(rule.as(description));
             List<String> known = withCommitted(recordOf(description), recorded);
+            before.addAll(recorded);
             if (known.size() > recorded.size()) {
-                // Also when only production code is read: a commit without these entries would fail in CI.
+                // ArchUnit saves again when one of them is gone.
                 store.save(rule.as(description), known);
             }
             return known;
