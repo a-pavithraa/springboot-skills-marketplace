@@ -1,6 +1,5 @@
 package {{PACKAGE}};
 
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -18,8 +17,9 @@ import static org.testcontainers.utility.DockerImageName.parse;
  *
  * Boot 4 dependencies (test scope): spring-boot-testcontainers, org.testcontainers:testcontainers-junit-jupiter,
  * org.testcontainers:testcontainers-postgresql. Versions come from the Boot BOM.
+ *
+ * No @TestConfiguration: a @ComponentScan of the application's own would pick it up and move tests on H2 to the container.
  */
-@TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfiguration {
 
     @Bean

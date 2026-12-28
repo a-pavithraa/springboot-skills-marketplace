@@ -3581,17 +3581,23 @@ class LeakyTests {
     void logsAHomepageToken() {
         log.info("homepageToken=private123 for {}", "person@example.com");
     }
+
+    @org.junit.jupiter.api.Test
+    void logsAPasswordWithoutAMessage() {
+        log.atInfo().addKeyValue("password", "example").log();
+    }
 }
 JAVA
 expect_failures test -Dtest=LeakyTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "LogLeakCheck: email in a log line" 'LeakyTests.logsAnEmail.* logged an email address' \
   "LogLeakCheck: password in a JSON body" 'LeakyTests.logsAJsonBody.* logged a credential' \
   "LogLeakCheck: a secret joined into the message stays out of the failure" 'they are: \(left out: the value is joined into the message\)' \
-  "LogLeakCheck: a null token in a JSON body and a page token are no leaks" 'Tests run: 9, Failures: 7, Errors: 0' \
+  "LogLeakCheck: a null token in a JSON body and a page token are no leaks" 'Tests run: 10, Failures: 8, Errors: 0' \
   "LogLeakCheck: every kind in one line" 'logsAnEmailAndAPassword.* logged a credential and an email address' \
   "LogLeakCheck: every leaking line of a test" 'they are: second \{\}' \
   "LogLeakCheck: a token beside a page token" 'logsATokenBesideAPageToken.* logged a credential' \
-  "LogLeakCheck: a homepage token is no page token" 'logsAHomepageToken.* logged a credential and an email address'
+  "LogLeakCheck: a homepage token is no page token" 'logsAHomepageToken.* logged a credential and an email address' \
+  "LogLeakCheck: a key and value without a message" 'logsAPasswordWithoutAMessage.* logged a credential'
 cat > src/test/java/com/acme/shop/TeamLogTests.java <<'JAVA'
 package com.acme.shop;
 
