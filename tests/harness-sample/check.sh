@@ -1299,7 +1299,6 @@ import org.springframework.stereotype.Service;
 @Service
 @EnableScheduling
 class Throttle {
-    static int instances = 0;
     private final AtomicInteger inFlight = new AtomicInteger();
     private volatile boolean paused;
 
@@ -1369,11 +1368,11 @@ class Ledger {
 JAVA
 "$MVN" -B test -Dtest=CodeRulesTests,BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
 for rule in requestBodiesAreValidated recordsKeepSecretsOutOfToString \
-    beansKeepNoCountersOrFlags staticFieldsAreFinal transactionsNameTheirManagerWithSeveralDataSources \
+    beansKeepNoCountersOrFlags transactionsNameTheirManagerWithSeveralDataSources \
     scheduledJobsRunOnOneInstanceAtATime; do
   if grep -q "CodeRulesTests.$rule" out.log; then pass "CodeRulesTests: $rule"; else fail "CodeRulesTests: $rule did not fail"; fi
 done
-for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" "Throttle.instances> does not have modifier FINAL" \
+for case in "Throttle.inFlight> counts" "Throttle.paused> keeps a value" \
     "Ledger.post()> is @Transactional without a transactionManager" "Throttle.sweep()> is @Scheduled without a distributed lock" \
     "generated toString that prints accessToken, apiKey, authorizationHeader, webhookSecret" "takes ReturnRequest, which declares constraints, without @Valid"; do
   if grep -qF "$case" out.log; then pass "CodeRulesTests: $case"; else fail "CodeRulesTests: no violation for $case"; fi
@@ -1625,7 +1624,6 @@ JAVA
 cat > "$d/Quote.java" <<'JAVA'
 package com.acme.shop.orders;
 
-import java.util.Optional;
 import java.util.concurrent.Executors;
 import org.springframework.context.event.EventListener;
 import org.springframework.mail.MailSender;
@@ -1637,7 +1635,6 @@ import software.amazon.awssdk.services.s3.S3Client;
 public class Quote {
     private final MailSender mail;
     private final S3Client s3;
-    private Optional<String> note = Optional.empty();
 
     Quote(MailSender mail, S3Client s3, Pricing a, Pricing b, Pricing c, Pricing d, Pricing e, Pricing f) {
         this.mail = mail;
@@ -1652,10 +1649,6 @@ public class Quote {
     @EventListener(classes = OrderPlaced.class)
     public void onAnyPlaced() {}
 
-    public void describe(Optional<String> label) {
-        note = label;
-    }
-
     public void price(int a, int b, int c, int d, int e, int f, int g, int h) {
         Executors.newFixedThreadPool(2).shutdown();
     }
@@ -1663,11 +1656,6 @@ public class Quote {
 }
 JAVA
 printf 'package com.acme.shop.orders;\n\npublic record OrderPlaced(String id) {}\n' > "$d/OrderPlaced.java"
-cat > "$d/QuoteRefused.java" <<'JAVA'
-package com.acme.shop.orders;
-
-public class QuoteRefused extends Exception {}
-JAVA
 cat > "$d/model/Order.java" <<'JAVA'
 package com.acme.shop.orders.model;
 
@@ -1837,16 +1825,13 @@ public class Invoices {
 }
 JAVA
 "$MVN" -B test -Dtest=DesignRulesTests,ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-for rule in asyncListenersWaitForTheCommit exceptionsAreUnchecked \
-    optionalIsAReturnType threadsComeFromTheExecutor parameterListsStayShort domainDependsOnNothingOuter \
+for rule in asyncListenersWaitForTheCommit threadsComeFromTheExecutor parameterListsStayShort domainDependsOnNothingOuter \
     innerLayersDontDependOnTheWebLayer vendorSdksLiveInOneModule; do
   if grep -q "DesignRulesTests.$rule" out.log; then pass "DesignRulesTests: $rule"; else fail "DesignRulesTests: $rule did not fail"; fi
 done
 for case in "Quote.<init>(" \
     "Quote.onPlaced(com.acme.shop.orders.OrderPlaced)> is not annotated with @TransactionalEventListener" \
     "Quote.onAnyPlaced()> is not annotated with @TransactionalEventListener" \
-    "Class <com.acme.shop.orders.QuoteRefused> is not assignable to java.lang.RuntimeException" \
-    "Field <com.acme.shop.orders.Quote.note> has raw type java.util.Optional" "Quote.describe(java.util.Optional)> takes an Optional parameter" \
     "Executors.newFixedThreadPool" "Quote.price(int, int, int, int, int, int, int, int)> takes 8 parameters" "takes 8 collaborators" \
     "Field <com.acme.shop.orders.model.Order.totals> has type <com.acme.shop.orders.service.Totals>" \
     "Field <com.acme.shop.orders.repository.OrderRows.controller> has type <com.acme.shop.orders.controller.OrderController>" \
@@ -1868,59 +1853,42 @@ done
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
-# One build for the hygiene rules: a test that sleeps and a @Mock of its own module's service (CodeRulesTests), @Timed
-# on a controller and a message listener (CodeRulesTests), and a bean that only passes calls on (DesignRulesTests).
-# A polling helper that sleeps, a @Mock of another module's service, @Timed on a service, a pass-through that
-# implements an interface and a bean that does its own work pass.
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId></dependency>|' pom.xml
+# One build for the hygiene rules: a test that sleeps and a @Mock of its own module's service and a
+# controller that takes an entity (CodeRulesTests), and a bean that only passes calls on (DesignRulesTests). A polling
+# helper that sleeps, a @Mock of another module's service, the signed-in user as an entity, a pass-through that implements
+# an interface and a bean that does its own work pass.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>|' pom.xml
 o=src/main/java/com/acme/shop/orders
 t=src/test/java/com/acme/shop/orders
-mkdir -p src/main/java/org/springframework/kafka/annotation
-cat > src/main/java/org/springframework/kafka/annotation/KafkaListener.java <<'JAVA'
-package org.springframework.kafka.annotation;
-
-public @interface KafkaListener {}
-JAVA
-cat > "$o/PriceController.java" <<'JAVA'
+mkdir -p src/main/java/org/springframework/security/core/annotation
+printf 'package org.springframework.security.core.annotation;\n\npublic @interface AuthenticationPrincipal {}\n' \
+  > src/main/java/org/springframework/security/core/annotation/AuthenticationPrincipal.java
+printf 'package com.acme.shop.orders;\n\n@org.springframework.security.core.annotation.AuthenticationPrincipal\n@interface SignedIn {}\n' \
+  > "$o/SignedIn.java"
+printf 'package com.acme.shop.orders;\n\n@jakarta.persistence.Entity\nclass Account {\n    @jakarta.persistence.Id\n    Long id;\n}\n' > "$o/Account.java"
+cat > "$o/AccountController.java" <<'JAVA'
 package com.acme.shop.orders;
 
-import io.micrometer.core.annotation.Timed;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-class PriceController {
-    @Timed("prices")
-    @GetMapping("/price")
-    String price() {
+class AccountController {
+    @GetMapping("/me")
+    String me(@AuthenticationPrincipal Account account) {
         return "1";
     }
-}
-JAVA
-cat > "$o/PriceListener.java" <<'JAVA'
-package com.acme.shop.orders;
 
-import io.micrometer.core.annotation.Timed;
-import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.stereotype.Component;
+    @GetMapping("/mine")
+    String mine(@SignedIn Account account) {
+        return "1";
+    }
 
-@Component
-class PriceListener {
-    @KafkaListener
-    @Timed("price.events")
-    void onPrice(String event) {}
-}
-JAVA
-cat > "$o/TimedWork.java" <<'JAVA'
-package com.acme.shop.orders;
-
-import io.micrometer.core.annotation.Timed;
-import org.springframework.stereotype.Component;
-
-@Component
-class TimedWork {
-    @Timed("work")
-    void work() {}
+    @PutMapping("/me")
+    void rename(@RequestBody Account account) {}
 }
 JAVA
 cat > "$o/OrderFacade.java" <<'JAVA'
@@ -2039,17 +2007,16 @@ class HygieneTests {
 JAVA
 "$MVN" -B test -Dtest=CodeRulesTests,DesignRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
 for rule in CodeRulesTests.testsWaitForWhatTheyNeed CodeRulesTests.unitTestsRunTheirOwnModulesServices \
-    CodeRulesTests.entryPointsAreNotTimedByHand DesignRulesTests.beansDoMoreThanPassCallsOn; do
+    CodeRulesTests.controllersDontExposeEntities DesignRulesTests.beansDoMoreThanPassCallsOn; do
   if grep -q "$rule" out.log; then pass "$rule"; else fail "$rule did not fail"; fi
 done
 for case in "HygieneTests.sleepsForTheWork()> calls method <java.lang.Thread.sleep" \
     "Field <com.acme.shop.orders.HygieneTests.orders> mocks Orders, a service of module orders" \
-    "PriceController.price()> is a controller method annotated with @Timed" \
-    "PriceListener.onPrice(java.lang.String)> is a message listener annotated with @Timed" \
+    "AccountController.rename(com.acme.shop.orders.Account)> exposes the entity Account" \
     "Class <com.acme.shop.orders.OrderFacade> passes every call on to its field orders: total"; do
   if grep -qF "$case" out.log; then pass "hygiene: $case"; else fail "hygiene: no violation for $case"; fi
 done
-for healthy in "HygieneTests.awaitUntil" "HygieneTests.catalog" "TimedWork" "OrderPrices" "Discounts"; do
+for healthy in "HygieneTests.awaitUntil" "HygieneTests.catalog" "AccountController.me" "AccountController.mine" "OrderPrices" "Discounts"; do
   if grep -E '^(Method|Field|Class|Constructor) <|^[A-Z][a-z]+ <' out.log | grep -qF "$healthy"; then fail "hygiene: $healthy was reported"; else pass "hygiene: $healthy passes"; fi
 done
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
@@ -2994,10 +2961,12 @@ if git diff --quiet $record; then pass "cycles: a failing run leaves the record 
 else fail "cycles: a failing run changed the record"; git diff --stat $record; fi
 reset
 echo 'cycle|m1,m2,m3,m4,m5,m6' > $record
+git -c user.name=ci -c user.email=ci@example.com commit -qa --amend --no-edit
 if "$MVN" -B $boundaries > out.log 2>&1 && [ "$(cat $record)" = 'cycle|m1,m2,m3,m4,m5,m6' ]; then
   pass "cycles: a record of whole cycles covers the dependencies between its modules"
 else fail "cycles: a record of whole cycles"; cat $record; grep -m3 'violations are new' out.log || true; fi
 echo 'cycle|m1,m2,m3,m4,m5' > $record
+git -c user.name=ci -c user.email=ci@example.com commit -qa --amend --no-edit
 expect_failure "cycles: a record of whole cycles covers no other module" '10 module-boundary violations are new' $boundaries
 git reset -q --hard HEAD~1
 # Spring Modulith looks for cycles in each root package by itself: the one inside com.acme.shared counts, also for the
@@ -3087,7 +3056,7 @@ cp -r . "$OWN/shop"
 if (
   cd "$OWN/shop" \
     && mkdir -p target/library/com/acme/shop/commons \
-    && printf 'package com.acme.shop.commons;\n\npublic class Regions {\n    public java.util.Optional<String> home = java.util.Optional.empty();\n}\n' \
+    && printf 'package com.acme.shop.commons;\n\npublic class Regions {\n    public Thread sync = new Thread(() -> {});\n}\n' \
       > target/library/com/acme/shop/commons/Regions.java \
     && javac -d target/library target/library/com/acme/shop/commons/Regions.java \
     && jar cf target/commons.jar -C target/library com/acme/shop/commons/Regions.class \
@@ -3470,17 +3439,13 @@ reset
 # seed block end
 
 # build-setup test block begin
-# The tests' JVMs and database: a JVM per test class, H2 on the test classpath beside a server driver, and migrations
-# switched off in test config fail. Two forks that are reused and an application that runs on H2 itself pass.
-surefire() {  # configuration
-  perl -0pi -e "s|(<plugins>)|\$1\n      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration>$1</configuration></plugin>|" pom.xml
-}
-# Mistakes for six different BuildSetupTests rules in one build, then the variants each rule allows in another.
+# The tests' database: H2 on the test classpath beside a server driver, and migrations switched off in test config fail. An
+# application that runs on H2 itself passes.
+# Mistakes for five different BuildSetupTests rules in one build, then the variants each rule allows in another.
 event_registry
 # A class that only names TaskScheduler in a comment and a string still leaves Boot's one thread in charge.
 jobs '@Scheduled(cron = "0 0 * * * *")'
 printf 'package com.acme.shop.orders;\n\n// Not a TaskScheduler.\nclass Notes {\n    String note = "TaskScheduler";\n}\n' > src/main/java/com/acme/shop/orders/Notes.java
-surefire '<reuseForks>false</reuseForks>'
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>|' pom.xml
 mkdir -p src/main/resources/db/migration src/test/resources
 printf 'create table orders (id bigint primary key);\n' > src/main/resources/db/migration/V1__init.sql
@@ -3498,7 +3463,6 @@ expect_failures test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=fa
     'ddl-auto=..ddl_auto:..schema:update.. lets Hibernate change the schema' \
   "BuildSetupTests: two @Scheduled jobs on one scheduler thread, except in dev, named" \
     '2 @Scheduled jobs \(Jobs.prices\(\), Jobs.stock\(\)\), and Boot runs them all on one scheduler thread' \
-  "BuildSetupTests: a JVM per test class" 'maven-surefire-plugin reuseForks=false starts a new JVM for every test class' \
   "BuildSetupTests: H2 in the tests, PostgreSQL in production" 'the tests run on h2 while production runs postgresql' \
   "BuildSetupTests: migrations off in the tests" 'spring.flyway.enabled=false runs the tests with no migrations' \
   "BuildSetupTests: a test-only HTTP client the application builds a client with" \
@@ -3515,7 +3479,6 @@ printf 'spring.jpa.hibernate.ddl-auto=${DDL_AUTO:validate}\nspring.jpa.generate-
 jobs '@Scheduled(cron = "0 0 * * * *")'
 printf 'package com.acme.shop.orders;\n\nimport org.springframework.context.annotation.Bean;\nimport org.springframework.context.annotation.Configuration;\nimport org.springframework.scheduling.TaskScheduler;\nimport org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;\n\n@Configuration\nclass SchedulerConfig {\n    @Bean\n    TaskScheduler taskScheduler() {\n        return new ThreadPoolTaskScheduler();\n    }\n}\n' \
   > src/main/java/com/acme/shop/orders/SchedulerConfig.java
-surefire '<forkCount>2</forkCount><reuseForks>true</reuseForks>'
 printf 'package com.acme.shop.catalog;\n\nclass PriceFeed {\n    PriceFeed(org.springframework.web.reactive.function.client.WebClient.Builder builder) {}\n}\n' > src/main/java/com/acme/shop/catalog/PriceFeed.java
 # The seeded @IntegrationTest needs Boot's RestTestClient module, which exists only for tests.
 perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-flyway</artifactId></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webflux</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webclient</artifactId></dependency>|' pom.xml
@@ -3523,7 +3486,7 @@ expect_passes test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=fals
   "BuildSetupTests: completion-mode=delete in a production profile removes completed publications" 'event_publication table grows' \
   "BuildSetupTests: placeholders that leave the schema to the migrations" 'lets Hibernate change the schema' \
   "BuildSetupTests: the project's own TaskScheduler bean" 'one scheduler thread' \
-  "BuildSetupTests: reused forks and an application that runs on H2" 'starts a new JVM|the tests run on h2' \
+  "BuildSetupTests: an application that runs on H2" 'the tests run on h2' \
   "BuildSetupTests: Boot's test-only RestTestClient module in test scope" 'spring-boot-resttestclient is on the test classpath only' \
   "BuildSetupTests: a test-only HTTP client the application doesn't use is allowed" \
     'spring-boot-starter-restclient is on the test classpath only' \
@@ -3714,7 +3677,7 @@ problems=src/test/resources/harness_store
 keys=$problems/ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent.txt
 if [ "$(cat $problems/*.txt)" = "pom.xml|h2|test-database
 src/main/resources/application.properties|spring.aplication.name|undefined
-src/main/resources/application.properties|actuator env|public-port" ] && [ "$(ls $problems/*.txt | wc -l)" -eq 13 ]; then
+src/main/resources/application.properties|actuator env|public-port" ] && [ "$(ls $problems/*.txt | wc -l)" -eq 11 ]; then
   pass "baseline.py: records the build and configuration problems, and the rules that found none"
 else fail "baseline.py: the build and configuration record is wrong"; head -50 $problems/*; fi
 if "$MVN" -B verify > out.log 2>&1; then pass "baseline: verify passes on the legacy code"
@@ -3780,13 +3743,14 @@ perl -ni -e 'print unless /aplication/' src/main/resources/application.propertie
 "$MVN" -B test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
 if [ -f $keys ] && [ ! -s $keys ]; then pass "baseline: a fixed configuration problem drops out of the record"
 else fail "baseline: a fixed configuration problem stayed in the record"; tail -20 out.log; fi
+git -c user.name=ci -c user.email=ci@example.com commit -qam "fix the key"
 echo "$misspelt" >> src/main/resources/application.properties
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun accepted a configuration problem that came back"
 elif grep -q "spring.aplication.name is defined by no dependency" baseline.log && [ ! -s $keys ]; then
   pass "baseline: a rerun doesn't accept a configuration problem that came back"
 else fail "baseline: a rerun failed for another reason"; tail -30 baseline.log; fi
 rm -f baseline.log out.log
-reset
+git reset -q --hard HEAD~1
 perl -pi -e 's|return catalog|System.out.println(quantity);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "baseline: a new violation still fails" 'CodeRulesTests' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
 
@@ -3847,7 +3811,7 @@ if GITHUB_STEP_SUMMARY=$WORK/summary.md "$MVN" -B test $three -Dsurefire.failIfN
   else fail "choices: warn changed a record"; git status --short; fi
 else fail "choices: at warn a violation failed the build"; tail -60 out.log; fi
 reset
-# Fixed while the rule was at another level, then brought back at new-only.
+# Fixed while the rule was at another level, then brought back at new-only: new once the fix is committed.
 printf 'CodeRulesTests.codeLogsInsteadOfPrinting=warn\nConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent=error\nModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n' > $rules
 perl -ni -e 'print unless /System\.out|int legacy = /' src/main/java/com/acme/shop/orders/Orders.java
 perl -ni -e 'print unless /aplication/' src/main/resources/application.properties
@@ -3856,21 +3820,27 @@ for rule in CodeRulesTests.codeLogsInsteadOfPrinting ConfigurationKeysTests.ever
 "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || { fail "choices: the fixed code failed"; tail -40 out.log; }
 if [ -z "$(ls $warned)" ]; then pass "warnings: a rule that is clean, or no longer at warn, leaves no file"
 else fail "warnings: an old file stayed"; head -5 $warned/*; fi
-rm -f $rules && git checkout -q -- src/main
+git checkout -q -- $rules && git -c user.name=ci -c user.email=ci@example.com commit -qam "fixed" && git checkout -q HEAD~1 -- src/main
 expect_failures test $three -Dsurefire.failIfNoSpecifiedTests=false -- \
   "choices: an ArchUnit violation fixed at warn is new when it comes back" 'ERROR.*CodeRulesTests.codeLogsInsteadOfPrinting' \
   "choices: a configuration problem fixed at error is new when it comes back" 'ERROR.*ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent' \
   "choices: a boundary violation fixed at warn is new when it comes back" 'ERROR.*ModuleBoundariesTests.modulesRespectTheirBoundaries'
+git reset -q HEAD~1
+# After a failed build the compiler plugin puts the previous classes back.
+rm -rf target/classes
+if "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 && git diff --quiet HEAD -- src; then
+  pass "records: old code moved away and put back before the commit isn't new, and keeps its record"
+else fail "records: old code that was put back failed, or lost its record"; git status --short src; tail -40 out.log; fi
 rm {src/test/resources,target/test-classes}/META-INF/services/org.junit.jupiter.api.extension.Extension \
   src/test/java/com/acme/shop/LogLeakCheck.java
 printf '%s\n' 'CodeRulesTests.codeLogsInsteadOfPrinting:warn' 'CodeRulesTests.springTestsHoldTheContextLock=new-only' \
-  'DesignRulesTests.exceptionsAreUnchecked=warn' 'DesignRulesTests.exceptionsAreUnchecked=error' 'LogLeakCheck.jwt=warn' > $rules
+  'DesignRulesTests.parameterListsStayShort=warn' 'DesignRulesTests.parameterListsStayShort=error' 'LogLeakCheck.jwt=warn' > $rules
 expect_failures test -Dtest=BuildSetupTests,DesignRulesTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "choices: a line it can't read fails" 'line 1: write <rule>=<level> <reason>' \
   "choices: new-only on a rule without a record fails" 'line 2: .* has no record of older problems' \
   "choices: a rule set twice fails" 'line 4: .* is already set above' \
   "choices: every rule stops at a mistake, for a team whose edited BuildSetupTests can't check the file" \
-    'DesignRulesTests.exceptionsAreUnchecked.*harness-rules.properties, line 1' \
+    'DesignRulesTests.parameterListsStayShort.*harness-rules.properties, line 1' \
   "choices: names a rule that isn't installed, also one without a record" 'harness: LogLeakCheck.jwt is set in harness-rules'
 # The first rerun finds the recorded violation fixed and another in its place; the second starts from an empty record.
 # Neither changes the record it stopped on.

@@ -310,14 +310,6 @@ class CodeRulesTests {
                             "org.junit.jupiter.api.TestTemplate")
                     .anyMatch(method::isAnnotatedWith));
 
-    private static final String TIMED = "io.micrometer.core.annotation.Timed";
-
-    private static final List<String> MESSAGE_LISTENERS = List.of(
-            "org.springframework.kafka.annotation.KafkaListener",
-            "org.springframework.amqp.rabbit.annotation.RabbitListener",
-            "org.springframework.jms.annotation.JmsListener",
-            "io.awspring.cloud.sqs.annotation.SqsListener");
-
     private static final List<String> TO_ONE =List.of("jakarta.persistence.ManyToOne", "jakarta.persistence.OneToOne");
 
     /** Each of these maps an enum column its own way, so @Enumerated doesn't apply. */
@@ -328,9 +320,11 @@ class CodeRulesTests {
             "org.hibernate.annotations.JdbcType",
             "org.hibernate.annotations.Type");
 
-    private static final List<String> LOOKED_UP_BY_ID = List.of(
+    /** Spring looks these parameters up itself, by an id or from the login, so the request can't set their fields. */
+    private static final List<String> LOOKED_UP_BY_SPRING = List.of(
             "org.springframework.web.bind.annotation.PathVariable",
-            "org.springframework.web.bind.annotation.RequestParam");
+            "org.springframework.web.bind.annotation.RequestParam",
+            "org.springframework.security.core.annotation.AuthenticationPrincipal");
 
     private static final String COMPONENT = "org.springframework.stereotype.Component";
 
@@ -989,19 +983,6 @@ class CodeRulesTests {
     }
 
     @Test
-    void entryPointsAreNotTimedByHand() {
-        chosen("CodeRulesTests.entryPointsAreNotTimedByHand", classes()
-                .should(notTimeWhatThePlatformMeasures())
-                .because("Boot already times every request (http.server.requests), the load balancer reports rate, "
-                        + "errors and latency, and the broker reports queue depth and lag. A timer on a controller or "
-                        + "listener adds series to pay for and nothing to act on (docs/observability.md: the platform "
-                        + "already has it). Delete it; if a step inside needs its own number, ask for it in the pull "
-                        + "request")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
-
-    @Test
     void requestBodiesAreValidated() {
         chosen("CodeRulesTests.requestBodiesAreValidated", methods()
                 .that()
@@ -1040,20 +1021,6 @@ class CodeRulesTests {
                         + "share; a metric belongs in a Micrometer MeterRegistry. If it is per-instance by design, "
                         + "such as a warm-up flag, annotate the field with the project's own @PerInstance (any "
                         + "annotation of that name with CLASS or RUNTIME retention) and say why in the pull request")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
-
-    @Test
-    void staticFieldsAreFinal() {
-        chosen("CodeRulesTests.staticFieldsAreFinal", fields()
-                .that()
-                .areStatic()
-                .should()
-                .beFinal()
-                .because("a static that can be reassigned is shared by every thread and every test in the JVM, and by "
-                        + "nothing beyond this instance of the app. Make it a final constant, or keep the state in the "
-                        + "database")
                 .allowEmptyShould(true))
                 .check(MAIN);
     }
@@ -1730,36 +1697,6 @@ class CodeRulesTests {
         };
     }
 
-    private static ArchCondition<JavaClass> notTimeWhatThePlatformMeasures() {
-        return new ArchCondition<>("not time what the platform measures") {
-            @Override
-            public void check(JavaClass javaClass, ConditionEvents events) {
-                boolean controller = javaClass.isMetaAnnotatedWith("org.springframework.stereotype.Controller");
-                if (controller && javaClass.isAnnotatedWith(TIMED)) {
-                    events.add(SimpleConditionEvent.violated(javaClass,
-                            javaClass.getDescription() + " is a controller annotated with @Timed"));
-                }
-                for (JavaMethod method : javaClass.getMethods()) {
-                    boolean listener = MESSAGE_LISTENERS.stream().anyMatch(method::isAnnotatedWith);
-                    if ((controller || listener) && method.isAnnotatedWith(TIMED)) {
-                        events.add(SimpleConditionEvent.violated(method, method.getDescription()
-                                + (listener ? " is a message listener" : " is a controller method")
-                                + " annotated with @Timed"));
-                    }
-                }
-                if (controller) {
-                    javaClass.getMethodCallsFromSelf().stream()
-                            .filter(call -> call.getTargetOwner().isAssignableTo("io.micrometer.core.instrument.Timer")
-                                    || (call.getTargetOwner().isAssignableTo(
-                                                    "io.micrometer.core.instrument.MeterRegistry")
-                                            && call.getName().equals("timer")))
-                            .forEach(call -> events.add(SimpleConditionEvent.violated(call,
-                                    call.getDescription() + " times a controller")));
-                }
-            }
-        };
-    }
-
     /** The base package or one below it. A copy of DesignRulesTests's; change both. */
     private static boolean inThisProject(JavaClass type) {
         String name = type.getPackageName();
@@ -1799,7 +1736,7 @@ class CodeRulesTests {
 
     /**
      * Looks through the return type and the bound parameters, and into the fields of this project's own types, so an
-     * entity inside a record counts. A path variable or request parameter is looked up by its id, so it binds nothing.
+     * entity inside a record counts. A path variable, a request parameter or the signed-in user binds nothing.
      */
     private static ArchCondition<JavaMethod> notTakeOrReturnEntities() {
         return new ArchCondition<>("not take or return a JPA entity") {
@@ -1809,8 +1746,8 @@ class CodeRulesTests {
                 Stream.concat(
                                 Stream.of(method.getReturnType()),
                                 method.getParameters().stream()
-                                        .filter(parameter -> LOOKED_UP_BY_ID.stream()
-                                                .noneMatch(parameter::isAnnotatedWith))
+                                        .filter(parameter -> LOOKED_UP_BY_SPRING.stream()
+                                                .noneMatch(parameter::isMetaAnnotatedWith))
                                         .map(JavaParameter::getType))
                         .flatMap(type -> entitiesIn(type, seen))
                         .forEach(entity -> events.add(SimpleConditionEvent.violated(

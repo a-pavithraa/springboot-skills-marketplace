@@ -66,7 +66,8 @@ class ModuleBoundariesTests {
             write(violations.keySet());
             return;
         }
-        Set<String> recorded = Files.exists(STORE) ? Set.copyOf(Files.readAllLines(STORE)) : Set.of();
+        Set<String> before = Files.exists(STORE) ? Set.copyOf(Files.readAllLines(STORE)) : Set.of();
+        Set<String> recorded = Set.copyOf(HarnessSupport.withCommitted(STORE, before));
         var stillPresent = recorded.stream()
                 .filter(entry -> violations.keySet().stream().anyMatch(key -> Key.covers(entry, key)))
                 .collect(Collectors.toSet());
@@ -85,7 +86,7 @@ class ModuleBoundariesTests {
                     .isEmpty();
         }
         // Last, so a run that fails leaves the record alone: undoing the change then passes again.
-        if (stillPresent.size() < recorded.size()) {
+        if (!stillPresent.equals(before)) {
             write(stillPresent);
         }
     }

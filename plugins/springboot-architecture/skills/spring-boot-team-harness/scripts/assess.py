@@ -73,7 +73,7 @@ HARNESS_TESTS = {source.stem for source in (SCRIPTS.parent / "assets" / "tests")
 FIX_AUDIT = "/springboot-architecture:fix-audit"
 AREA_ABOUT = {
     "modules": "Spring Modulith boundaries: what each module publishes and which modules may use it.",
-    "design": "Shape: short parameter lists, Optional only as a return type, one module per vendor SDK, beans that do "
+    "design": "Shape: short parameter lists, one module per vendor SDK, beans that do "
               "more than pass calls on, no code kept only for tests.",
     "correctness": "Spring and JPA mistakes that compile and then misbehave: self-calls past the proxy, handlers "
                    "outside the advice, secrets in toString, jobs that run on every instance.",
@@ -211,16 +211,12 @@ FIXED_RULES = {
 # BuildSetupTests and ConfigurationKeysTests say why in each failure message, not in a .because text.
 BUILD_RULE_WHY = {
     "bootDependenciesAreNotTestOnly": "the tests pass with the starter while the application runs without it",
-    "bootAutoConfigurationIsModular": "spring-boot-autoconfigure-classic brings back Boot 3's all-in-one "
-                                      "auto-configuration and hides which modules the application needs",
     "flywayMigrationsRun": "Boot 4 runs migrations only with spring-boot-starter-flyway; flyway-core alone never "
                            "migrates",
     "schemaComesFromMigrations": "a schema Hibernate creates or updates drifts from the migrations production runs",
     "scheduledJobsDontShareOneThread": "Boot's scheduler has one thread, so one slow job delays the rest",
     "completedEventPublicationsAreRemoved": "the event publication registry keeps every completed publication, so "
                                             "its table only grows",
-    "testJvmsAreReused": "a JVM per test class means Spring can't reuse a context between classes, so every class "
-                         "starts the application and its containers again",
     "testsRunOnTheProductionDatabase": "on another database, the SQL, types, constraints and schema the tests pass "
                                        "with are not production's",
     "testsRunTheMigrations": "with the migrations off, the schema the tests pass with is not production's",
@@ -278,13 +274,11 @@ PROBLEMS = {
     "springTestsHoldTheContextLock": "A Spring test that can run beside another one",
     "testsThatChangeGlobalStateHoldItsLock": "A test changes JVM-wide state while other tests run beside it",
     "bootDependenciesAreNotTestOnly": "A Boot starter is on the test classpath only",
-    "bootAutoConfigurationIsModular": "Boot 3's all-in-one auto-configuration is back",
     "flywayMigrationsRun": "Flyway migrations that Boot never runs",
     "schemaComesFromMigrations": "The schema comes from Hibernate, not the migrations",
     "scheduledJobsDontShareOneThread": "Scheduled jobs share one thread",
     "completedEventPublicationsAreRemoved": "Completed event publications pile up",
     "testsRunInTheBuild": "A test class the build never runs",
-    "testJvmsAreReused": "The build starts a JVM per test class",
     "testsRunOnTheProductionDatabase": "Tests run on another database than production",
     "testsRunTheMigrations": "Tests run without the migrations production runs",
     "everyBootKeyIsDefinedAndCurrent": "A configuration key Boot ignores or has deprecated",
@@ -292,16 +286,12 @@ PROBLEMS = {
     "shippedConfigHasNoStandInDefaults": "A shipped setting falls back to a stand-in value",
     "parallelSettingsLiveInOneFile": "The build file sets JUnit's parallel execution",
     "teamChoicesAreReadable": "harness-rules.properties has a line nobody can read",
-    "entryPointsAreNotTimedByHand": "Requests are timed by hand, though Boot already measures them",
     "requestBodiesAreValidated": "A request body's constraints are never checked",
     "recordsKeepSecretsOutOfToString": "A record prints a password or token in toString",
     "beansKeepNoCountersOrFlags": "A bean keeps state that only one app instance sees",
-    "staticFieldsAreFinal": "A static field can be reassigned",
     "transactionsNameTheirManagerWithSeveralDataSources": "A transaction doesn't say which database it guards",
     "scheduledJobsRunOnOneInstanceAtATime": "A scheduled job runs on every instance at once",
     "asyncListenersWaitForTheCommit": "An async listener runs before the transaction commits",
-    "exceptionsAreUnchecked": "A checked exception every caller must catch or declare",
-    "optionalIsAReturnType": "Optional is used as a field or parameter",
     "threadsComeFromTheExecutor": "Code starts its own thread",
     "parameterListsStayShort": "A method or class takes too many parameters",
     "beansDoMoreThanPassCallsOn": "A class only passes calls on to another",

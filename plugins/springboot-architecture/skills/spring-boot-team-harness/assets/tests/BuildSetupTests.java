@@ -39,7 +39,7 @@ import org.w3c.dom.Node;
 
 /**
  * Shortcuts that make the tests pass while production runs without the feature: a dependency added only to the
- * test classpath, Boot 3's auto-configuration brought back, and a schema that doesn't come from the migrations.
+ * test classpath, migrations that never run, and a schema that doesn't come from them.
  */
 class BuildSetupTests {
 
@@ -97,8 +97,8 @@ class BuildSetupTests {
     private static final Pattern PLACEHOLDER = Pattern.compile("^\\$\\{[^:}]+(?::(.*))?}$");
 
     /**
-     * Set by the harness's Gradle script: one line per Test task, "<task> forkEvery=<n> maxParallelForks=<n>", then
-     * each junit.jupiter.execution.parallel.* system property the task sets, as key=value.
+     * Set by the harness's Gradle script: one line per Test task, "<task>", then each
+     * junit.jupiter.execution.parallel.* system property the task sets, as key=value.
      */
     private static final String TEST_FORKS = System.getProperty("harness.testForks");
 
@@ -136,19 +136,6 @@ class BuildSetupTests {
                                 + (DECLARED == null ? "Remove <scope>test</scope>" : "Declare it with implementation")))
                 .toList();
         assertThat(RuleChoices.unrecorded("BuildSetupTests.bootDependenciesAreNotTestOnly", problems)).isEmpty();
-    }
-
-    @Test
-    void bootAutoConfigurationIsModular() throws Exception {
-        List<Problem> problems = dependencies().stream()
-                .filter(dependency -> dependency.group().equals("org.springframework.boot")
-                        && dependency.artifact().contains("-classic"))
-                .map(dependency -> new Problem(Path.of(BUILD_FILE), dependency.artifact() + "|classic",
-                        BUILD_FILE + ": " + dependency.artifact() + " brings back Boot 3's all-in-one auto-configuration and "
-                                + "hides which modules the application needs. Remove it and add the starter for the feature "
-                                + "that stopped working, for example spring-boot-starter-flyway"))
-                .toList();
-        assertThat(RuleChoices.unrecorded("BuildSetupTests.bootAutoConfigurationIsModular", problems)).isEmpty();
     }
 
     @Test
@@ -328,47 +315,6 @@ class BuildSetupTests {
                                 .filter(method -> method.isAnnotatedWith("org.springframework.context.annotation.Bean"))
                                 .anyMatch(method -> OWN_SCHEDULERS.stream()
                                         .anyMatch(method.getRawReturnType()::isAssignableTo)));
-    }
-
-    @Test
-    void testJvmsAreReused() throws Exception {
-        List<String> settings = new ArrayList<>();
-        if (TEST_FORKS != null) {
-            for (String line : Files.readAllLines(Path.of(TEST_FORKS))) {
-                Matcher every = Pattern.compile("^(\\S+) forkEvery=(\\d+)").matcher(line);
-                if (every.find() && Long.parseLong(every.group(2)) > 0) {
-                    settings.add(every.group(1) + ".forkEvery=" + every.group(2));
-                }
-            }
-        } else if (DECLARED == null) {
-            var plugins = pom().getElementsByTagName("plugin");
-            for (int i = 0; i < plugins.getLength(); i++) {
-                Element plugin = (Element) plugins.item(i);
-                String artifact = text(plugin, "artifactId");
-                if (!artifact.equals("maven-surefire-plugin") && !artifact.equals("maven-failsafe-plugin")) {
-                    continue;
-                }
-                for (String name : List.of("reuseForks", "forkMode")) {
-                    var found = plugin.getElementsByTagName(name);
-                    for (int j = 0; j < found.getLength(); j++) {
-                        String value = found.item(j).getTextContent().trim();
-                        if ((name.equals("reuseForks") && value.equals("false"))
-                                || (name.equals("forkMode") && Set.of("always", "pertest").contains(value))) {
-                            settings.add(artifact + " " + name + "=" + value);
-                        }
-                    }
-                }
-            }
-        }
-        List<Problem> problems = settings.stream()
-                .map(setting -> new Problem(Path.of(BUILD_FILE), setting.replaceAll("=.*", "") + "|jvm-per-class",
-                        BUILD_FILE + ": " + setting + " starts a new JVM for every test class, so Spring "
-                                + "can't reuse a context between classes and every class starts the application and its "
-                                + "containers again. Remove it. To run tests side by side, either keep one JVM and rerun "
-                                + "apply_harness.py with --parallel-tests, which the harness prefers, or use several JVMs that "
-                                + "are reused (forkCount=2 with reuseForks=true), each with its own contexts and containers"))
-                .toList();
-        assertThat(RuleChoices.unrecorded("BuildSetupTests.testJvmsAreReused", problems)).isEmpty();
     }
 
     /** Never recorded: a tolerated setting here would have the lock rules check the wrong one. */

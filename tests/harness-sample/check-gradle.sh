@@ -157,11 +157,6 @@ printf 'package com.acme.shop.catalog;\n\nclass PriceFeed {\n    PriceFeed(org.s
 expect_failure "BuildSetupTests: a test-only HTTP client, read from the Gradle build" \
   "$BUILD: spring-boot-starter-restclient is on the test classpath only" test --tests '*.BuildSetupTests'
 
-if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { forkEvery = 1L }' >> "$BUILD"
-else echo 'tasks.named("test") { forkEvery = 1 }' >> "$BUILD"; fi
-expect_failure "BuildSetupTests: a JVM per test class, read from the Gradle build" \
-  "$BUILD: test.forkEvery=1 starts a new JVM for every test class" test --tests '*.BuildSetupTests'
-
 if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { systemProperty("junit.jupiter.execution.parallel.enabled", "true") }' >> "$BUILD"
 else echo "tasks.named('test') { systemProperty 'junit.jupiter.execution.parallel.enabled', 'true' }" >> "$BUILD"; fi
 expect_failure "BuildSetupTests: a parallel key in a Test task" \
@@ -178,7 +173,7 @@ else fail "baseline.py: failFast ended the run"; tail -30 baseline.log; fi
 rm -f baseline.log
 reset
 
-# Another checkout, such as CI, reuses cached test results, and a changed fork setting is never taken for unchanged.
+# Another checkout, such as CI, reuses cached test results, and a changed Test task is never taken for unchanged.
 other=$(mktemp -d)
 if ./gradlew harnessCheck --build-cache > out.log 2>&1 && cp -r . "$other/shop" && rm -rf "$other/shop/build" \
   && (cd "$other/shop" && ./gradlew harnessCheck --build-cache --console=plain) > out.log 2>&1 \
@@ -186,10 +181,10 @@ if ./gradlew harnessCheck --build-cache > out.log 2>&1 && cp -r . "$other/shop" 
   pass "harnessCheck: another checkout reuses the cached result"
 else fail "harnessCheck: another checkout ran it again"; tail -30 out.log; fi
 rm -rf "$other"
-if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { setForkEvery(1) }' >> "$BUILD"
-else echo "tasks.named('test') { forkEvery = 1 }" >> "$BUILD"; fi
-if ./gradlew harnessCheck > out.log 2>&1; then fail "harnessCheck: a changed fork setting counted as up to date"
-elif grep -q 'forkEvery' out.log; then pass "harnessCheck: runs again when a fork setting changed"
+if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { systemProperty("junit.jupiter.execution.parallel.enabled", "true") }' >> "$BUILD"
+else echo "tasks.named('test') { systemProperty 'junit.jupiter.execution.parallel.enabled', 'true' }" >> "$BUILD"; fi
+if ./gradlew harnessCheck > out.log 2>&1; then fail "harnessCheck: a changed Test task counted as up to date"
+elif grep -q 'wins over' out.log; then pass "harnessCheck: runs again when a Test task changed"
 else fail "harnessCheck: failed for another reason"; tail -30 out.log; fi
 reset
 

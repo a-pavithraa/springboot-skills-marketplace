@@ -21,7 +21,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -152,31 +151,6 @@ class DesignRulesTests {
     }
 
     @Test
-    void exceptionsAreUnchecked() {
-        chosen("DesignRulesTests.exceptionsAreUnchecked", classes()
-                .that()
-                .areAssignableTo(Exception.class)
-                .should()
-                .beAssignableTo(RuntimeException.class)
-                .because("a checked exception forces every caller to catch or declare it, and the callers wrap or "
-                        + "swallow it (Effective Java, Item 71; Clean Code, ch. 7). Extend RuntimeException and map it "
-                        + "to a status in the @RestControllerAdvice")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
-
-    @Test
-    void optionalIsAReturnType() {
-        chosen("DesignRulesTests.optionalIsAReturnType", classes()
-                .should(keepOptionalForReturnValues())
-                .because("Optional is for return values. A field or parameter of that type can still be null, makes "
-                        + "every caller wrap, and costs an allocation per instance (Effective Java, Item 55). Mark the "
-                        + "field or parameter @Nullable instead, or overload the method")
-                .allowEmptyShould(true))
-                .check(MAIN);
-    }
-
-    @Test
     void threadsComeFromTheExecutor() {
         chosen("DesignRulesTests.threadsComeFromTheExecutor", noClasses()
                 .that()
@@ -261,28 +235,6 @@ class DesignRulesTests {
                         + "anticorruption layer). Wrap the SDK in one module and expose the project's own types")
                 .allowEmptyShould(true))
                 .check(MAIN);
-    }
-
-    private static ArchCondition<JavaClass> keepOptionalForReturnValues() {
-        return new ArchCondition<>("keep Optional for return values") {
-            @Override
-            public void check(JavaClass javaClass, ConditionEvents events) {
-                javaClass.getFields().stream()
-                        .filter(field -> field.getRawType().isEquivalentTo(Optional.class))
-                        .forEach(field -> events.add(SimpleConditionEvent.violated(field,
-                                field.getDescription() + " has raw type java.util.Optional")));
-                for (JavaCodeUnit codeUnit : javaClass.getCodeUnits()) {
-                    if (codeUnit.getModifiers().contains(JavaModifier.SYNTHETIC)
-                            || codeUnit.getModifiers().contains(JavaModifier.BRIDGE)) {
-                        continue;
-                    }
-                    if (codeUnit.getRawParameterTypes().stream().anyMatch(type -> type.isEquivalentTo(Optional.class))) {
-                        events.add(SimpleConditionEvent.violated(codeUnit,
-                                codeUnit.getDescription() + " takes an Optional parameter"));
-                    }
-                }
-            }
-        };
     }
 
     /**

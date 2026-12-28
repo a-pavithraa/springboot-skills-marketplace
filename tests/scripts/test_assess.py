@@ -177,12 +177,12 @@ class GateFindingTests(unittest.TestCase):
                          [finding["id"] for finding in assess.build_setup_findings(self.MAVEN_BUILD_SETUP, self.root, BASE)])
 
     def test_gradle_build_setup_failures_are_findings(self):
-        log = ("BuildSetupTests > testJvmsAreReused() FAILED\n"
+        log = ("BuildSetupTests > parallelSettingsLiveInOneFile() FAILED\n"
                "    java.lang.AssertionError: \n"
-               "    Expecting empty but was: [\"build.gradle: test.forkEvery=1 starts a new JVM for every test class\"]\n"
-               "        at com.acme.shop.BuildSetupTests.testJvmsAreReused(BuildSetupTests.java:501)\n")
+               "    Expecting empty but was: [\"build.gradle: test systemProperty junit.jupiter.execution.parallel.enabled wins over junit-platform.properties\"]\n"
+               "        at com.acme.shop.BuildSetupTests.parallelSettingsLiveInOneFile(BuildSetupTests.java:501)\n")
         findings = assess.build_setup_findings(log, self.root, BASE)
-        self.assertEqual(["build.gradle: test.forkEvery=1 starts a new JVM for every test class"],
+        self.assertEqual(["build.gradle: test systemProperty junit.jupiter.execution.parallel.enabled wins over junit-platform.properties"],
                          [finding["detail"] for finding in findings])
 
     def test_configuration_key_failures_are_findings_too(self):
@@ -2467,7 +2467,7 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(assess.fails_until_fixed(bug) and assess.installed_whatever_is_chosen(bug), "it stops the compile")
         self.assertTrue(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.flywayMigrationsRun"}))
         self.assertTrue(assess.installed_whatever_is_chosen({"rule": "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent"}))
-        self.assertFalse(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.testJvmsAreReused"}))
+        self.assertFalse(assess.installed_whatever_is_chosen({"rule": "BuildSetupTests.parallelSettingsLiveInOneFile"}))
         self.assertFalse(assess.installed_whatever_is_chosen({"rule": "CodeRulesTests.springTestsHoldTheContextLock"}))
         mixed = assess.effect("correctness", 3, 40, fix=2)
         self.assertIn("Today's violation is saved as a baseline", mixed)
@@ -3818,8 +3818,8 @@ class UncheckedBuildTests(unittest.TestCase):
 
     def test_a_rule_that_fails_for_a_reason_this_cant_read_is_not_a_clean_one(self):
         read = "BuildSetupTests > flywayMigrationsRun() FAILED\n    Expecting empty but was: [\"pom.xml: add it\"]\n"
-        broke = "BuildSetupTests > testJvmsAreReused() FAILED\n    java.io.IOException at BuildSetupTests.java:3\n"
-        for log, missing in ((read, ""), (broke, "testJvmsAreReused"), (read + broke, "testJvmsAreReused")):
+        broke = "BuildSetupTests > parallelSettingsLiveInOneFile() FAILED\n    java.io.IOException at BuildSetupTests.java:3\n"
+        for log, missing in ((read, ""), (broke, "parallelSettingsLiveInOneFile"), (read + broke, "parallelSettingsLiveInOneFile")):
             note = assess.build_setup_note(log, 1, assess.build_setup_findings(log, self.root, BASE), set())
             self.assertEqual(bool(missing), bool(note), note)
             self.assertIn(missing, note)
