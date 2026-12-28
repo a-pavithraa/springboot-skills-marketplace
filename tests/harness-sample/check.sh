@@ -2965,7 +2965,7 @@ git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "tangl
 perl -ni -e 'print unless /m2\.M2/' src/main/java/com/acme/shop/m1/M1.java
 if "$MVN" -B $boundaries > out.log 2>&1 && [ "$(git diff -U0 $record | grep '^[-+][^-+]')" = '-cycle|m1|m2' ]; then
   pass "cycles: removing one dependency passes and drops only that one from the record"
-else fail "cycles: removing one dependency"; git diff --stat $record; grep -m3 'violations are new' out.log; fi
+else fail "cycles: removing one dependency"; git diff --stat $record; grep -m3 'violations are new' out.log || true; fi
 reset
 perl -ni -e 'print unless /m2\.M2/' src/main/java/com/acme/shop/m1/M1.java
 perl -pi -e 's|^}|    void uses(com.acme.shop.catalog.Catalog other) {}\n}|' src/main/java/com/acme/shop/m1/M1.java
@@ -2980,10 +2980,24 @@ reset
 echo 'cycle|m1,m2,m3,m4,m5,m6' > $record
 if "$MVN" -B $boundaries > out.log 2>&1 && [ "$(cat $record)" = 'cycle|m1,m2,m3,m4,m5,m6' ]; then
   pass "cycles: a record of whole cycles covers the dependencies between its modules"
-else fail "cycles: a record of whole cycles"; cat $record; grep -m3 'violations are new' out.log; fi
+else fail "cycles: a record of whole cycles"; cat $record; grep -m3 'violations are new' out.log || true; fi
 echo 'cycle|m1,m2,m3,m4,m5' > $record
 expect_failure "cycles: a record of whole cycles covers no other module" '10 module-boundary violations are new' $boundaries
 git reset -q --hard HEAD~1
+# Spring Modulith looks for cycles in each root package by itself: the one inside com.acme.shared counts, also for the
+# class directly in the root, and catalog and com.acme.shared.stock using each other doesn't.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-api</artifactId></dependency>|' pom.xml
+perl -pi -e 's|^(\@SpringBootApplication)|\@org.springframework.modulith.Modulithic(additionalPackages = "com.acme.shared")\n$1|' src/main/java/com/acme/shop/ShopApplication.java
+perl -0pi -e 's|(\n\}\s*)$|\n    void uses(com.acme.shared.stock.Stock other) {}$1|' src/main/java/com/acme/shop/catalog/Catalog.java
+mkdir -p src/main/java/com/acme/shared/stock src/main/java/com/acme/shared/billing
+printf 'package com.acme.shared.stock;\n\npublic class Stock {\n    void uses(com.acme.shop.catalog.Catalog other) {}\n}\n' > src/main/java/com/acme/shared/stock/Stock.java
+printf 'package com.acme.shared.billing;\n\npublic class Bill {\n    void uses(com.acme.shared.Helper other) {}\n}\n' > src/main/java/com/acme/shared/billing/Bill.java
+printf 'package com.acme.shared;\n\npublic class Helper {\n    void uses(com.acme.shared.billing.Bill other) {}\n}\n' > src/main/java/com/acme/shared/Helper.java
+"$MVN" -B $boundaries -Dmodulith.store.record=true > out.log 2>&1 || { fail "cycles: recording two roots failed"; tail -40 out.log; }
+if [ "$(grep -c '^cycle|.*billing' $record)" -eq 2 ] && [ "$(grep -c '^cycle' $record)" -eq 2 ]; then
+  pass "cycles: each root package has its own"
+else fail "cycles: two root packages gave other cycles"; cat $record; fi
+reset
 
 perl -0pi -e 's|(\n\}\s*)$|\n    public int size() {\n        return prices.size();\n    }$1|' src/main/java/com/acme/shop/catalog/Catalog.java
 printf 'package com.acme.shop;\n\nclass CatalogSizeTests {\n    @org.junit.jupiter.api.Test\n    void counts() {\n        new com.acme.shop.catalog.Catalog().size();\n    }\n}\n' > src/test/java/com/acme/shop/CatalogSizeTests.java

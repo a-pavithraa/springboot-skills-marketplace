@@ -2377,8 +2377,8 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             continue
         if cycles_differ(report, previous, item):
             passed = False
-            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: the earlier report lists whole cycles, this one each "
-                         "dependency on a cycle; assess again and fix from the new report")
+            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: one report lists whole cycles, the other each "
+                         "dependency on a cycle; assess again and fix from that report")
             continue
         gone = [finding for finding in previous["findings"] if finding["id"] in set(item["findings"]) - present]
         if item["rule"] == "NullAway" and not report["build_note"] and not all(was_checked(report, finding) for finding in gone):

@@ -2438,7 +2438,7 @@ class PartialInstallCheckTests(unittest.TestCase):
         item = whole["work_items"][0]["id"]
         passed, lines = assess.check(each, whole, [item])
         self.assertFalse(passed)
-        self.assertIn("the earlier report lists whole cycles", lines[0])
+        self.assertIn("one report lists whole cycles", lines[0])
         self.assertEqual(1, assess.progress(cycles(), whole)["fixed"][0]["count"], "no cycle is left")
         self.assertTrue(assess.check(cycles(), whole, [item])[0])
         self.assertEqual(1, assess.progress(cycles("catalog -> orders"), each)["fixed"][0]["count"])

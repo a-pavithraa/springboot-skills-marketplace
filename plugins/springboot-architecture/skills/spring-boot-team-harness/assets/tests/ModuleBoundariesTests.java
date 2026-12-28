@@ -151,7 +151,7 @@ class ModuleBoundariesTests {
         var messages = modules.detectViolations().getMessages();
         messages.stream().filter(message -> !message.startsWith(CYCLE)).forEach(message -> found.putIfAbsent(Key.of(message), message));
         if (messages.stream().anyMatch(message -> message.startsWith(CYCLE))) {
-            found.putAll(dependenciesOnCycles(modules));
+            modules.getRootPackages().forEach(root -> found.putAll(dependenciesOnCycles(modules, root)));
         }
         internalTypesInPublicConstructors(modules).forEach(leak -> found.putIfAbsent("leak|" + leak, leak));
         unusedAllowedDependencies(modules).forEach((key, message) -> found.putIfAbsent(key, message));
@@ -162,13 +162,15 @@ class ModuleBoundariesTests {
 
     /**
      * Each dependency on a cycle, not each cycle: ArchUnit stops at 100 of them, so in a tangled codebase one
-     * dependency less would show cycles it left out before. Same classes as Spring Modulith's own check.
+     * dependency less would show cycles it left out before. Like Spring Modulith's own check, it takes each root
+     * package by itself and leaves out open modules.
      */
-    private static Map<String, String> dependenciesOnCycles(ApplicationModules modules) {
+    private static Map<String, String> dependenciesOnCycles(ApplicationModules modules, JavaPackage root) {
         var moduleOf = new LinkedHashMap<JavaClass, String>();
-        Stream.concat(modules.stream(), modules.getModuleByType({{APP_CLASS}}.class.getName()).stream())
-                .flatMap(module -> module.getBasePackage().stream())
+        // A root package lists only the classes directly in it.
+        Stream.concat(root.stream(), modules.stream().flatMap(module -> module.getBasePackage().stream()))
                 .distinct()
+                .filter(type -> (type.getPackageName() + ".").startsWith(root.getName() + "."))
                 .forEach(type -> modules.getModuleByType(type)
                         .filter(module -> !module.isOpen())
                         .ifPresent(module -> moduleOf.put(type, module.getIdentifier().toString())));
