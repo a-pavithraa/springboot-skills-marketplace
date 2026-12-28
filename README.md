@@ -170,6 +170,9 @@ The page it draws has these tabs:
 | --- | --- |
 | `add-module` | Adds a module named from the project's glossary, with its allowed dependencies declared up front |
 | `add-rule` | Turns a project rule ("only one module reads this database") into an `*ArchRuleTests` ArchUnit test, protected like the harness's own |
+| `harness-gates` | Says what each gate checks and how to fix it, for when one fails |
+| `test-conventions` | Says how tests are set up here, for before one is written |
+| `finish-change` | Holds the steps for comments, commits, the review and the pull request |
 
 With `--guardrails` it also lists this plugin in the shared settings (`enabledPlugins`); each teammate still installs it once. It adds no MCP servers.
 
@@ -213,7 +216,7 @@ Nothing is provisioned on AWS, and none of this has run there yet. Each project 
 
 - **Rules live in build checks**, because `CLAUDE.md` instructions are advisory and hooks are deterministic ([Claude Code best practices](https://code.claude.com/docs/en/best-practices)). OpenAI's Codex team enforces architecture with linters whose messages tell the agent the fix ([Harness engineering](https://openai.com/index/harness-engineering/)).
 - **Fast checks on every change, slow ones after integration** ([Birgitta Böckeler, Harness engineering](https://martinfowler.com/articles/harness-engineering.html)).
-- **`AGENTS.md` stays short.** OpenAI found one large `AGENTS.md` failed and keeps theirs to about 100 lines.
+- **`AGENTS.md` stays short.** OpenAI found one large `AGENTS.md` failed and keeps theirs to about 100 lines. Ours holds what every task needs; what only some need is in a project skill. A test in this repository limits the length of that template; a team's own file can be any length.
 - **Gates check structure, not behaviour.** For behaviour, `AGENTS.md` asks for a full-API test (whole app, random port, Testcontainers) of each endpoint a change touches.
 
 ## Install options

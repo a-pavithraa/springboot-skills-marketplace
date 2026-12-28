@@ -69,6 +69,7 @@ HOOKS = (".claude/hooks/guard.sh", ".claude/hooks/verify-on-stop.sh")
 # The CI backstop for the guard hook: it runs for every tool, and its files don't depend on the project.
 INTEGRITY = (".github/workflows/harness-integrity.yml", ".github/harness/check-protected.sh",
              ".github/harness/check-file-size.sh")
+PROJECT_SKILLS = ("harness-gates", "test-conventions", "finish-change", "add-rule")
 # Project skills earlier releases copied into each project; fix-audit and move-code are plugin skills now.
 RETIRED_SKILLS = ("fix-audit", "move-code", "db-migration")
 LOCK = ".claude/harness.lock"
@@ -303,12 +304,6 @@ def nullaway_mode(pom: str) -> str:
     if option:
         return "marked" if option.group(0).endswith("OnlyNullMarked=true") else "all"
     return "marked" if NULLABILITY_PLUGIN.search(re.sub(r"<!--.*?-->", "", pom, flags=re.S)) else "all"
-
-
-def row_clauses(row: str) -> set[str]:
-    """What a gate's row in AGENTS.md says fails, one clause each."""
-    cells = row.split(" | ")
-    return {clause.strip("; ").lower() for clause in re.split(r"; |: ", cells[1])} - {""} if len(cells) > 1 else set()
 
 
 def nullaway_checked(nullaway: str, base_package: str) -> str:
@@ -1974,8 +1969,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         "{{RUN_WITH_PROFILE}}": ("./gradlew bootRun --args='--spring.profiles.active=observability'" if gradle
                                  else "./mvnw spring-boot:run -Dspring-boot.run.profiles=observability"),
     }
-    other_mode = nullaway_checked("all" if nullaway == "marked" else "marked", base_package)
-    # What AGENTS.md says the rules check follows the areas this run leaves installed.
+    # What AGENTS.md and the project skills say follows the areas this run leaves installed.
     installed = {"observability": has_pack, "failure-filter": bool(has_pack and USES_TOMCAT.search(declared)),
                  "leak-check": True, "shared-tests": tests_chosen, "parallel-tests": parallel,
                  "nullaway": nullaway != "off", "guardrails": guardrails, "flyway": "flyway" in declared.lower(),
@@ -1989,78 +1983,50 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             text = re.sub(r".*\{\{FORMATTER}}.*\n", "", text)
         for placeholder, value in values.items():
             text = text.replace(placeholder, value)
-        text = text.replace("; |", " |")
-        # A rule test none of the chosen areas has a rule in isn't installed, and neither is its row.
-        for name in RULE_TEST_FILES[:3]:
-            if not described & areas_in(ASSETS / "tests" / name):
-                text = re.sub(rf"^\| `{name.removesuffix('.java')}` \|.*\n", "", text, flags=re.M)
         return text
 
     agents_template = render((ASSETS / "project" / "AGENTS.md").read_text(encoding="utf-8"))
-    if not seeded and not (project / seed_dir / "IntegrationTest.java").exists():
-        # Nothing was seeded, so the project's own shared setup stands where these annotations would.
-        agents_template = agents_template.replace(
-            "a repository test `@PersistenceTest`, a test of the whole app `@IntegrationTest`",
-            "a repository test or a test of the whole app the annotation or base class the project's others share").replace(
-            "starts from the reset `@IntegrationTest` runs: don't add `@Transactional` to it",
-            "on a real port commits what it writes: don't add `@Transactional` to it")
-    every_clause = set().union(*(row_clauses(re.sub(r"<!--.*?-->", "", line)) for line in
-                                 (ASSETS / "project" / "AGENTS.md").read_text(encoding="utf-8").splitlines()
-                                 if line.startswith("| `")))
     agents = project / "AGENTS.md"
     if not agents.exists():
         changes.write("AGENTS.md", agents_template, "added")
     elif "## Done means verify passes" in (current := agents.read_text(encoding="utf-8")):
-        # The NullAway row of a rerun with another --nullaway still names the old scope.
-        updated = render(current).replace(f"| NullAway, at compile | {other_mode} ",
-                                          f"| NullAway, at compile | {nullaway_checked(nullaway, base_package)} ")
-        # The line naming the Java and the JDK, and the NullAway row, follow the build: NullAway added on a rerun after
-        # an install without it.
+        updated = render(current)
+        # The line naming the Java and the JDK, and the one on null checks, follow the build.
         header = re.compile(r"^Spring Boot .+ on Java .+, built on JDK .+\. Base package: .+$", re.M)
         updated = header.sub(lambda _: header.search(agents_template).group(0), updated, count=1)
-        row = next((line for line in agents_template.splitlines() if line.startswith("| NullAway, at compile |")), "")
-        table = "| Gate | Fails when | Fix |\n| --- | --- | --- |\n"
-        if row and "| NullAway, at compile |" not in updated:
-            updated = updated.replace(table, table + row + "\n", 1)
-        if add_formatter and not formats:
-            row = next(line for line in agents_template.splitlines() if "| Code isn't formatted |" in line)
-            updated = updated.replace(table, table + row + "\n", 1)
-        # A rule test's row comes and goes with the test, and names the rules of the areas installed now, unless the
-        # team changed what it says.
-        for test in ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests"):
-            row = next((line for line in agents_template.splitlines() if line.startswith(f"| `{test}`")), "")
-            if row and f"| `{test}`" not in updated:
-                updated = updated.replace(table, table + row + "\n", 1)
-            elif not row:
-                updated = re.sub(rf"^\| `{test}`.*\n", "", updated, flags=re.M)
-            elif (old := next(line for line in updated.splitlines() if line.startswith(f"| `{test}`"))) != row \
-                    and row_clauses(old) <= every_clause:
-                updated = updated.replace(old, row, 1)
-        # Releases up to 2.6 named a rule since withdrawn, and kept the migration rule in a skill since removed.
-        updated = updated.replace("; a deploy would interrupt a running `@Scheduled` or `@Async` job", "")
+        old_layout = "| Gate | Fails when | Fix |" in updated
+        checked = [nullaway_checked(mode, base_package) for mode in ("all", "marked")]
+        if nullaway == "off":
+            scope = "|".join(map(re.escape, checked))
+            updated = re.sub(rf"^(?:Null checks: (?:{scope}) .*\n\n|\| NullAway, at compile \| (?:{scope}) .*\n)", "", updated,
+                             flags=re.M)
+        else:
+            updated = re.sub(rf"^(Null checks: |\| NullAway, at compile \| )(?:{'|'.join(map(re.escape, checked))}) ",
+                             lambda found: f"{found[1]}{nullaway_checked(nullaway, base_package)} ", updated, flags=re.M)
+            null_checks = next(line for line in agents_template.splitlines() if line.startswith("Null checks: "))
+            if not old_layout and "Null checks: " not in updated:
+                updated = updated.replace("\nLog ERROR when", f"\n{null_checks}\n\nLog ERROR when", 1)
         migrations = next((line for line in agents_template.splitlines() if line.startswith("- Never edit a migration")), "")
-        if migrations and migrations[:30] not in updated:
-            updated = updated.rstrip("\n") + f"\n\n## Migrations\n\n{migrations}\n"
-        updated = re.sub(r"^- .*: `(?:move-code|db-migration)`\n", "", updated, flags=re.M)
-        # A harness from before November 2026 skipped its boundary test when the project had one, and named that one.
-        if modules and existing_boundary_test:
-            updated = updated.replace(f"| `{existing_boundary_test.stem}` |", "| `ModuleBoundariesTests` |")
+        if migrations and "- Never edit a migration" not in updated:
+            # In a team's own file the harness's section ends before "How to work here".
+            at = next((place for heading in ("<!-- harness:end -->", "\n## How to work here")
+                       if (place := updated.find(heading)) >= 0), len(updated))
+            updated = f"{updated[:at]}{migrations}\n{updated[at:]}"
+        # The rerun removes this skill, so nothing may point to it.
+        updated = re.sub(r"^- .*: `db-migration`\n", "", updated, flags=re.M)
         if updated != current:
             changes.write("AGENTS.md", updated, "patched")
-        elif not modules and "ModuleBoundariesTests" in current:
-            changes.keep("AGENTS.md", "has the harness section; remove its ModuleBoundariesTests row and Modules "
-                                      "section by hand")
+        elif not modules and "A module's top-level package is its API" in current:
+            changes.keep("AGENTS.md", "has the harness section; remove its Modules section by hand")
         else:
             changes.keep("AGENTS.md", "has the harness section")
+        if old_layout:
+            changes.lines.append(f"{'note':8} AGENTS.md still explains every gate, and reruns no longer add or change its gates. The project "
+                                 f"skills {', '.join(PROJECT_SKILLS[:3])} hold them now: shorten the harness's sections to those in "
+                                 f"{(ASSETS / 'project' / 'AGENTS.md').as_posix()} and keep what the team wrote")
         if has_pack and "docs/observability.md" not in current:
             changes.lines.append(f"{'note':8} AGENTS.md doesn't mention the observability pack; add its lines "
                                  "from the template by hand")
-        if parallel and "springTestsHoldTheContextLock" not in current:
-            changes.lines.append(f"{'note':8} AGENTS.md doesn't mention running tests side by side; add the "
-                                 "parallel-tests lines from the template by hand")
-        elif not parallel and "springTestsHoldTheContextLock" in current:
-            changes.lines.append(f"{'note':8} AGENTS.md still says tests run side by side; remove its parallel-tests "
-                                 "lines by hand")
     else:
         # A team with its own AGENTS.md has its own way of working: it gets the gates and how to write tests here.
         section = agents_template[agents_template.index("## Done means"):agents_template.index("## How to work here")]
@@ -2255,8 +2221,19 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             if (relative := f"{skills_dir}/{skill}/SKILL.md") in {Path(os.path.relpath(root / key, project)).as_posix()
                                                                    for key in changes.lock}:
                 changes.disown(relative, "", "the harness no longer copies it into projects")
-    for skill in (["add-module"] if modules else []) + ["add-rule"]:
-        text = render((ASSETS / "project-skills" / skill / "SKILL.md").read_text(encoding="utf-8"))
+    for skill in (["add-module"] if modules else []) + [*PROJECT_SKILLS]:
+        text = render((ASSETS / "project-skills" / skill / "SKILL.md").read_text(encoding="utf-8")).replace("; |", " |")
+        # A rule test none of the chosen areas has a rule in isn't installed, and neither is its row.
+        for name in RULE_TEST_FILES[:3]:
+            if not described & areas_in(ASSETS / "tests" / name):
+                text = re.sub(rf"^\| `{name.removesuffix('.java')}` \|.*\n", "", text, flags=re.M)
+        if not seeded and not (project / seed_dir / "IntegrationTest.java").exists():
+            # Nothing was seeded, so the project's own shared setup stands where these annotations would.
+            text = text.replace(
+                "a repository test `@PersistenceTest`, a test of the whole app `@IntegrationTest`",
+                "a repository test or a test of the whole app the annotation or base class the project's others share").replace(
+                "starts from the reset `@IntegrationTest` runs: don't add `@Transactional` to it",
+                "on a real port commits what it writes: don't add `@Transactional` to it")
         for skills_dir in SKILL_DIRS:
             changes.own(f"{skills_dir}/{skill}/SKILL.md", text, ASSETS / "project-skills" / skill / "SKILL.md")
     apply_leak_check(project, changes, render, True if parallel else (False if parallel_tests is False else None))
