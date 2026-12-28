@@ -155,6 +155,7 @@ else fail "BuildSetupTests: a test-only HTTP client the application doesn't use 
 dependency implementation org.springframework:spring-web
 printf 'package com.acme.shop.catalog;\n\nclass PriceFeed {\n    PriceFeed(org.springframework.web.client.RestClient.Builder builder) {}\n}\n' \
   > src/main/java/com/acme/shop/catalog/PriceFeed.java
+echo 'BuildSetupTests.bootDependenciesAreNotTestOnly=new-only' > src/test/resources/harness-rules.properties
 expect_failure "BuildSetupTests: a test-only HTTP client, read from the Gradle build" \
   "$BUILD: spring-boot-starter-restclient is on the test classpath only" test --tests '*.BuildSetupTests'
 
@@ -191,6 +192,7 @@ reset
 
 perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 echo "spring.aplication.name=typo" >> src/main/resources/application.properties
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' > src/test/resources/harness-rules.properties
 if ./gradlew harnessCheck > out.log 2>&1; then fail "harnessCheck: passed two mistakes"
 elif grep -q 'was violated' out.log && grep -q 'spring\.aplication\.name' out.log; then
   pass "harnessCheck: finds both mistakes in a build that stops at the first failure"
