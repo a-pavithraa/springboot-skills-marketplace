@@ -159,13 +159,16 @@ tasks.withType(Test).configureEach {
     useJUnitPlatform()
     dependsOn(declaredDependencies, testForksTask)
     systemProperty "harness.buildFile", "{{BUILD_FILE}}"
-    systemProperty "harness.declaredDependencies", declaredReport.get().asFile.absolutePath
-    systemProperty "harness.testForks", testForksReport.get().asFile.absolutePath
+    // Relative to the project, where the tests run: an absolute path would keep another machine, such as CI, from reusing
+    // this one's cached results of every test task.
+    systemProperty "harness.declaredDependencies", relativePath(declaredReport)
+    systemProperty "harness.testForks", relativePath(testForksReport)
+    inputs.files(declaredReport, testForksReport).withPropertyName("harnessReports").withPathSensitivity(PathSensitivity.RELATIVE)
     // What rules at warn found. Gradle hides the output of a passing test, so print the headings after the run. A folder
     // per task, as a declared output: a run from the build cache then brings its own warnings.
     def warnings = layout.buildDirectory.dir("harness-warnings/${name}")
     outputs.dir(warnings)
-    systemProperty "harness.warnings", warnings.get().asFile.absolutePath
+    systemProperty "harness.warnings", relativePath(warnings)
     doLast {
         def reports = warnings.get().asFile.listFiles().findAll { it.name.endsWith(".txt") && it.length() > 0 }
         reports.sort().each { file ->
