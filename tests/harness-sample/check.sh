@@ -2946,6 +2946,44 @@ printf 'package com.acme.shop.orders;\n\nimport com.acme.shop.catalog.StockTaken
   > src/main/java/com/acme/shop/orders/OrderPlaced.java
 expect_passes test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "ModuleBoundariesTests: an event the listener's module declares" 'Cycle detected'
+reset
+# Six modules that all use each other make 409 cycles, and ArchUnit lists the first 100: a record of whole cycles calls
+# others new once one dependency is gone.
+for a in 1 2 3 4 5 6; do
+  mkdir -p src/main/java/com/acme/shop/m$a
+  { printf 'package com.acme.shop.m%s;\n\npublic class M%s {\n' $a $a
+    for b in 1 2 3 4 5 6; do [ $a = $b ] || printf '    void uses(com.acme.shop.m%s.M%s other) {}\n' $b $b; done
+    echo '}'; } > src/main/java/com/acme/shop/m$a/M$a.java
+done
+boundaries="test -Dtest=ModuleBoundariesTests -Dsurefire.failIfNoSpecifiedTests=false"
+record=src/test/resources/modulith_store
+"$MVN" -B $boundaries -Dmodulith.store.record=true > out.log 2>&1 || { fail "cycles: recording failed"; tail -40 out.log; }
+if [ "$(grep -c '^cycle|m[1-6]|m[1-6]$' $record)" -eq 30 ] && [ "$(wc -l < $record)" -eq 30 ]; then
+  pass "cycles: the record holds each dependency on a cycle once"
+else fail "cycles: the record holds something else"; head -40 $record; fi
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "tangled modules"
+perl -ni -e 'print unless /m2\.M2/' src/main/java/com/acme/shop/m1/M1.java
+if "$MVN" -B $boundaries > out.log 2>&1 && [ "$(git diff -U0 $record | grep '^[-+][^-+]')" = '-cycle|m1|m2' ]; then
+  pass "cycles: removing one dependency passes and drops only that one from the record"
+else fail "cycles: removing one dependency"; git diff --stat $record; grep -m3 'violations are new' out.log; fi
+reset
+perl -ni -e 'print unless /m2\.M2/' src/main/java/com/acme/shop/m1/M1.java
+perl -pi -e 's|^}|    void uses(com.acme.shop.catalog.Catalog other) {}\n}|' src/main/java/com/acme/shop/m1/M1.java
+perl -0pi -e 's|(\n\}\s*)$|\n    void uses(com.acme.shop.m1.M1 other) {}$1|' src/main/java/com/acme/shop/catalog/Catalog.java
+if "$MVN" -B $boundaries > out.log 2>&1; then fail "cycles: a module joining a recorded cycle passed"
+elif grep -q '2 module-boundary violations are new' out.log && grep -q "module 'catalog' depends on 'm1', which leads back: catalog -> m1 -> catalog" out.log; then
+  pass "cycles: a module joining a recorded cycle fails, with the way back"
+else fail "cycles: a module joining a recorded cycle failed for another reason"; tail -40 out.log; fi
+if git diff --quiet $record; then pass "cycles: a failing run leaves the record as it was"
+else fail "cycles: a failing run changed the record"; git diff --stat $record; fi
+reset
+echo 'cycle|m1,m2,m3,m4,m5,m6' > $record
+if "$MVN" -B $boundaries > out.log 2>&1 && [ "$(cat $record)" = 'cycle|m1,m2,m3,m4,m5,m6' ]; then
+  pass "cycles: a record of whole cycles covers the dependencies between its modules"
+else fail "cycles: a record of whole cycles"; cat $record; grep -m3 'violations are new' out.log; fi
+echo 'cycle|m1,m2,m3,m4,m5' > $record
+expect_failure "cycles: a record of whole cycles covers no other module" '10 module-boundary violations are new' $boundaries
+git reset -q --hard HEAD~1
 
 perl -0pi -e 's|(\n\}\s*)$|\n    public int size() {\n        return prices.size();\n    }$1|' src/main/java/com/acme/shop/catalog/Catalog.java
 printf 'package com.acme.shop;\n\nclass CatalogSizeTests {\n    @org.junit.jupiter.api.Test\n    void counts() {\n        new com.acme.shop.catalog.Catalog().size();\n    }\n}\n' > src/test/java/com/acme/shop/CatalogSizeTests.java
