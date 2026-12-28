@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
@@ -35,6 +36,19 @@ final class HarnessSupport {
     static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";
 
     private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
+
+    /** A class in a repository's jar: com/acme/shop-commons/1.0/shop-commons-1.0.jar!/com/acme/shop/commons/Regions.class. */
+    private static final Pattern IN_A_LIBRARY =
+            Pattern.compile(".*/([^/]+)/(?!target/)[^/]+/(?:[0-9a-f]{20,40}/)?\\1-[^/]+\\.jar!/.*");
+
+    /** Built on its own, one module of a larger Maven build reads the others from the repository, like a library. */
+    private static final boolean PART_OF_A_LARGER_BUILD = Stream.iterate(
+                    Path.of("").toAbsolutePath().getParent(), Objects::nonNull, Path::getParent)
+            .anyMatch(folder -> Files.exists(folder.resolve("pom.xml")));
+
+    /** Leaves out a library whose package is below ours: another team fixes it. */
+    private static final ImportOption OURS = location ->
+            PART_OF_A_LARGER_BUILD || !IN_A_LIBRARY.matcher(location.asURI().toString()).matches();
 
     /** Leaves out generated classes. */
     static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
@@ -63,11 +77,12 @@ final class HarnessSupport {
     private static final class Main {
         static final JavaClasses CLASSES = new ClassFileImporter()
                 .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+                .withImportOption(OURS)
                 .importPackages(BASE_PACKAGE);
     }
 
     private static final class All {
-        static final JavaClasses CLASSES = new ClassFileImporter().importPackages(BASE_PACKAGE);
+        static final JavaClasses CLASSES = new ClassFileImporter().withImportOption(OURS).importPackages(BASE_PACKAGE);
 
         static final JavaClasses TESTS = CLASSES.that(DescribedPredicate.describe("are test classes", type -> type.getSource()
                 .map(source -> ImportOption.Predefined.ONLY_INCLUDE_TESTS.includes(Location.of(source.getUri())))
