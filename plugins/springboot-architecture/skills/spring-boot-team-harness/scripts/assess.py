@@ -22,7 +22,8 @@ The agent then writes conclusions.json beside report.json: the commit it checked
 misbehave at runtime and for the five largest (checked: id, bug | real | guarded | false-positive | unknown, why, the
 path:line that settles it, and optionally proved: the command run and what it printed), a verdict for the whole
 codebase, at most three conclusions (what it saw, why it matters, what isn't known, how to check, and the work items,
-findings or rules they rest on), the work items to do first and why, and starter questions. --render <dir> refuses a file that misses a required cause or names an id or file the
+findings or rules they rest on), the work items to do first and why, starter questions, and before a first install the
+setup it recommends (setup: when to install each part and why, and the steps to adopt it). --render <dir> refuses a file that misses a required cause or names an id or file the
 report doesn't have, and otherwise writes report.html with it.
 
 The report groups the findings into causes, what one change fixes, and into work items, one per rule and module; the
@@ -3494,6 +3495,7 @@ main{padding:24px 0 60px}main code{overflow-wrap:anywhere}
 .panel table.areas{width:100%}.areas tr:last-child td{border-bottom:0}.areas thead th.num{text-align:right}
 .areas.parts td,.areas.parts th{padding:12px 14px}.areas td.where{max-width:220px}.areas td.effect{max-width:none}
 .areas.parts label{cursor:pointer}
+.advice{display:block;color:var(--ink);margin:0 0 6px}#adoption li{margin:0 0 10px;max-width:80ch}
 .areas.rules{table-layout:fixed}.areas.rules th:nth-child(1){width:42%}.areas.rules th:nth-child(2){width:110px}
 .areas.rules th:nth-child(3){width:200px}.areas.rules td.part{max-width:none}.areas.rules .level{width:120px}
 details.levels{border-radius:12px;padding:0 14px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
@@ -3690,7 +3692,7 @@ document.documentElement.classList.add('js');
       ? APPLY.apply + ' --areas ' + chosen.join(',') + (APPLY.replace && left.length ? ' --replace-areas' : '')
         + (APPLY.modules && chosen.includes('modules') ? ' ' + APPLY.modules : '')
         + extras.filter(box => box.checked && !box.disabled).map(box => ' ' + box.value).join('')
-        + (parallel && parallel.dataset.on && !chosen.includes('tests') ? ' --no-parallel-tests' : '')
+        + (APPLY.replace && parallel && parallel.dataset.on && !chosen.includes('tests') ? ' --no-parallel-tests' : '')
         + ' && ' + APPLY.baseline : '';
     $('apply-copy').disabled = !chosen.length;
     const toSave = $('choices') && !$('choices').hidden;
@@ -4142,7 +4144,7 @@ def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
     items = {item["id"] for item in report["work_items"]} | {entry["id"] for entry in causes(report["findings"])}
     known = items | {f["id"] for f in report["findings"]} | {f["rule"] for f in report["findings"]}
     problems = [f"unknown field {key}" for key in sorted(set(data) - {"author", "verdict", "conclusions", "first",
-                                                                       "questions", "checked", "commit", "found"})]
+                                                                       "questions", "checked", "commit", "found", "setup"})]
     checked = data.get("checked", [])
     if not isinstance(checked, list):
         problems.append("checked: a list of {id, verdict, why, where}")
@@ -4215,7 +4217,44 @@ def read_conclusions(folder: Path, report: dict) -> tuple[dict, list[str]]:
     questions = data.get("questions", [])
     if not isinstance(questions, list) or len(questions) > 3 or not all(isinstance(q, str) for q in questions):
         problems.append("questions: at most three strings")
-    return data, problems
+    return data, problems + (setup_problems(report, data["setup"]) if "setup" in data else [])
+
+
+SETUP_WHEN = {"now": "Install now", "later": "Later", "no": "Leave out", "ask": "Ask the team"}
+
+
+def parts_not_checked(report: dict) -> set[str]:
+    """The parts this run can't say anything about."""
+    return (set(INSTALLABLE) if report["build_note"] else set()) | {part for part, missing in (
+        ("observability", on_boot3(report)), ("null-safety", without_nullaway(report)),
+        ("modules", without_modules(report))) if missing}
+
+
+def on_boot3(report: dict) -> bool:
+    return bool(re.match(r"[0-3]\.", report.get("boot_version", "")))
+
+
+def setup_problems(report: dict, setup: object) -> list[str]:
+    """What the report contradicts in the agent's recommended setup. Which parts, in what order and why is the agent's
+    to judge."""
+    def said(entry: object, *fields: str) -> bool:
+        return isinstance(entry, dict) and all(isinstance(entry.get(field), str) and entry[field].strip() for field in fields)
+
+    parts, steps = (setup.get("parts"), setup.get("steps")) if isinstance(setup, dict) else (None, None)
+    extras = {flag.removeprefix("--") for flag, *_ in EXTRAS}
+    if not (isinstance(parts, dict) and set(INSTALLABLE) <= set(parts) <= {*INSTALLABLE, *extras}
+            and all(said(entry, "why") and entry.get("when") in SETUP_WHEN for entry in parts.values())
+            and isinstance(steps, list) and 1 <= len(steps) <= 4
+            and all(said(step, "title", "change", "done") for step in steps)):
+        return [f"setup: write parts, with when ({', '.join(SETUP_WHEN)}) and why for each of {', '.join(INSTALLABLE)}, "
+                f"and for {', '.join(sorted(extras))} if you like; and one to four steps, each with title, change, done "
+                "and, if something must be true before the next one, next"]
+    if report.get("harnessed"):
+        return ["setup: the harness is installed already, and this is for a first install; leave it out"]
+    now = [part for part in parts if parts[part]["when"] == "now"]
+    return [f"setup: {part} now: the harness needs Spring Boot 4" for part in now if on_boot3(report)] or [
+        f"setup: {part} now: this run didn't check it, so nothing shows what it would find" for part in now
+        if part in parts_not_checked(report)]
 
 
 def violations(count: int) -> str:
@@ -4667,11 +4706,13 @@ def render(report: dict, conclusions: dict | None = None) -> str:
               f'read from the files; commits from the last {report["days"]} days.</dd>'
             + '</dl>')
 
-    skipped = {"observability"} if re.match(r"[0-3]\.", report.get("boot_version", "")) else set()
-    if without_nullaway(report):
-        skipped.add("null-safety")
-    if without_modules(report):
-        skipped.add("modules")
+    skipped = parts_not_checked(report)
+    setup = conclusions.get("setup", {"parts": {}, "steps": []})
+
+    def setup_advice(part: str) -> str:
+        chosen = setup["parts"].get(part)
+        return (f'<span class="advice"><b class="when {chosen["when"]}">{SETUP_WHEN[chosen["when"]]}</b> '
+                f'{inline(chosen["why"])}</span>' if chosen else "")
     dual_build = report.get("dual_build", False)
     area_data, area_rows, unassessed = {}, [], []
     def shown_under(area: str) -> str:
@@ -4689,7 +4730,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         # Only what applying records: a signal, such as a test that asserts nothing, isn't frozen by the gate.
         mine = [finding for finding in report["findings"] if finding["area"] == area
                 and (finding["kind"] == "gate" or area == "comments")]
-        assessed = area == "comments" or built and area not in skipped
+        assessed = area not in skipped
         modules = sorted({finding["module"] for finding in mine})
         fix = [finding for finding in mine if fails_until_fixed(finding)]
         kept = sum(map(installed_whatever_is_chosen, fix))
@@ -4699,7 +4740,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         # The observability pack changes what the app does at runtime, so the team opts into it. NullAway is ticked
         # only where it ran: asked for, the installer adds it even where the JDK can't compile with it.
         unticked = (area == "observability" and not report.get("observability_installed")
-                    or area == "null-safety" and without_nullaway(report) or area == "modules" and without_modules(report))
+                    or area == "null-safety" and without_nullaway(report) or area == "modules" and without_modules(report)
+                    or setup["parts"].get(area, {"when": "now"})["when"] != "now")
         box = ("" if dual_build or area == "comments" else
                f'<input type="checkbox" class="area" value="{area}"'
                f'{"" if unticked else " checked"}'
@@ -4713,7 +4755,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             f'<td class="num" data-label="Findings today">'
             f'{count}</td>'
             f'<td class="where" data-label="Modules">{html.escape(where)}</td>'
-            f'<td class="effect">{html.escape(effect(area, len(mine), rule_counts[area], assessed, len(fix), built))}</td></tr>')
+            f'<td class="effect">{setup_advice(area)}{html.escape(effect(area, len(mine), rule_counts[area], assessed, len(fix), built))}</td></tr>')
     scripts = Path(report.get("assess_script", SCRIPTS / "assess.py")).parent
     project_path = report.get("project_path", ".")
     apply_commands = {"modules": report.get("modules_flag", ""), "apply": f'python3 "{scripts / "apply_harness.py"}" "{project_path}"',
@@ -5101,14 +5143,25 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                        f'<span id="level-edits" aria-live="polite"></span></div>{levels_body}')
     on = report.get("extras_on", [])
     extras_body = ('<h3 class="group">Extras</h3><ul class="extras">' + "".join(
-        f'<li><label><input type="checkbox" class="extra" value="{flag}"{" checked disabled data-on=1" if flag in on else ""}>'
-        f'<span><b>{name}</b>{" (already on)" if flag in on else ""}<span class="small">{html.escape(does)}</span></span></label></li>'
+        f'<li><label><input type="checkbox" class="extra" value="{flag}"{" checked disabled data-on=1" if flag in on else " checked" if setup["parts"].get(flag[2:], {}).get("when") == "now" else ""}>'
+        f'<span><b>{name}</b>{" (already on)" if flag in on else ""}<span class="small">{html.escape(does)}</span>{setup_advice(flag[2:])}</span></label></li>'
         for flag, name, does in EXTRAS) + '</ul>')
+    part_names = {part: area_label(part) for part in INSTALLABLE} | {flag[2:]: name for flag, name, _ in EXTRAS}
+    first_parts = [part_names[part] for part, chosen in setup["parts"].items() if chosen["when"] == "now"]
+    step_count = len(setup["steps"])
+    recommended = (f'The agent recommends installing {" and ".join(filter(None, (", ".join(first_parts[:-1]), first_parts[-1]))) if first_parts else "nothing yet"}'
+                   f'{" now, in" if first_parts else ", and"} {step_count} step{"" if step_count == 1 else "s"}.' if step_count else "")
+    adoption = ('<div class="brief" id="adoption"><h3>Steps the agent recommends</h3><p>Each is one pull request, useful if the '
+                'team stops there.</p><ol>' + "".join(
+                    f'<li><b>{inline(step["title"])}</b><br>{inline(step["change"])}<br>Done when: {inline(step["done"])}'
+                    + (f'<br>Before the next: {inline(step["next"])}' if step.get("next") else "") + "</li>"
+                    for step in setup["steps"]) + "</ol></div>" if step_count else "")
     if dual_build:
         apply_lead = "Installation stops on projects with both Maven and Gradle. " + DUAL_BUILD_LIMIT
         apply_commands = {}
     else:
-        apply_lead = "Choose which checks the build enforces from now on."
+        apply_lead = (recommended + " Change any tick you disagree with." if step_count else "Choose which checks the build enforces "
+                      "from now on." + ("" if report.get("harnessed") else " Ticked is what this run could check, not advice."))
         apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
                       'Today\'s violations are saved as a baseline and only new ones fail the build, except the ones '
                       'listed under the table, which must be fixed first.</p>'
@@ -5120,6 +5173,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                       'data-copy="choice-lines">Copy choices</button></div></div>'
                       '<div class="cmd stays"><div><p class="small" id="apply-now"></p><code id="apply-command" tabindex="0"></code></div>'
                       '<button class="primary" type="button" data-copy="apply-command" id="apply-copy">Copy command</button></div>')
+    apply_body = adoption + apply_body
     limits = ((f'<div class="limits"><h3>Not checked in this run</h3><ul>'
                + "".join(f"<li>{inline(line)}</li>" for line in skipped) + "</ul></div>" if skipped else "")
               + (f'<div class="limits"><h3>Before you apply the harness</h3><ol>'
@@ -5129,6 +5183,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     heading = "<h2>What the agent concluded</h2>" if verdict or blocks else ""
     start_body = (f'{fixes}{progress_body}'
                   + (f'<div class="brief">{heading}{concluded}</div>' if conclusions else "")
+                  + (f'<p class="lead">{recommended} <a href="#apply">See the steps</a></p>' if step_count else "")
                   + ('<h2 id="checked">What the agent checked</h2><p class="lead">Each cause the agent read the code '
                      'behind, in its words. Open one for what it read, what a run proved, and the command that hands it to '
                      f'an agent.</p>{checked_html}' if checked_html else ""))

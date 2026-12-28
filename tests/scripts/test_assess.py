@@ -2898,6 +2898,61 @@ class FoundProblemTests(unittest.TestCase):
         self.assertEqual([], self.problems(conclusions))
         return assess.render(self.report, conclusions)
 
+    def setup_of(self, steps=1, **parts):
+        chosen = {part: {"when": "no", "why": f"No {part} here."} for part in assess.INSTALLABLE}
+        chosen.update({part: {"when": when, "why": why} for part, (when, why) in parts.items()})
+        return {"parts": chosen, "steps": [{"title": f"Step {number}", "change": "Move `now()` out", "done": "A test fails before it",
+                                            "next": "It is merged"} for number in range(steps)]}
+
+    def test_the_page_ticks_what_the_agent_recommends_and_says_why(self):
+        setup = self.setup_of(2, determinism=("now", "`src/A.java` reads the clock."), guardrails=("now", "Agents edit rules."),
+                              formatter=("ask", "Is one reformat commit <worth> it?"), tests=("later", "After the clock."))
+        page = self.page({**self.conclusions([]), "setup": setup})
+        self.assertIn('class="area" value="determinism" checked', page)
+        for area in set(assess.INSTALLABLE) - {"determinism"}:
+            self.assertIn(f'class="area" value="{area}" id=', page)
+        self.assertIn('<b class="when now">Install now</b> <code>src/A.java</code> reads the clock.', page)
+        self.assertIn('<b class="when later">Later</b> After the clock.', page)
+        self.assertIn('<b class="when ask">Ask the team</b> Is one reformat commit &lt;worth&gt; it?', page)
+        self.assertIn('class="extra" value="--guardrails" checked>', page)
+        self.assertIn('class="extra" value="--formatter">', page)
+        steps = page.split('id="adoption"')[1].split("</ol>")[0]
+        self.assertEqual(2, steps.count("<li>"))
+        self.assertIn("Move <code>now()</code> out", steps)
+        self.assertIn("The agent recommends installing Determinism and Agent hooks and their CI check now, in 2 steps.", page)
+        nothing = self.page({**self.conclusions([]), "setup": self.setup_of(1)})
+        self.assertNotRegex(nothing, 'class="area" value="[a-z-]+" checked')
+        self.assertIn("The agent recommends installing nothing yet, and 1 step.", nothing)
+
+    def test_a_first_install_leaves_the_teams_own_parallel_tests_alone(self):
+        self.report["extras_on"] = ["--parallel-tests"]
+        self.assertIn("(APPLY.replace && parallel && parallel.dataset.on && !chosen.includes('tests') ? ' --no-parallel-tests' : '')",
+                      self.page({**self.conclusions([]), "setup": self.setup_of(1)}))
+
+    def test_without_a_recommendation_the_page_says_the_ticks_are_no_advice(self):
+        page = self.page(self.conclusions([]))
+        self.assertIn('class="area" value="determinism" checked', page)
+        self.assertIn("Ticked is what this run could check, not advice", page)
+        self.assertNotIn('id="adoption"', page)
+
+    def test_a_setup_the_report_does_not_support_is_refused(self):
+        def said(setup, **report):
+            with mock.patch.dict(self.report, report):
+                return " | ".join(self.problems({**self.conclusions([]), "setup": setup}))
+        good = self.setup_of(1, modules=("now", "`orders` and `billing` own their data."))
+        self.assertEqual("", said(good))
+        self.assertIn("setup: modules now: this run didn't check it", said(
+            good, build_warning=f"{assess.MODULES_UNCHECKED}: nothing in the project declares modules."))
+        self.assertIn("setup: modules now: this run didn't check it", said(good, build_note="no wrapper"))
+        self.assertIn("setup: modules now: the harness needs Spring Boot 4", said(good, boot_version="3.5.1"))
+        self.assertEqual("", said(self.setup_of(1), boot_version="3.5.1"), "install nothing yet is a plan")
+        self.assertIn("setup: the harness is installed already", said(good, harnessed=True))
+        for broken in ([], {"parts": good["parts"], "steps": []}, self.setup_of(1, speed=("no", "x")),
+                       self.setup_of(1, tests=("soon", "x")), self.setup_of(1, tests=("no", " ")),
+                       {"parts": {"tests": {"when": "no", "why": "x"}}, "steps": good["steps"]},
+                       {**good, "steps": [{"title": "a", "change": "b"}]}):
+            self.assertIn("setup: write", said(broken))
+
     def test_two_bugs_in_one_file_are_counted_labelled_and_handed_over_whatever_their_order(self):
         two = [self.problem("D-1", verify="Other pets stay."), self.problem("D-2", proved="mvn test printed pets = 0")]
         for found in (two, two[::-1]):
