@@ -394,14 +394,58 @@ def module_of_class(name: str, base: str) -> str:
 
 
 def module_of_path(path: Path, root: Path, base: str) -> str | None:
-    """The module of a source file under src/main/java or src/test/java, or None for any other file."""
+    """The module of a source file in src/main/java or another folder's, such as src/test/java or
+    src/integrationTest/java, or None for any other file."""
     parts = path.relative_to(root).as_posix().split("/")
     base_dirs = base.split(".")
-    for source_root in (["src", "main", "java"], ["src", "test", "java"]):
-        start = len(source_root)
-        if parts[:start] == source_root and parts[start:start + len(base_dirs)] == base_dirs:
-            return module_in(parts[start + len(base_dirs):-1])
+    if parts[0] == "src" and parts[2:3] == ["java"] and parts[3:3 + len(base_dirs)] == base_dirs:
+        return module_in(parts[3 + len(base_dirs):-1])
     return None
+
+
+def test_sources(project: Path, *languages: str) -> list[Path]:
+    """The test sources, Java's unless other languages are named, wherever the build keeps them: src/test, and each
+    other folder with test in its name or a test method in it, such as src/integrationTest or src/it."""
+    suffixes = {"java": ".java", "kotlin": ".kt", "groovy": ".groovy"}
+    found = []
+    for folder in sorted((project / "src").glob("*/")):
+        sources = sorted(source for language in languages or ("java",)
+                         for source in (folder / language).rglob("*" + suffixes[language]))
+        if folder.name != "main" and ("test" in folder.name.lower() or any(
+                TEST_METHOD.search(source.read_text(encoding="utf-8", errors="replace")) for source in sources)):
+            found += sources
+    return found
+
+
+def class_finder(sources: Iterable[Path], project: Path) -> Callable[[Path, str | None], Path | None]:
+    """find(source, name): the test class a name means in that source: its package's, else its folder's, else another
+    folder's, since src/test and src/integrationTest can both have a BaseTests. None when the nearest place has two."""
+    def places(source: Path) -> tuple:
+        return source.parent, source.relative_to(project).parts[1], None
+    classes = defaultdict(list)
+    for source in sources:
+        for place in places(source):
+            classes[place, source.stem].append(source)
+
+    def find(source: Path, name: str | None) -> Path | None:
+        nearest = next((classes[place, name] for place in places(source) if (place, name) in classes), [])
+        return nearest[0] if len(nearest) == 1 else None
+    return find
+
+
+def folders_not_gated(built: Path) -> list[str]:
+    """The folders with tests that the rules never see: they read the classes of the build's test task, and a folder
+    with a task of its own isn't among them. Empty when this build keeps its test classes where the scan can't look."""
+    classes = [built / "target" / "test-classes", *(built / "build" / "classes" / kind / "test" for kind in ("java", "kotlin"))]
+
+    def compiled(source: Path) -> bool:
+        return any((folder / Path(*source.relative_to(built).parts[3:]).with_suffix(".class")).is_file() for folder in classes)
+
+    tests = [source for source in test_sources(built, "java", "kotlin")
+             if TEST_METHOD.search(source.read_text(encoding="utf-8", errors="replace"))]
+    if not any(compiled(source) for source in test_sources(built)):
+        return []
+    return sorted({"src/" + source.relative_to(built).parts[1] for source in tests if not compiled(source)} - {"src/test"})
 
 
 def read_archunit_store(store: Path) -> dict[str, list[str]]:
@@ -678,11 +722,10 @@ def repeats(comment: str, code: str) -> bool:
 def declared_names(project: Path) -> set[str]:
     """Every name the project's code uses, comments left out: what a comment may point at and still be right."""
     names = set()
-    for root in ("main", "test"):
-        for source in (project / "src" / root / "java").rglob("*.java"):
-            names.add(source.stem)
-            code = re.sub(r"/\*.*?\*/|//[^\n]*", " ", source.read_text(encoding="utf-8", errors="replace"), flags=re.S)
-            names.update(re.findall(r"[A-Za-z_]\w*", code))
+    for source in (*(project / "src" / "main" / "java").rglob("*.java"), *test_sources(project)):
+        names.add(source.stem)
+        code = re.sub(r"/\*.*?\*/|//[^\n]*", " ", source.read_text(encoding="utf-8", errors="replace"), flags=re.S)
+        names.update(re.findall(r"[A-Za-z_]\w*", code))
     return names
 
 
@@ -824,46 +867,45 @@ def test_contexts(project: Path) -> dict:
     """How many distinct Spring test contexts the tests ask for. Spring caches a context per distinct configuration,
     so each new combination of test annotations and @MockitoBean types starts another one. A class's configuration
     includes what its superclass and the composed annotations declared in the test sources carry."""
-    root = project / "src" / "test" / "java"
-    sources = {source.stem: source for source in root.rglob("*.java")} if root.is_dir() else {}
-    texts = {name: source.read_text(encoding="utf-8", errors="replace") for name, source in sources.items()}
-    composed = {name for name, text in texts.items() if re.search(rf"@interface\s+{name}\b", text)}
+    texts = {source: source.read_text(encoding="utf-8", errors="replace") for source in test_sources(project)}
+    find = class_finder(texts, project)
+    composed = {source for source, text in texts.items() if re.search(rf"@interface\s+{source.stem}\b", text)}
 
     def own(text: str) -> list[str]:
         # Whitespace and line breaks inside an annotation don't change the configuration; its arguments do.
         return [re.sub(r"\s+", "", annotation(text, match.start(), match.end())) if match.group(1)
                 else f"@MockitoBean {match.group(3)}" for match in CONTEXT_SHAPERS.finditer(text)]
 
-    def settings(name: str, seen: frozenset = frozenset(), read=own) -> set[str]:
-        # shortcut: a class is found by its file name and an annotation by a line starting with it; nested and
-        # same-named classes in two packages are merged. Measure with --measure-contexts for the real count.
-        if name in seen or name not in texts:
+    def settings(source: Path | None, seen: frozenset = frozenset(), read=own) -> set[str]:
+        # shortcut: a class is found by its file name and an annotation by a line starting with it; nested classes are
+        # merged, and a name two files share is followed only from its own package. --measure-contexts gives the real count.
+        if source in seen or source is None:
             return set()
-        text, seen = texts[name], seen | {name}
+        name, text, seen = source.stem, texts[source], seen | {source}
         found = set(read(text))
         declared_here = OWN_CONTEXT.search(text) if read is own else None
         if declared_here:
             found.add(f"@{declared_here.group(1)} in {name}")
-        for other in composed - {name}:
-            if re.search(rf"^\s*@{other}\b", text, re.M):
+        for other in {find(source, other.stem) for other in composed} - {source}:
+            if other and re.search(rf"^\s*@{other.stem}\b", text, re.M):
                 found |= settings(other, seen, read)
         parent = re.search(rf"\bclass\s+{name}\b[^{{]*?\bextends\s+(\w+)", text)
-        return found | (settings(parent.group(1), seen, read) if parent else set())
+        return found | (settings(find(source, parent.group(1)), seen, read) if parent else set())
 
     def locks(text: str) -> list[str]:
         return CONTEXT_LOCK.findall(text)
 
     shapes, dirties, unlocked = defaultdict(list), 0, []
-    for name, text in sorted(texts.items(), key=lambda item: sources[item[0]].as_posix()):
-        if name in composed or re.search(rf"\babstract\s+class\s+{name}\b", text):
+    for source, text in sorted(texts.items(), key=lambda item: item[0].as_posix()):
+        if source in composed or re.search(rf"\babstract\s+class\s+{source.stem}\b", text):
             continue
-        found = settings(name)
+        found = settings(source)
         if not any(SPRING_TESTS.match(setting) for setting in found):
             continue
         dirties += len(re.findall(r"@DirtiesContext\b", text))
-        shapes[tuple(sorted(found))].append(sources[name].relative_to(project).as_posix())
-        if not settings(name, read=locks):
-            unlocked.append(sources[name].relative_to(project).as_posix())
+        shapes[tuple(sorted(found))].append(source.relative_to(project).as_posix())
+        if not settings(source, read=locks):
+            unlocked.append(source.relative_to(project).as_posix())
     ordered = sorted(shapes.items(), key=lambda shape: (-len(shape[1]), shape[1]))
     return {"spring_test_classes": sum(len(classes) for classes in shapes.values()), "distinct_contexts": len(shapes),
             "dirties_context": dirties,
@@ -1083,8 +1125,9 @@ def recorded_counts(project: Path) -> dict[str, int]:
 def own_rule_tests(project: Path) -> list[str]:
     """The team's own ArchUnit tests, which this report says nothing about."""
     ours = {source.stem for source in (SCRIPTS.parent / "assets" / "tests").glob("*.java")}
-    return sorted(source.stem for source in (project / "src" / "test").rglob("*")
-                  if source.suffix in (".java", ".kt") and source.is_file() and source.stem not in ours and re.search(r"^import (?:static )?com\.tngtech\.archunit\.", source.read_text(encoding="utf-8", errors="replace"), re.M))
+    return sorted(source.stem for source in test_sources(project, "java", "kotlin")
+                  if source.stem not in ours and re.search(r"^import (?:static )?com\.tngtech\.archunit\.",
+                                                           source.read_text(encoding="utf-8", errors="replace"), re.M))
 
 
 def rule_rows(chosen: dict[str, tuple[str, str]], recorded: dict[str, int], ran: list[str], findings: list[dict]) -> list[dict]:
@@ -1190,8 +1233,10 @@ def level_table(rows: list[dict], catalog: dict, area: str) -> str:
 
 
 def not_covered(report: dict) -> str:
-    own = report.get("own_rule_tests", [])
-    return "the project's own rule tests: " + ", ".join(own) if own else ""
+    own, folders = report.get("own_rule_tests", []), report.get("folders_not_gated", [])
+    return "; ".join(filter(None, (
+        "the project's own rule tests: " + ", ".join(own) if own else "",
+        f"what the gates would say about the tests in {', '.join(folders)}, which the build's test task doesn't compile" if folders else "")))
 
 
 def null_checks(target: Path) -> list[str]:
@@ -1592,7 +1637,7 @@ def nullaway_preview(target: Path) -> dict | None:
 # The event a test publishes: OrderPlaced in publish(new Orders.OrderPlaced(
 PUBLISHED = re.compile(r"\.publish\w*\s*\(\s*(?:\(\)\s*->\s*)?new\s+(?:\w+\.)*(\w+)")
 # An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too, as is a Modulith Scenario's wait.
-ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect|fail|then|should\w*|StepVerifier|await)\s*\(|"
+ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect(?:All)?|fail|then|should\w*|StepVerifier|await)\s*\(|"
                      r"\.check\s*\(|\bassert\s+[^\s(]|\.(?:andWaitForStateChange|andVerify\w*|toArrive\w*|notToArrive\w*)\s*\(")
 EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
@@ -1623,23 +1668,20 @@ def body_end(plain: str, start: int) -> int:
 
 # A call on something: page.showsTotal(, new OrderPage().showsTotal(, or on what a call with arguments returned.
 CALL_ON = re.compile(r"(?:\b(\w+)(?:\(\))?|\))\s*\.\s*(\w+)\s*\(")
-OWN_CALL = re.compile(r"(?<![\w.])(?<!\)\.)(?:(?:this|super)\s*\.\s*)?(\w+)\s*\(")
+OWN_CALL = re.compile(r"(?<![\w.])(?<!\)\.)(?:(this|super)\s*\.\s*)?(\w+)\s*\(")
 
 
-def assertion_check(tests: dict[Path, str]) -> Callable[[Path, str], bool]:
+def assertion_check(tests: dict[Path, str], project: Path) -> Callable[[Path, str], bool]:
     """asserts(source, body) for the test sources, without literals: whether a method body of that source asserts,
     itself or through a helper: a method of its file or a superclass, or of another test class it calls through a
     variable, such as a page object. The nearest class with a method of that name decides, and each overload there must
-    assert. A class name two files share is not followed; a call on anything unknown counts as one of the file's own."""
-    named = defaultdict(list)
-    for source in tests:
-        named[source.stem].append(source)
-    of = {name: sources[0] for name, sources in named.items() if len(sources) == 1}
+    assert. A class name two files share is followed only from its own package; a call on anything unknown counts as one of the file's own."""
+    find = class_finder(tests, project)
     parents, held = {}, {}
     methods = defaultdict(list)
     for source, code in tests.items():
         parent = re.search(rf"\bclass\s+{source.stem}\b[^{{]*?\bextends\s+(\w+)", code)
-        parents[source] = of.get(parent.group(1)) if parent else None
+        parents[source] = find(source, parent.group(1)) if parent else None
         held[source] = {name: kind for kind, name in
                         re.findall(r"\b([A-Z]\w*)(?:<[^;(){}]*>)?\s+(\w+)\s*[;=,)]", code)}
         for method in METHOD.finditer(code):
@@ -1659,9 +1701,10 @@ def assertion_check(tests: dict[Path, str]) -> Callable[[Path, str], bool]:
         def checked(start: list[Path], name: str) -> bool:
             helper = next(((owner, name) for owner in start if (owner, name) in methods), None)
             return helper in asserting or helper is not None and helper == trusted
-        return bool(ASSERTS.search(body)) or any(checked(kin, name) for name in OWN_CALL.findall(body)) or any(
-            checked(family(of.get(next((held[owner][on] for owner in kin if on in held[owner]), on))) or [source], name)
-            for on, name in CALL_ON.findall(body))
+        return bool(ASSERTS.search(body)) or any(
+            checked(kin[on == "super":], name) for on, name in OWN_CALL.findall(body)) or any(
+            checked(family(find(source, next((held[owner][on] for owner in kin if on in held[owner]), on))) or [source], name)
+            for on, name in CALL_ON.findall(body) if on != "super")
 
     while True:  # a helper that calls an asserting helper asserts too, and so does one that calls its own overload
         more = {helper for helper, overloads in methods.items() if helper not in asserting
@@ -1682,7 +1725,7 @@ def echoes_mock(body: str) -> bool:
 
 
 # A repository's count() asserted to a number, or count(*) over a table with no where before the string ends.
-WHOLE_TABLE_COUNT = re.compile(r"\.count\(\)\s*\)\s*\.(?:isEqualTo|isOne|isZero|hasValue)\b|"
+WHOLE_TABLE_COUNT = re.compile(r"\.count\(\)\s*\)\s*\.(?:(?:isEqualTo|hasValue)\(\s*[\d_]+L?\s*\)|isOne\b|isZero\b)|"
                                r"assertEquals\(\s*\d+L?\s*,\s*\w+\.count\(\)\s*\)|"
                                r"count\(\*\)\s+from\s+[\w.]+\s*\"", re.I)
 AUTOWIRED_FIELD = re.compile(r"^[ \t]*@Autowired\s+(?:@[\w.]+(?:\([^)]*\))?\s+)*"
@@ -1705,16 +1748,17 @@ def repository_types(project: Path) -> set[str]:
     return found
 
 
-def tests_repositories_alone(name: str, texts: dict[str, str], repositories: set[str]) -> str:
+def tests_repositories_alone(source: Path | None, texts: dict[Path, str], find: Callable[[Path, str], Path | None],
+                             repositories: set[str]) -> str:
     """The @Autowired fields of a test class and its superclasses when they are all repositories or plain data access,
     at least one a repository, and nothing calls the application over HTTP; otherwise nothing. Constructor injection
     isn't read: such a class is never reported."""
     chain, seen = [], set()
-    while name in texts and name not in seen:
-        seen.add(name)
-        chain.append(texts[name])
-        parent = re.search(rf"\bclass\s+{name}\b[^{{]*?\bextends\s+(\w+)", texts[name])
-        name = parent.group(1) if parent else ""
+    while source and source not in seen:
+        seen.add(source)
+        chain.append(texts[source])
+        parent = re.search(rf"\bclass\s+{source.stem}\b[^{{]*?\bextends\s+(\w+)", texts[source])
+        source = find(source, parent.group(1)) if parent else None
     code = "\n".join(chain)
     fields = list(AUTOWIRED_FIELD.finditer(code))
     types = {field.group(1).rsplit(".", 1)[-1] for field in fields}
@@ -1733,20 +1777,20 @@ def test_signals(project: Path, base: str) -> list[dict]:
     shapes = test_contexts(project)["shapes"]
     spring_tests = {path for shape in shapes for path in shape["classes"]}
     repositories = repository_types(project)
-    sources = sorted((project / "src" / "test" / "java").rglob("*.java"))
+    sources = test_sources(project)
     texts = {source: source.read_text(encoding="utf-8", errors="replace") for source in sources}
-    by_name = {source.stem: text for source, text in texts.items()}
+    find = class_finder(sources, project)
     # Comments go, strings stay: a "http://" in a string isn't a comment that hides the rest of its line.
     codes = {source: JAVA_COMMENT.sub(lambda part: part.group(0) if part.group(0)[0] in "\"'"
                                       else "\n" * part.group(0).count("\n"), text) for source, text in texts.items()}
     plains = {source: without_literals(code) for source, code in codes.items()}
-    asserts = assertion_check(plains)
+    asserts = assertion_check(plains, project)
     # Only a context no other kind of whole-application test shares: joining a shared one with a database costs nothing,
     # and moving such a test to a slice adds a context.
     repositories_alone = {}
     for shape in shapes:
         if any(setting.startswith("@SpringBootTest") for setting in shape["settings"]):
-            fields = {path: tests_repositories_alone(Path(path).stem, by_name, repositories) for path in shape["classes"]}
+            fields = {path: tests_repositories_alone(project / path, texts, find, repositories) for path in shape["classes"]}
             if all(fields.values()):
                 repositories_alone.update(fields)
     for source in sources:
@@ -1822,11 +1866,10 @@ def async_signals(project: Path, base: str) -> list[dict]:
     test refers to once comments, strings and imports are left out. It starts a review: a workflow test can prove the
     outcome without naming the class, and a test that names it can prove nothing. A Scenario test of the listener's
     module that publishes its event counts: it waits for what the listener does."""
-    tests = project / "src" / "test" / "java"
     words, published = set(), defaultdict(set)
-    for source in (tests.rglob("*.java") if tests.is_dir() else []):
+    for source in test_sources(project, "java", "kotlin", "groovy"):
         code = JAVA_COMMENT.sub(" ", source.read_text(encoding="utf-8", errors="replace"))
-        named = set(re.findall(r"\w+", re.sub(r"^\s*import\s[^;]*;", " ", code, flags=re.M)))
+        named = set(re.findall(r"\w+", re.sub(r"^\s*import\s[^;\n]*", " ", code, flags=re.M)))
         words |= named
         if "Scenario" in named:
             published[module_of_path(source, project, base)] |= set(PUBLISHED.findall(code))
@@ -2055,7 +2098,7 @@ def event_retry_signals(project: Path) -> list[dict]:
 def test_counts(project: Path, base: str) -> dict[str, int]:
     """Test methods per module, so a fix that deletes tests to clear a finding shows up."""
     counts = Counter()
-    for source in (project / "src" / "test" / "java").rglob("*.java"):
+    for source in test_sources(project):
         module = module_of_path(source, project, base)
         if module:
             counts[module] += len(TEST_METHOD.findall(source.read_text(encoding="utf-8", errors="replace")))
@@ -2352,7 +2395,7 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
         # A test can prove background work without naming its class; the reader's guarded verdict, citing that test,
         # settles a cover item the signal can't.
         cited = next((entry for entry in (conclusions or {}).get("checked", []) if entry.get("id") == item_id
-                      and entry.get("verdict") == "guarded" and str(entry.get("where", "")).startswith("src/test/")),
+                      and entry.get("verdict") == "guarded" and re.match(r"src/(?!main/)[^/]+/", str(entry.get("where", "")))),
                      None)
         if left and item.get("action") == "cover" and cited:
             lines.append(f"ok   {item_id} {item['rule']}: guarded by {cited['where']}: {cited.get('why', '')}")
@@ -5001,7 +5044,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         blind.append(("Choices nothing reads", f"harness-rules.properties sets {', '.join(report['unread_choices'])}, but no "
                       "test reads that: the name is wrong, or the test is missing or older than levels."))
     if not_covered(report):
-        blind.append(("Your own rules", f"This report leaves out {not_covered(report)}."))
+        blind.append(("Not covered", f"This report leaves out {not_covered(report)}."))
     blind.append(("Behaviour", "How the code behaves when it runs, its configuration per environment, and whether the "
                                "tests would catch a bug. Mutation testing answers the last one; this assessment ran no "
                                "tests for it."))
@@ -5280,6 +5323,7 @@ def main():
             facts["test_contexts"]["random_order"] = ordered
             signals += shuffled
         ran = [] if args.no_build else gates_run(source)
+        not_gated = folders_not_gated(source) if ran else []
         # One more compile in the baselined clone, for the page's preview; --check only compares findings.
         preview = (nullaway_preview(source) if not (args.no_build or note or args.check)
                    and any(finding["rule"] == "NullAway" for finding in findings) else None)
@@ -5313,7 +5357,7 @@ def main():
               "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview,
               "rules": rule_rows({rule: chosen[rule] for rule in chosen if rule not in unread}, recorded, ran, findings),
               "choice_mistakes": mistakes, "unread_choices": unread,
-              "own_rule_tests": facts["own_rule_tests"], "extras_on": facts["extras_on"],
+              "own_rule_tests": facts["own_rule_tests"], "folders_not_gated": not_gated, "extras_on": facts["extras_on"],
               "silenced": facts["silenced"], "rules_in_build": facts["rules_in_build"], "null_marked": facts["null_marked"], "checks": checks_digest(),
               "signals": sorted(rule for rule in FIXED_RULES if rule not in ("NullAway", "ErrorProne", REMOTE_CALLS)
                                 and not rule.startswith("ModuleBoundariesTests."))}
