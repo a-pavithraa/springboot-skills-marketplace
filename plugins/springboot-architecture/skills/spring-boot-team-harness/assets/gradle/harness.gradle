@@ -150,6 +150,12 @@ tasks.register("harnessCheck", Test) {
          "ArchUnitTests", "ArchitectureRulesTest"].each { includeTestsMatching("*.${it}") }
         includeTestsMatching("*ArchRuleTests")
     }
+    // It lives for seconds, too short for the slower, better compiler to pay off.
+    jvmArgs "-XX:TieredStopAtLevel=1"
+    // The Stop hook passes it while a session has changed only production code.
+    if (providers.gradleProperty("harness.productionOnly").map { it == "true" }.getOrElse(false)) {
+        systemProperty "harness.productionOnly", "true"
+    }
 }
 
 // Only the harness's scripts pass -Pharness.record: true records today's violations as accepted, false only checks.

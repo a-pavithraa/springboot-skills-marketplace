@@ -12,6 +12,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noFields;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMembers;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods;
 import static com.tngtech.archunit.library.GeneralCodingRules.NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static {{TEST_PACKAGE}}.RuleChoices.chosen;
 
 import com.tngtech.archunit.base.DescribedPredicate;
@@ -75,7 +76,10 @@ class CodeRulesTests {
 
     private static final JavaClasses MAIN = HarnessSupport.main().that(HarnessSupport.HANDWRITTEN);
 
-    private static final JavaClasses TESTS = HarnessSupport.tests().that(HarnessSupport.HANDWRITTEN);
+    /** Read when the first rule asks for them: the test classes take most of the memory the rules need. */
+    private static final class Tests {
+        static final JavaClasses CLASSES = HarnessSupport.tests().that(HarnessSupport.HANDWRITTEN);
+    }
 
     /** junit-platform.properties turns on parallel execution: --parallel-tests, or the team's own setting. */
     private static final boolean PARALLEL = parallelExecution();
@@ -752,7 +756,7 @@ class CodeRulesTests {
                         + "ObjectMappers. Use tools.jackson.databind and tools.jackson.core; annotations stay in "
                         + "com.fasterxml.jackson.annotation")
                 .allowEmptyShould(true))
-                .check(HarnessSupport.all().that(HarnessSupport.HANDWRITTEN));
+                .check(productionAndTests());
     }
 
     @Test
@@ -779,7 +783,7 @@ class CodeRulesTests {
                 .because("Spring Boot runs only JUnit Jupiter, so a JUnit 4 test is silently skipped. Use "
                         + "org.junit.jupiter.api and AssertJ")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -789,13 +793,13 @@ class CodeRulesTests {
                 .beAnnotatedWith("org.junit.jupiter.api.Disabled")
                 .because("a disabled test keeps the build green while it checks nothing. Fix the test or delete it")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
         chosen("CodeRulesTests.testsAreNotDisabled", noMethods()
                 .should()
                 .beAnnotatedWith("org.junit.jupiter.api.Disabled")
                 .because("a disabled test keeps the build green while it checks nothing. Fix the test or delete it")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -808,7 +812,7 @@ class CodeRulesTests {
                         + "future, poll with Awaitility until the condition holds, or pass a Clock the test sets. A "
                         + "helper that polls a condition with a deadline passes")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -823,7 +827,7 @@ class CodeRulesTests {
                         + "boundaries mocked, or test both through the module's entry point. Mock boundaries only: "
                         + "clients, gateways, repositories, event publishers and other modules' services")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -835,7 +839,7 @@ class CodeRulesTests {
                         + "wrote, or reset the bean it changed. Enabling JMX in a test is the one case Spring "
                         + "documents for it")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -851,7 +855,7 @@ class CodeRulesTests {
                         + "A bean container lives as long as its context, so "
                         + "each cached context starts its own: keep the configurations few")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -864,7 +868,7 @@ class CodeRulesTests {
                         + "or a date format passes. Use @WebMvcTest(TheController.class) and @MockitoBean the layer "
                         + "below; import the security configuration when the app has one")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -878,7 +882,7 @@ class CodeRulesTests {
                         + "same @MockitoBean fields and the app's security configuration imported. A test that needs "
                         + "the real services and database is an @IntegrationTest with nothing mocked but other systems")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -892,7 +896,7 @@ class CodeRulesTests {
                         + "SecurityFilterChain bean for this controller's routes; when the chain uses oauth2Login, also "
                         + "give the test a ClientRegistrationRepository (@MockitoBean, or the personas-oidc template)")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -912,7 +916,7 @@ class CodeRulesTests {
                         + "rows another thread reads. If a group of tests truly needs different wiring, declare a "
                         + "second composed annotation for it, so the extra context is a named choice")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -925,7 +929,7 @@ class CodeRulesTests {
                         + "Drop @Transactional; @IntegrationTest resets the database before each test (sql/reset.sql). "
                         + "Assert on the rows this test created, found by their id, not on table counts")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -945,7 +949,7 @@ class CodeRulesTests {
                         + "a class's use of a context only after handing it out. Use the shared test annotation, which "
                         + "holds @ResourceLock(\"spring-context\"), or add that lock")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -966,7 +970,7 @@ class CodeRulesTests {
                         + "for the whole JVM, and a SYSTEM_OUT lock protects only tests that take it too, so a test "
                         + "that captures output needs @Isolated")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -981,7 +985,7 @@ class CodeRulesTests {
                         + "await().atMost(...).until(...) for a state the code reaches later. Awaitility's own default "
                         + "limit is 10 seconds; don't raise it globally")
                 .allowEmptyShould(true))
-                .check(TESTS);
+                .check(testClasses());
     }
 
     @Test
@@ -1079,6 +1083,16 @@ class CodeRulesTests {
                         + "nothing, say so to the user")
                 .allowEmptyShould(true))
                 .check(MAIN);
+    }
+
+    private static JavaClasses testClasses() {
+        assumeFalse(HarnessSupport.PRODUCTION_ONLY, "reads the test classes, and no test changed");
+        return Tests.CLASSES;
+    }
+
+    private static JavaClasses productionAndTests() {
+        return (HarnessSupport.PRODUCTION_ONLY ? HarnessSupport.main() : HarnessSupport.all())
+                .that(HarnessSupport.HANDWRITTEN);
     }
 
     private static ArchCondition<JavaMethod> validateBodiesThatDeclareConstraints() {

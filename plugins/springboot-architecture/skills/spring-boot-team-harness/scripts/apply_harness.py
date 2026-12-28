@@ -2145,10 +2145,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     for test in tests:
         text = render((ASSETS / "tests" / test).read_text(encoding="utf-8"))
         if test in RULE_TEST_FILES and rule_areas is not None:
-            text = keep_rules(text, test.removesuffix(".java"), rule_areas)
             if not rule_areas & {"tests", "design"}:
                 # Only those parts read the test classes, which takes seconds: not worth it for this one rule.
-                text = text.replace("HarnessSupport.all().that(HarnessSupport.HANDWRITTEN)", "MAIN")
+                text = text.replace(".check(productionAndTests())", ".check(MAIN)")
+            text = keep_rules(text, test.removesuffix(".java"), rule_areas)
         if boot3:
             text = keep_rules(text, test.removesuffix(".java"), frozenset(AREAS), BOOT4_ONLY_RULES)
         if test in RULE_TEST_FILES and "@Test" not in text:
