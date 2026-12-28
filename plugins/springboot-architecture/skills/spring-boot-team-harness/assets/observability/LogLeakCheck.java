@@ -76,7 +76,8 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
     }
 
     private static String text(ILoggingEvent event) {
-        StringBuilder text = new StringBuilder(event.getFormattedMessage());
+        // null when a line has only keys and values
+        StringBuilder text = new StringBuilder(String.valueOf(event.getFormattedMessage()));
         if (event.getKeyValuePairs() != null) {
             event.getKeyValuePairs().forEach(pair -> text.append(' ').append(pair.key).append('=').append(pair.value));
         }
@@ -88,7 +89,7 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
 
     /** The failure ends up in test reports, so a message that holds the value itself stays out of it. */
     private static String withoutValue(String message) {
-        return SENSITIVE.stream().anyMatch(kind -> kind.in(message))
+        return SENSITIVE.stream().anyMatch(kind -> kind.in(String.valueOf(message)))
                 ? "(left out: the value is joined into the message)"
                 : message;
     }

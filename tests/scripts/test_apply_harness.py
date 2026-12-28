@@ -1656,6 +1656,13 @@ class ApplyHarnessTests(unittest.TestCase):
                 self.assertEqual("@DataJpaTest" not in source,
                                  "persistence-test-annotation.java is a shared one" in result.stdout)
 
+    def test_a_component_scan_of_the_projects_own_skips_the_seeded_containers(self):
+        root = self.project(self.POSTGRES)
+        self.run_script(root)
+        self.assertNotRegex(self.seeded(root)["TestcontainersConfiguration.java"],
+                            r"(?m)^@(?:Test)?(?:Configuration|Component)\b",
+                            "a plain @ComponentScan picks it up, and tests on H2 move to the container")
+
     INITIALIZR_TESTS = {
         "src/test/java/com/acme/orders/OrdersApplicationTests.java":
             "package com.acme.orders;\n\nimport org.junit.jupiter.api.Test;\n"
