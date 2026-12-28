@@ -33,7 +33,7 @@ With `--against <report.json>`, `progress` in `report.json` compares the two. Th
 | accepted in the code | gone because the code now has `@NullUnmarked`, a `@SuppressWarnings` that names the check, a build file that turns the check off (`-Xep:<check>:OFF`, `disable(...)`), or a pattern in `archunit_ignore_patterns.txt` that matches it |
 | gone, but the flagged line is unchanged | its check ran again and no longer reports it, yet the line it named is still in the code: fixed somewhere else, such as `@Nullable` on the method, or hidden, such as by a class moved where no rule looks |
 | saved in the baseline | the project's records hold more older problems than before, so the build lets more through. They are still there, and counted there too |
-| not checked this time | gone, but its check didn't run: a failed or skipped build, a build whose Java is too old for NullAway, another random order, no `--judge jev`, or NullAway now checks only `@NullMarked` code |
+| not checked this time | gone, but its check didn't run: a failed or skipped build, a build whose Java is too old for NullAway, another random order, no `--judge jev`, NullAway now checks only `@NullMarked` code, or a weak test or untested background work from an older version, which the agent reads now |
 | new | not there before, though its check ran |
 | not known to be checked before | not there before, but nobody looked, or the earlier report doesn't say: a rule from a newer harness, or an earlier build that failed |
 | loosened | the team set a weaker level, or the rule is no longer in the build. Adopting the harness loosens nothing |

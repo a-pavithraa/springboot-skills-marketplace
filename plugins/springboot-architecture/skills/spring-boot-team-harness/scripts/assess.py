@@ -1889,18 +1889,12 @@ def async_signals(project: Path, base: str) -> list[dict]:
             method = METHOD.search(code, match.start())
             if method:
                 runs.setdefault((method.start(1), method.group(1), parameter_types(code[method.end(1):])), []).append("@" + match.group(1))
-        names = Counter(name for _, name, _ in runs)
         for (at, name, types), annotations in runs.items():
             if types[1:-1].rpartition(".")[2] in published[module] and any(
                     annotation.endswith(("EventListener", "ApplicationModuleListener")) for annotation in annotations):
                 continue
-            found = signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
-                           f"{source.stem}.{name}{types} runs {annotations[0]}")
-            # The id stays the first annotation's, and names the types only to tell overloads apart, so conclusions and
-            # comparisons with an older report still find it.
-            if names[name] == 1:
-                found["id"] = finding_id(found["rule"], relative, f"{source.stem}.{name}() runs {annotations[0]}")
-            findings.append({**found, "detail": " and ".join((found["detail"], *annotations[1:])), "area": "tests"})
+            findings.append({**signal("async-code-without-test-reference", module, relative, code.count("\n", 0, at) + 1,
+                                      f"{source.stem}.{name}{types} runs {' and '.join(annotations)}"), "area": "tests"})
     return findings
 
 
@@ -2109,10 +2103,7 @@ def test_counts(project: Path, base: str) -> dict[str, int]:
 
 
 def action_of(finding: dict) -> str:
-    return ("fix" if finding["kind"] == "gate" or finding["rule"] in ("test-depends-on-order",
-                                                                    "whole-application-repository-test",
-                                                                    *RUNTIME_SIGNALS)
-            else "encode" if finding["rule"] == "constraint-comment" else "prune")
+    return "fix" if finding["area"] != "comments" else "encode" if finding["rule"] == "constraint-comment" else "prune"
 
 
 def work_items(findings: list[dict]) -> list[dict]:
@@ -2275,13 +2266,13 @@ def brief(report: dict, limit: int = 60) -> str:
 
 def show(report: dict, identifier: str) -> str:
     """Every finding of one cause, work item or rule, or one finding, for an agent that wants more than the brief; for
-    to-read, what the agent judges itself, under the question each check asks."""
+    to-read, what the agent judges itself, under what the text search saw."""
     listed = [entry for entry in report.get("to_read", []) if identifier in ("to-read", entry["rule"])]
     if listed:
         by_rule = defaultdict(list)
         for entry in listed:
             by_rule[entry["rule"]].append(entry["detail"])
-        return "\n".join("\n".join((f"{rule}: {FIXED_RULES[rule][1]}", *(f"  {detail}" for detail in details)))
+        return "\n".join("\n".join((f"{FIXED_RULES[rule][0]} [{rule}]", *(f"  {detail}" for detail in details)))
                          for rule, details in by_rule.items())
     groups = {entry["id"]: entry for entry in causes(report["findings"])}
     groups |= {item["id"]: item for item in report["work_items"]}
@@ -2381,7 +2372,7 @@ def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[s
         if any(finding["id"] in item["findings"] and finding["rule"] in TO_READ for finding in previous["findings"]):
             passed = False
             lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: the assessment lists these for a reader now and can't tell "
-                         "whether one is fixed. Break the code the test guards and show the test fail")
+                         "whether one is fixed. Show a test that fails when the code it covers is broken")
             continue
         gate = item["rule"].split(".")[0]
         if ("gates_run" in report and gate in HARNESS_TESTS | {"NullAway", "ErrorProne"}
@@ -5074,7 +5065,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             f'<tr><td>{html.escape(catalog.get(key, {}).get("title", key))}<br><code>{html.escape(key)}</code></td>'
             f'<td class="num" data-label="Findings">{sum(entry["count"] for entry in mine)}</td>'
             f'<td class="num" data-label="Causes">{len(mine)}</td>'
-            f'<td><button type="button" class="btn" data-harm="t4" data-search="{html.escape(key.lower())}">'
+            f'<td><button type="button" class="btn" data-harm="" data-search="{html.escape(key.lower())}">'
             'Show causes</button></td></tr>'
             for key, mine in sorted(rules.items(), key=lambda pair: -sum(entry["count"] for entry in pair[1])))
         return ('<div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th class="num">Findings</th>'
@@ -5105,7 +5096,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     if not_covered(report):
         blind.append(("Not covered", f"This report leaves out {not_covered(report)}."))
     if report.get("to_read"):
-        blind.append(("Suspicious tests", f"{to_read_count(report)} looked worth reading. A text search can't tell a weak "
+        blind.append(("Left to the agent", f"{to_read_count(report)} looked worth reading. A text search can't tell a weak "
                       "test from a sound one, so they are the agent's to judge: only a problem it reports counts here."))
     blind.append(("Behaviour", "How the code behaves when it runs, its configuration per environment, and whether the "
                                "tests would catch a bug. Mutation testing answers the last one; this assessment ran no "

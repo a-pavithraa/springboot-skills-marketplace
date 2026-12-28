@@ -148,7 +148,7 @@ The page it draws has these tabs:
 | --- | --- |
 | **Fix first** | The agent's verdict, its first items with the code at each, a `fix-audit` command or a prompt to copy and a **Prove it** button per item, and every cause it checked by verdict |
 | **Findings** | Causes grouped by harm, worst first: confirmed bugs, runtime misbehaviour, boundaries, null safety, tests, shape, comments. Filter by module, harm, action or search; tick cards to build one `fix-audit` command |
-| **Tests** | Flagged test methods with their bodies, slow or flaky tests, Spring contexts |
+| **Tests** | Tests that may not catch a bug, slow or flaky tests, Spring contexts |
 | **Modules** | Findings per module and part, beside churn; a click filters Findings |
 | **Set up** | Each part of the harness and each of its rules: what it would flag here, how strict it is and what that does. Change a level or tick an extra, and copy the `apply_harness.py` command and the lines for `harness-rules.properties` |
 | **Limits** | What the assessment read and what it couldn't |

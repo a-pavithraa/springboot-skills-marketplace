@@ -396,11 +396,8 @@ class SignalTests(unittest.TestCase):
             """})
         self.assertEqual(["Republisher.republish() runs @Async and @EventListener",
                           "Republisher.hourly() runs @Scheduled"], self.background_findings())
-        path = "src/main/java/com/acme/shop/orders/Republisher.java"
-        self.assertEqual(assess.finding_id("async-code-without-test-reference", path, "Republisher.republish() runs @Async"),
-                         assess.async_signals(self.root, BASE)[0]["id"], "conclusions that name it still find it")
 
-    def test_two_overloads_are_two_findings_and_keep_their_ids(self):
+    def test_two_overloads_are_listed_apart(self):
         listener = """\
             class StockListener {
                 @EventListener
@@ -414,22 +411,10 @@ class SignalTests(unittest.TestCase):
                 void sweep() {}
             }
             """
-        path = "src/main/java/com/acme/shop/orders/StockListener.java"
-        write(self.root, {path: listener})
-        before = [finding["id"] for finding in assess.async_signals(self.root, BASE)]
+        write(self.root, {"src/main/java/com/acme/shop/orders/StockListener.java": listener})
         self.assertEqual(["StockListener.on(OrderPlaced) runs @EventListener",
                           "StockListener.on(Map, String) runs @KafkaListener",
                           "StockListener.sweep() runs @Scheduled"], self.background_findings())
-        self.assertEqual(3, len(set(before)))
-        write(self.root, {path: "\n\n" + listener})
-        self.assertEqual(before, [finding["id"] for finding in assess.async_signals(self.root, BASE)])
-
-    def test_a_listener_without_overloads_keeps_the_id_of_older_reports(self):
-        write(self.root, self.LISTENER)
-        path = "src/main/java/com/acme/shop/orders/StockListener.java"
-        self.assertEqual(assess.finding_id("async-code-without-test-reference", path,
-                                           "StockListener.on() runs @TransactionalEventListener"),
-                         assess.async_signals(self.root, BASE)[0]["id"])
 
     def runtime_findings(self, name: str, body: str) -> list[str]:
         write(self.root, {f"src/main/java/com/acme/shop/orders/{name}.java": body})
@@ -3511,7 +3496,8 @@ class ReportTests(unittest.TestCase):
         # Each group in the lead links to its own heading.
         self.assertIn('<a href="#tests-slow">', page)
         self.assertIn('<h3 id="tests-slow">Slow or flaky tests</h3>', page)
-        self.assertIn('data-search="test-depends-on-order">Show causes', page)
+        self.assertIn('data-harm="" data-search="test-depends-on-order">Show causes', page,
+                      "a confirmed bug's card has moved to another harm")
         # The units once: gates and signals add up to the findings, grouped into causes, none reviewed yet.
         self.assertIn('<p class="status">Agent review: no cause checked. <a href="#causes?review=open">2 not checked yet</a>. '
                       '<span class="small">4 findings in 2 causes: 3 from the build&#x27;s rules, 1 read from the code.'
@@ -3614,6 +3600,7 @@ class ReadingListTests(unittest.TestCase):
         listed = assess.show(report, "to-read")
         self.assertIn("OrderTests.java:3: OrderTests.places()", listed)
         self.assertIn("Weekly.run() runs @Scheduled", listed)
+        self.assertIn("No recognized assertion [test-without-assertion]", listed)
         self.assertNotIn("Weekly", assess.show(report, "test-without-assertion"))
         page = assess.render(report)
         self.assertIn("1 test and 1 method that runs later looked worth reading", page)
@@ -3628,14 +3615,23 @@ class ReadingListTests(unittest.TestCase):
     def test_an_older_reports_flagged_test_is_never_called_fixed(self):
         for rule in sorted(assess.TO_READ):
             with self.subTest(rule):
-                previous = {**report_of([finding(rule, "orders", 1, "signal")], {"orders": 1}), "commit": "abc"}
+                previous = {**report_of([{**finding(rule, "orders", 1, "signal"), "area": "tests"}], {"orders": 1}), "commit": "abc"}
                 now = {**report_of([], {"orders": 1}), "signals": []}
                 since = assess.progress(now, previous)
                 self.assertEqual(([], 1), (since["fixed"], since["unchecked"][0]["count"]))
-                for item in (previous["work_items"][0]["id"], assess.causes(previous["findings"])[0]["id"]):
-                    passed, lines = assess.check(now, previous, [item])
-                    self.assertFalse(passed)
-                    self.assertTrue(lines[0].startswith(f"INCONCLUSIVE {item} {rule}: "), lines)
+                passed, lines = assess.check(now, previous, [assess.causes(previous["findings"])[0]["id"]])
+                self.assertFalse(passed)
+                self.assertIn("INCONCLUSIVE", lines[0])
+                self.assertNotIn("prune", {item["action"] for item in previous["work_items"]}, "a test is no comment to remove")
+
+    def test_an_older_reports_merged_test_item_is_inconclusive(self):
+        found = [finding(rule, "orders", 1, "signal") for rule in ("test-assumes", "test-echoes-mock")]
+        previous = {**report_of(found, {"orders": 1}), "work_items": [
+            {"id": "W-0ld7e575", "action": "strengthen", "kind": "signal", "rule": "tests.strengthen", "module": "orders",
+             "area": "tests", "count": 2, "findings": [entry["id"] for entry in found]}]}
+        passed, lines = assess.check({**report_of([], {"orders": 1}), "signals": []}, previous, ["W-0ld7e575"])
+        self.assertFalse(passed)
+        self.assertTrue(lines[0].startswith("INCONCLUSIVE W-0ld7e575 tests.strengthen: "), lines)
 
 
 class FindingBriefTests(unittest.TestCase):
