@@ -1706,10 +1706,11 @@ class CodeRulesTests {
             @Override
             public void check(JavaField field, ConditionEvents events) {
                 JavaClass mocked = field.getRawType();
-                if (mocked.isAnnotatedWith("org.springframework.stereotype.Service") && inThisProject(mocked)
-                        && moduleOf(mocked).equals(moduleOf(field.getOwner()))) {
+                if (HarnessSupport.HAS_MODULES
+                        && mocked.isAnnotatedWith("org.springframework.stereotype.Service") && inThisProject(mocked)
+                        && HarnessSupport.moduleOf(mocked).equals(HarnessSupport.moduleOf(field.getOwner()))) {
                     events.add(SimpleConditionEvent.violated(field, field.getDescription() + " mocks "
-                            + mocked.getSimpleName() + ", a service of module " + moduleOf(mocked)));
+                            + mocked.getSimpleName() + ", a service of module " + HarnessSupport.moduleOf(mocked)));
                 }
             }
         };
@@ -1745,20 +1746,10 @@ class CodeRulesTests {
         };
     }
 
-    /** The base package or one below it. This and moduleOf are copies of DesignRulesTests's; change both. */
+    /** The base package or one below it. A copy of DesignRulesTests's; change both. */
     private static boolean inThisProject(JavaClass type) {
         String name = type.getPackageName();
         return name.equals(BASE_PACKAGE) || name.startsWith(BASE_PACKAGE + ".");
-    }
-
-    /** The first package under the base package: the module in a Modulith layout, else the layer. */
-    private static String moduleOf(JavaClass type) {
-        if (!inThisProject(type)) {
-            return "(outside)";
-        }
-        String rest = type.getPackageName().substring(Math.min(type.getPackageName().length(), BASE_PACKAGE.length() + 1));
-        int dot = rest.indexOf('.');
-        return rest.isEmpty() ? "(root)" : dot < 0 ? rest : rest.substring(0, dot);
     }
 
     private static boolean advice(JavaClass type) {

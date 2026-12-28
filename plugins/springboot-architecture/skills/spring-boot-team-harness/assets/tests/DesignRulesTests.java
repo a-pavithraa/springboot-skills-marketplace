@@ -373,7 +373,7 @@ class DesignRulesTests {
         return Stream.of(layers).anyMatch(segments::contains);
     }
 
-    /** Groups classes by the first package under the base package: the module in a Modulith layout, else the layer. */
+    /** Groups classes by module, or by the first package under the base package where nothing declares modules: the layer. */
     private static ArchCondition<JavaClass> keepEachVendorSdkInOneModule() {
         Map<String, Set<String>> modulesBySdk = new TreeMap<>();
         for (JavaClass type : MAIN) {
@@ -384,7 +384,7 @@ class DesignRulesTests {
                     .map(dependency -> dependency.getTargetClass().getPackageName())
                     .flatMap(DesignRulesTests::vendorService)
                     .distinct()
-                    .forEach(sdk -> modulesBySdk.computeIfAbsent(sdk, key -> new TreeSet<>()).add(moduleOf(type)));
+                    .forEach(sdk -> modulesBySdk.computeIfAbsent(sdk, key -> new TreeSet<>()).add(HarnessSupport.moduleOf(type)));
         }
         return new ArchCondition<>("keep each vendor SDK under one top-level package") {
             @Override
@@ -413,14 +413,5 @@ class DesignRulesTests {
                     return root + (dot < 0 ? rest : rest.substring(0, dot));
                 })
                 .filter(service -> !VENDOR_SDK_COMMON.contains(service));
-    }
-
-    private static String moduleOf(JavaClass type) {
-        if (!inThisProject(type)) {
-            return "(outside)";
-        }
-        String rest = type.getPackageName().substring(Math.min(type.getPackageName().length(), BASE_PACKAGE.length() + 1));
-        int dot = rest.indexOf('.');
-        return rest.isEmpty() ? "(root)" : dot < 0 ? rest : rest.substring(0, dot);
     }
 }

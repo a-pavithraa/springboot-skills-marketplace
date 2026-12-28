@@ -17,6 +17,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -34,6 +35,11 @@ import java.util.stream.Stream;
 final class HarnessSupport {
 
     static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";
+
+    /** Whether the project has modules, as apply_harness.py was told or found. If not, a package may as well be a layer. */
+    static final boolean HAS_MODULES = {{HAS_MODULES}};
+
+    private static final List<String> MODULES = List.of({{MODULES}});
 
     private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
 
@@ -67,6 +73,30 @@ final class HarnessSupport {
     /** The test classes. */
     static JavaClasses tests() {
         return All.TESTS;
+    }
+
+    /**
+     * The module named to apply_harness.py that the class is in, the innermost one; or the package beside a named one; or
+     * else the first package below the base.
+     */
+    static String moduleOf(JavaClass type) {
+        String name = type.getPackageName();
+        if (name.equals(BASE_PACKAGE)) {
+            return "(root)";
+        }
+        if (!name.startsWith(BASE_PACKAGE + ".")) {
+            return "(outside)";
+        }
+        String below = name.substring(BASE_PACKAGE.length() + 1);
+        return MODULES.stream()
+                .filter(module -> (below + ".").startsWith(module + "."))
+                .max(Comparator.comparingInt(String::length))
+                .or(() -> MODULES.stream()
+                        .map(module -> module.substring(0, module.lastIndexOf('.') + 1))
+                        .filter(parent -> !parent.isEmpty() && below.startsWith(parent))
+                        .max(Comparator.comparingInt(String::length))
+                        .map(parent -> parent + below.substring(parent.length()).replaceFirst("\\..*", "")))
+                .orElseGet(() -> below.replaceFirst("\\..*", ""));
     }
 
     /** Production and test classes together, so a method's callers include the tests. */

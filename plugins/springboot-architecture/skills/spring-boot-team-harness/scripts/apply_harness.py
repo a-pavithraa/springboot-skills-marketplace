@@ -1699,7 +1699,12 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     base_path = Path("src/{}/java", *base_package.split(".")).as_posix()
     in_test = named_modules(project / base_path.format("test") / "ModuleBoundariesTests.java")
     names, others = ((modules, packages_beside(project / base_path.format("main"), modules)) if isinstance(modules, list)
-                     else ([], []) if modules else in_test)
+                     else ([], []) if modules is not None else in_test)
+    # What the project has, whether or not this install checks it: --areas can leave the module test out.
+    support = project / base_path.format("test") / "HarnessSupport.java"
+    had_modules = re.search(r"HAS_MODULES = (true|false);", support.read_text(encoding="utf-8", errors="replace")) if support.is_file() else None
+    has_modules = modules is not False and (bool(modules) or (had_modules[1] == "true" if had_modules
+                                                              else checks_modules(project, base_package)))
     modules = bool(modules) if modules is not None else None
     parents = {name.rpartition(".")[0] for name in names}
     module_parent = ".".join(filter(None, (base_package, parents.pop() if len(parents) == 1 else "")))
@@ -1798,6 +1803,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         if not modules and not installed_here:
             changes.lines.append(f"{'note':8} module boundaries aren't checked: nothing in the project declares modules. "
                                  f"assess.py --packages . lists the packages; pass --modules if they are modules")
+    if (set(names) != set(in_test[0]) or modules and had_modules and had_modules[1] == "false") and any(
+            (project / "src/test/resources" / store).exists() for store in ("modulith_store", "archunit_store")):
+        changes.lines.append(f"{'note':8} other modules than before, and the records under src/test/resources name the old ones. "
+                             "Run baseline.py --adopt, which records today's problems afresh, once the team agrees")
     if modules and not app_class:
         sys.exit("ERROR: no @SpringBootApplication or @Modulith class under src/main/java, and the module boundary test starts "
                  "from it. Add one, or rerun with --no-modules.")
@@ -1942,6 +1951,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         "{{BASE_PACKAGE}}": base_package,
         "{{TEST_PACKAGE}}": base_package,
         "{{APP_CLASS}}": f"{app_package}.{app_class}",
+        "{{HAS_MODULES}}": str(modules or has_modules).lower(),
         "{{MODULES}}": ", ".join(f'"{name}"' for name in names),
         "{{NOT_MODULES}}": ", ".join(f'"{name}"' for name in others),
         "{{MODULES_ARE}}": (f"The modules, under `{base_package}`, are " + ", ".join(f"`{name}`" for name in names)
@@ -2156,9 +2166,6 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         tests.append("ModuleBoundariesTests.java")
         if others:
             changes.lines.append(f"{'note':8} not checked as modules: {', '.join(others)}")
-        if set(names) != set(in_test[0]) and (project / "src/test/resources/modulith_store").is_file():
-            changes.lines.append(f"{'note':8} other modules than before: src/test/resources/modulith_store records violations "
-                                 "under the old names. Delete it and run baseline.py")
         if existing_boundary_test:
             changes.lines.append(
                 f"{'note':8} {existing_boundary_test.relative_to(project).as_posix()} also verifies modules. "

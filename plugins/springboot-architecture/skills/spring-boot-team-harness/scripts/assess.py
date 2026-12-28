@@ -5326,7 +5326,9 @@ def main():
                 source, base, seed)
             facts["test_contexts"]["random_order"] = ordered
             signals += shuffled
-        ran = [] if args.no_build else gates_run(source)
+        # Without modules this rule asks nothing, so its silence says nothing.
+        ran = [] if args.no_build else [rule for rule in gates_run(source) if not (
+            without == UNDECLARED and rule == "CodeRulesTests.unitTestsRunTheirOwnModulesServices")]
         not_gated = folders_not_gated(source) if ran else []
         # One more compile in the baselined clone, for the page's preview; --check only compares findings.
         preview = (nullaway_preview(source) if not (args.no_build or note or args.check)

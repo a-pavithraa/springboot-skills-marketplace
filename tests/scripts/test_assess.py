@@ -3629,6 +3629,12 @@ class UncheckedBuildTests(unittest.TestCase):
         shown.seek(0)
         return code, shown.read(), json.loads((self.folder / "out/report.json").read_text(encoding="utf-8"))
 
+    def test_a_rule_that_needs_modules_did_not_run_where_nothing_declares_them(self):
+        rule = "CodeRulesTests.unitTestsRunTheirOwnModulesServices"
+        with mock.patch.object(assess, "gates_run", lambda _: [rule, "CodeRulesTests.timeComesFromAClock"]):
+            self.assertEqual(["CodeRulesTests.timeComesFromAClock"], self.assess([], "")[2]["gates_run"])
+            self.assertIn(rule, self.assess([], "", "--modules")[2]["gates_run"])
+
     def test_an_assessment_against_an_earlier_one_checks_the_same_modules(self):
         boundary = {**finding("ModuleBoundariesTests.cycle", "orders", 1), "area": "modules"}
         report, seen = self.folder / "out/report.json", []

@@ -2055,6 +2055,30 @@ done
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
+# Which module a service is in: the one named to the installer, else the first package. In a project without modules that
+# package is a layer, so mocking a service beside the tested one is an ordinary unit test.
+mkdir -p src/main/java/com/acme/shop/area/billing src/main/java/com/acme/shop/area/returns src/test/java/com/acme/shop/area/returns
+printf 'package com.acme.shop.area.billing;\n\n@org.springframework.stereotype.Service\npublic class Bills {}\n' > src/main/java/com/acme/shop/area/billing/Bills.java
+printf 'package com.acme.shop.area.returns;\n\n@org.springframework.stereotype.Service\npublic class Returns {}\n' > src/main/java/com/acme/shop/area/returns/Returns.java
+printf 'package com.acme.shop.area.returns;\n\nimport org.mockito.Mock;\n\nclass RefundTests {\n    @Mock\n    private Returns returns;\n\n    @Mock\n    private com.acme.shop.area.billing.Bills bills;\n}\n' \
+  > src/test/java/com/acme/shop/area/returns/RefundTests.java
+support=src/test/java/com/acme/shop/HarnessSupport.java
+own_service() { "$MVN" -B test '-Dtest=CodeRulesTests#unitTestsRunTheirOwnModulesServices' -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; }
+if ! own_service && grep -q "was violated (2 times)" out.log; then pass "own module's service: without names, the first package is the module"
+else fail "own module's service: expected both mocks of the package area"; tail -40 out.log; fi
+perl -0pi -e 's|MODULES = List\.of\(\)|MODULES = List.of("area.billing", "area.returns")|' $support
+if ! own_service && grep -q "was violated (1 times)" out.log && grep -q "mocks Returns, a service of module area.returns" out.log; then
+  pass "own module's service: a named module inside a package is a module of its own"
+else fail "own module's service: the named modules weren't told apart"; tail -40 out.log; fi
+perl -pi -e 's|, "area.returns"\)|)|' $support
+if ! own_service && grep -q "was violated (1 times)" out.log && grep -q "mocks Returns, a service of module area.returns" out.log; then
+  pass "own module's service: a package beside a named module is a module of its own"
+else fail "own module's service: a package beside a named module was taken for part of another"; tail -40 out.log; fi
+perl -pi -e 's|HAS_MODULES = true|HAS_MODULES = false|' $support
+if own_service; then pass "own module's service: not asked where nothing declares modules"
+else fail "own module's service: a layer was taken for a module"; tail -40 out.log; fi
+reset
+
 # test-writing block begin
 # One build for the rules on Spring tests: a test class that throws the context away, Spring tests that start their
 # own containers, directly or through an abstract base class, controller tests around a standalone MockMvc, and tests
