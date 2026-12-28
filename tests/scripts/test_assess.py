@@ -1605,14 +1605,14 @@ class RemoteCallFindingsTests(unittest.TestCase):
         write(root, {build_file: ""})
         for folder, text in reports.items():
             write(root, {f"{folder}/{assess.REMOTE_CALLS}.txt": text})
-        return assess.remote_call_findings(root, BASE)
+        return assess.reported_calls(root, BASE)
 
     def test_each_is_a_potential_issue_with_the_transaction_and_the_way_to_the_call(self):
         pickup, mail = self.found({"target/harness-warnings": self.HEADING + self.PICKUP + self.MAIL})
         self.assertEqual(("signal", "correctness", "shipping", assess.REMOTE_CALLS, "fix"),
                          (pickup["kind"], pickup["area"], pickup["module"], pickup["rule"], assess.action_of(pickup)))
         self.assertEqual("src/main/java/com/acme/shop/orders/Orders.java:12: Orders.place() > Pickup.book() > "
-                         "Client.send() > HttpClient.send(), and 2 more transactions wait for it", pickup["detail"])
+                         "Client.send() > HttpClient.send(), and 2 more transactions lead to it", pickup["detail"])
         self.assertEqual(("billing", "src/main/java/com/acme/shop/billing/Bills.java:7: Bills.pay() > MailSender.send()"),
                          (mail["module"], mail["detail"]))
 
@@ -1629,6 +1629,16 @@ class RemoteCallFindingsTests(unittest.TestCase):
         self.assertEqual(1, len(self.found({"build/harness-warnings/test": self.HEADING + self.PICKUP,
                                             "build/harness-warnings/harnessCheck": self.HEADING + self.PICKUP},
                                            "build.gradle")))
+
+    def test_a_message_sent_before_the_commit_is_a_finding_of_its_own(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(assess.remove, root)
+        write(root, {"pom.xml": "", **{f"target/harness-warnings/{rule}.txt": f"{rule}: 1 to decide on.\n{self.MAIL}"
+                                       for rule in assess.REPORTED}})
+        found = assess.reported_calls(root, BASE)
+        self.assertEqual(sorted(assess.REPORTED), sorted(finding["rule"] for finding in found))
+        self.assertEqual(2, len({finding["id"] for finding in found}))
+        self.assertEqual("warn", assess.default_level(assess.MESSAGES))
 
     def test_nothing_reported_means_nothing_found(self):
         self.assertEqual([], self.found({}))

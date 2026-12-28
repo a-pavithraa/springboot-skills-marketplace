@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HARNESS = ROOT / "plugins/springboot-architecture/skills/spring-boot-team-harness"
 sys.path.insert(0, str(HARNESS / "scripts"))
 
+import assess  # noqa: E402
 import baseline  # noqa: E402
 
 KNOWN = Path(__file__).parent / "fixtures/rule-ids.txt"
@@ -59,8 +60,9 @@ class RuleIdTests(unittest.TestCase):
     def test_the_rules_that_only_report_are_the_same_everywhere(self):
         java = (HARNESS / "assets/tests/RuleChoices.java").read_text(encoding="utf-8")
         check = (HARNESS / "assets/project/.github/harness/check-protected.sh").read_text(encoding="utf-8")
-        self.assertEqual(NAMED.findall(re.search(r"REPORTED = Set\.of\((.+?)\);", java, re.S)[1]),
+        self.assertEqual(NAMED.findall(re.search(r"REPORTED =\s+Set\.of\((.+?)\);", java, re.S)[1]),
                          re.findall(r'if \(rule == "([^"]+)"\) return 1', check))
+        self.assertEqual(sorted(re.findall(r'if \(rule == "([^"]+)"\) return 1', check)), sorted(assess.REPORTED))
 
     def test_java_python_and_the_ci_check_read_a_line_the_same_way(self):
         java = (HARNESS / "assets/tests/RuleChoices.java").read_text(encoding="utf-8")

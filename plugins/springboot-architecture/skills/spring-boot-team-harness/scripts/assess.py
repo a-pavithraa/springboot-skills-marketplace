@@ -256,6 +256,7 @@ PROBLEMS = {
     "httpClientsComeFromTheBuilder": "An HTTP client is built without timeouts or tracing",
     "transactionsDontWaitOnRemoteCalls": "A transaction stays open while it calls a remote service",
     "transactionsDontReachRemoteCalls": "A transaction may stay open while another system answers",
+    "messagesWaitForTheCommit": "A message may be sent before its transaction commits",
     "toOneAssociationsAreLazy": "A to-one association loads eagerly, one extra query per row",
     "enumColumnsAreStoredByName": "An enum column stores the constant's position, not its name",
     "servicesDontUseHttpTypes": "A service takes or returns HTTP types",
@@ -502,10 +503,12 @@ def constant(source: str, name: str) -> str:
     return value.group(1).strip('"') if value else name
 
 
-# The harness rule that only warns: a call it names may never happen.
+# The harness rules that only warn: a call they name may never happen, or be safe.
 REMOTE_CALLS = "CodeRulesTests.transactionsDontReachRemoteCalls"
+MESSAGES = "CodeRulesTests.messagesWaitForTheCommit"
+REPORTED = (REMOTE_CALLS, MESSAGES)
 # Read from the code, and wrong at runtime, so the agent must check them like the correctness rules.
-RUNTIME_SIGNALS = ("failed-events-never-retried", "background-work-before-commit", REMOTE_CALLS)
+RUNTIME_SIGNALS = ("failed-events-never-retried", "background-work-before-commit", *REPORTED)
 
 
 def rule_catalog() -> dict[str, dict]:
@@ -821,22 +824,23 @@ REMOTE_CALL = re.compile(r"  Method <(.+?)> calls (\S+) inside (\d+) transaction
                          r"One way there, from \((\w+\.java):(\d+)\): (.+)")
 
 
-def remote_call_findings(target: Path, base: str) -> list[dict]:
-    """What the rule that only warns found in the clone's build: one finding per method that makes a remote call, in that
+def reported_calls(target: Path, base: str) -> list[dict]:
+    """What the rules that only warn found in the clone's build: one finding per method that makes such a call, in that
     method's module, with the line where the nearest transaction sets out for it. Its id and module don't depend on the
     transactions, or one that is fixed would move the finding, and --check would take that for a fix."""
     found = {}
-    for report in sorted((build_folder(target) / "harness-warnings").rglob(f"{REMOTE_CALLS}.txt")):
+    for report in sorted(report for rule in REPORTED for report in (build_folder(target) / "harness-warnings").rglob(f"{rule}.txt")):
+        rule = report.stem
         for line in report.read_text(encoding="utf-8").splitlines():
             named = REMOTE_CALL.fullmatch(line)
             if not named:
                 continue
             caller, client, count, transaction, file, number, way = named.groups()
             package = transaction.partition("(")[0].partition("$")[0].rsplit(".", 1 if "$" in transaction else 2)[0]
-            others = f", and {int(count) - 1} more transactions wait for it" if int(count) > 1 else ""
-            finding = signal(REMOTE_CALLS, module_of_class(caller.partition("(")[0], base),
+            others = f", and {int(count) - 1} more transactions lead to it" if int(count) > 1 else ""
+            finding = signal(rule, module_of_class(caller.partition("(")[0], base),
                              f"src/main/java/{package.replace('.', '/')}/{file}", int(number), "")
-            found[caller] = {**finding, "id": finding_id(REMOTE_CALLS, caller), "area": "correctness",
+            found[rule, caller] = {**finding, "id": finding_id(rule, caller), "area": "correctness",
                              "detail": f"{finding['detail']}{way} > {client}{others}"}
     return list(found.values())
 
@@ -1068,7 +1072,7 @@ def gates_run(target: Path) -> list[str]:
 
 def default_level(rule: str) -> str:
     """The level of a rule the team's file doesn't name, as in RuleChoices.java."""
-    if rule == REMOTE_CALLS:
+    if rule in REPORTED:
         return "warn"
     return "error" if rule.startswith("LogLeakCheck.") or rule.partition(".")[2] in NEVER_RECORDED else "new-only"
 
@@ -1314,7 +1318,7 @@ def assess_gates(target: Path, base: str, log: Path, modules: bool | list[str] |
     output = baselined.stdout + baselined.stderr
     bugs = error_prone_findings(target, base, output)
     if baselined.returncode != 0:
-        return (gate_findings(target, base, output) + bugs + remote_call_findings(target, base),
+        return (gate_findings(target, base, output) + bugs + reported_calls(target, base),
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
     # baseline.py set the trade-offs it found to warn, as for a team that adopts the harness.
     (target / RULE_CHOICES).unlink(missing_ok=True)
@@ -1336,7 +1340,7 @@ def assess_gates(target: Path, base: str, log: Path, modules: bool | list[str] |
                                                   "the test class is older than this version of the harness.")))
     log.parent.mkdir(parents=True, exist_ok=True)  # baseline.py writes build.log only when the build fails
     log.with_name("build-setup.log").write_text(masked(build_setup), encoding="utf-8")
-    return (gate_findings(target, base, output) + bugs + problems + remote_call_findings(target, base),
+    return (gate_findings(target, base, output) + bugs + problems + reported_calls(target, base),
             build_setup_note(build_setup, code, problems, missing, failed), warning)
 
 
@@ -5359,7 +5363,7 @@ def main():
               "choice_mistakes": mistakes, "unread_choices": unread,
               "own_rule_tests": facts["own_rule_tests"], "folders_not_gated": not_gated, "extras_on": facts["extras_on"],
               "silenced": facts["silenced"], "rules_in_build": facts["rules_in_build"], "null_marked": facts["null_marked"], "checks": checks_digest(),
-              "signals": sorted(rule for rule in FIXED_RULES if rule not in ("NullAway", "ErrorProne", REMOTE_CALLS)
+              "signals": sorted(rule for rule in FIXED_RULES if rule not in ("NullAway", "ErrorProne", *REPORTED)
                                 and not rule.startswith("ModuleBoundariesTests."))}
     if previous:
         previous["silenced"] = silenced_before(project, previous)

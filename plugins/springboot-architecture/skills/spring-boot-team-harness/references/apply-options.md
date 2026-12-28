@@ -52,7 +52,7 @@ LogLeakCheck.email-address=warn
 - The rule is the test class and method a failure names. `LogLeakCheck` has one per kind: `email-address`, `credential`, `bearer-token`, `jwt`.
 - `warn` without a reason is an open question, and every run prints what the rule found. With a reason it prints one line. Ask the user for the reason; don't make one up. Keep credentials and tokens at `error`.
 - Log leaks, the two test-lock rules and `parallelSettingsLiveInOneFile` have no record, so they are `error` unless set to `warn`, and `new-only` is refused.
-- `CodeRulesTests.transactionsDontReachRemoteCalls` can't tell whether a call really happens, so it is `warn` unless set to `error`. It has no record either.
+- `CodeRulesTests.transactionsDontReachRemoteCalls` and `messagesWaitForTheCommit` can't tell whether a call really happens or is safe, so they are `warn` unless set to `error`. They have no record either.
 - A line that isn't in this form, or a rule named twice, fails `BuildSetupTests.teamChoicesAreReadable`. A rule nothing here checks prints a warning.
 - `baseline.py` records nothing for a rule at `error` or `warn`. NullAway has no level.
 - The assessment ignores the file: it reports what every rule finds.

@@ -57,8 +57,9 @@ final class RuleChoices {
             "LogLeakCheck.email-address",
             "LogLeakCheck.jwt");
 
-    /** These can't tell a mistake from a call that never happens, so they only report until the team sets them to error. */
-    private static final Set<String> REPORTED = Set.of("CodeRulesTests.transactionsDontReachRemoteCalls");
+    /** These can't tell a mistake from a call that never happens or is safe, so they only report until the team sets them to error. */
+    private static final Set<String> REPORTED =
+            Set.of("CodeRulesTests.messagesWaitForTheCommit", "CodeRulesTests.transactionsDontReachRemoteCalls");
 
     private static final Path STORE = Path.of("src/test/resources/harness_store");
 
