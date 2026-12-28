@@ -1475,7 +1475,7 @@ class ApplyHarnessTests(unittest.TestCase):
         rules = {path.name: path.read_text(encoding="utf-8") for path in tests.glob("*Tests.java")}
         support = (tests / "HarnessSupport.java").read_text(encoding="utf-8")
         self.assertNotIn("{{", support)
-        for helper in ("new ClassFileImporter()", "record StoredAs(", "Properties recordedRules()", "handwritten() {"):
+        for helper in ("new ClassFileImporter()", "class StoredAs implements ViolationStore", "Properties recordedRules()", "handwritten() {"):
             self.assertIn(helper, support)
             self.assertEqual([name for name, text in rules.items() if helper in text], [], helper)
 

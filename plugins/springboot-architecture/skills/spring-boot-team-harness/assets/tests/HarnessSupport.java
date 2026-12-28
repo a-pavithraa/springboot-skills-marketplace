@@ -174,8 +174,9 @@ final class HarnessSupport {
 
         private final ViolationStore store = new TextFileBasedViolationStore();
 
-        /** Null until ArchUnit reads the record. */
-        private List<String> recorded;
+        private List<String> recorded = List.of();
+
+        private boolean read;
 
         StoredAs(String description) {
             this.description = description;
@@ -199,7 +200,7 @@ final class HarnessSupport {
                 return;
             }
             // Not read first: ArchUnit is told to record everything again, which takes the test classes.
-            if (recorded == null) {
+            if (!read) {
                 return;
             }
             List<String> kept = new ArrayList<>(violations);
@@ -214,6 +215,7 @@ final class HarnessSupport {
         @Override
         public List<String> getViolations(ArchRule rule) {
             recorded = store.getViolations(rule.as(description));
+            read = true;
             List<String> known = withCommitted(recordOf(description), recorded);
             if (known.size() > recorded.size()) {
                 // ArchUnit saves again when one of them is gone.
