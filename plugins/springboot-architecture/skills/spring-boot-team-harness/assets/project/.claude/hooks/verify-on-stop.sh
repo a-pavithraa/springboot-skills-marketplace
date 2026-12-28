@@ -7,8 +7,8 @@
 #                                                with NullAway, then the rules, configuration-key and module tests).
 #
 # It blocks the turn only on errors in files this session changed, so the agent fixes its own mistakes and
-# never code it didn't touch. When the build fails only elsewhere, it tells the user the change couldn't be fully
-# verified. The full build still runs in CI. folder is the Maven or Gradle project, relative to the repository root.
+# never code it didn't touch. What a rule only advises goes to the agent once, to fix or to answer. When the build fails
+# only elsewhere, it tells the user the change couldn't be fully verified. The full build still runs in CI. folder is the Maven or Gradle project, relative to the repository root.
 #
 # Each run appends one JSON line to .git/harness/events.jsonl (time, session, result, gates, seconds, number of changed
 # files; no paths or contents), which the harness's report.py summarises.
@@ -55,6 +55,13 @@ START="$STAMPS/start-${session:-unknown}"
 PASSED="$STAMPS/passed"
 FAILED="$STAMPS/failed"
 EVENTS="$STAMPS/events.jsonl"
+# What the rules at warn found in the code that passed.
+WARNINGS="$STAMPS/warnings"
+# What the agent was told to look at in this session, and what of it still needs an answer.
+TOLD="$STAMPS/told-${session:-unknown}"
+OPEN="$STAMPS/open-${session:-unknown}"
+# How often it was sent back for that since the user last spoke.
+ROUNDS="$STAMPS/rounds-${session:-unknown}"
 
 # record <result> [gates] [changed files]: one line per run, capped at the last 2000.
 record() {
@@ -64,6 +71,12 @@ record() {
   if [ "$(wc -l < "$EVENTS")" -gt 2500 ]; then
     tail -n 2000 "$EVENTS" > "$EVENTS.tmp" && mv "$EVENTS.tmp" "$EVENTS"
   fi
+}
+
+# stdin as the inside of a JSON string.
+json_text() {
+  awk 'BEGIN { ORS = "" }
+       { gsub(/\r/, ""); gsub(/\\/, "&&"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
 }
 
 # Which gates a set of diagnostics comes from.
@@ -99,7 +112,8 @@ if $start || [ ! -f "$SESSION" ]; then
   # The commit the session starts from, so the file-size check still treats a file the session commits as new.
   git rev-parse -q --verify HEAD > "$START" || rm -f "$START"
   ls -t "$STAMPS"/session-* 2> /dev/null | tail -n +21 | while IFS= read -r old; do
-    rm -f "$old" "$STAMPS/start-${old##*/session-}"
+    rm -f "$old" "$STAMPS/start-${old##*/session-}" "$STAMPS/told-${old##*/session-}" "$STAMPS/open-${old##*/session-}" \
+      "$STAMPS/rounds-${old##*/session-}"
   done
   if $start; then
     record started
@@ -123,13 +137,95 @@ state=$(printf '%s\n' "$current" | git hash-object --stdin)
 # would touch never becomes the session's.
 changed=$(diff <(cat "$SESSION") <(printf '%s\n' "$current") | sed -n 's/^[<>] [0-9a-f]* //p' | sort -u | grep . || true)
 count=$(printf '%s\n' "$changed" | grep -c . || true)
+
+# How a diagnostic names a file: compiler errors by path, ArchUnit by class name, other checks by file name.
+names() {
+  while IFS= read -r file; do
+    case "$file" in
+      src/main/java/*.java | src/test/java/*.java)
+        class=$(printf '%s' "$file" | sed -E 's#^src/(main|test)/java/##; s#\.java$##; s#/#.#g')
+        printf '%s\n<%s.\n<%s>\n<%s$\n' "$file" "$class" "$class" "$class" ;;
+      *.java) printf '%s\n' "$file" ;;
+      pom.xml | build.gradle | build.gradle.kts) printf '%s: \n' "$file" ;;
+      *) printf '%s:\n' "${file##*/}" ;;
+    esac
+  done
+}
+owned=$(printf '%s\n' "$changed" | names)
+
+# warnings: what a rule at warn found in a file this session changed, under the rule's heading. A rule the team accepted
+# with a reason has only a heading, so it says nothing here.
+warnings() {
+  owned="$owned" awk '
+    BEGIN { count = split(ENVIRON["owned"], names, "\n") }
+    /^[^ ]/ { heading = $0; next }
+    { for (i = 1; i <= count; i++) if (names[i] != "" && index($0, names[i])) {
+        if (heading != "") print heading
+        heading = ""; print; next } }' "$WARNINGS"
+}
+
+# to_answer: of those warnings, the first 20 this session wasn't told, plus the ones told last time that are still there
+# and whose class the agent's message doesn't name. Line numbers move, so a warning is known by the rest of its text, and
+# equal ones by their order.
+to_answer() {
+  touch "$TOLD" "$OPEN"
+  {
+    # The message as one line of JSON text, empty when the agent sends none.
+    printf '%s\n' "$(printf '%s' "$input" | grep -oE '"last_assistant_message" *: *"([^"\\]|\\.)*"' | head -1 \
+      | sed -E 's/^"last_assistant_message" *: *"//; s/"$//; s/\\[nrt]/ /g')"
+    warnings
+  } | changed="$changed" told="$TOLD" open="$OPEN" awk '
+    function place(text, class) { return match(text, "(^|[^A-Za-z0-9_])" class "([^A-Za-z0-9_]|$)") }
+    BEGIN {
+      while ((getline line < ENVIRON["told"]) > 0) seen[line] = 1
+      while ((getline line < ENVIRON["open"]) > 0) { split(line, part, "\t"); waiting[part[2]] = part[1] }
+      close(ENVIRON["told"]); close(ENVIRON["open"])
+      printf "" > ENVIRON["open"]
+      count = split(ENVIRON["changed"], classes, "\n")
+      for (i = 1; i <= count; i++) { sub(/.*\//, "", classes[i]); sub(/\..*/, "", classes[i]); gsub(/[^A-Za-z0-9_-]/, ".", classes[i]) }
+    }
+    NR == 1 { message = $0; next }
+    /^[^ ]/ { heading = $0; next }
+    {
+      rule = heading; sub(/:.*/, "", rule); key = rule $0; gsub(/\.java:[0-9]+/, ".java", key); gsub(/\t/, " ", key)
+      key = key " #" (++times[key])
+      if (key in seen) {
+        if (!(key in waiting) || message == "" || place(message, waiting[key])) next
+        $0 = $0 " (your last message did not say what you decided)"
+      } else {
+        if (shown == 20) next
+        shown++
+        print key >> ENVIRON["told"]
+        first = 0
+        for (i = 1; i <= count; i++) if ((at = place($0, classes[i])) && (!first || at < first)) { first = at; class = classes[i] }
+        if (first) print class "\t" key >> ENVIRON["open"]
+      }
+      if (heading != last) print heading
+      last = heading; print
+    }'
+}
+
+# advise: gives the agent that advice, if there is any. Codex reads no other feedback from a Stop hook than a block, so
+# Claude Code gets the same. Three times a turn at most: code that keeps changing could go on for ever. The rest waits.
+advise() {
+  local advice rounds=0
+  printf '%s' "$input" | grep -q '"stop_hook_active" *: *true' && rounds=$(cat "$ROUNDS" 2> /dev/null || echo 0)
+  [ "$rounds" -lt 3 ] || return 0
+  advice=$(to_answer)
+  [ -n "$advice" ] || return 0
+  echo $((rounds + 1)) > "$ROUNDS"
+  record advised "" "$count"
+  printf '{"decision":"block","reason":"%s"}\n' "$(printf '%s\n' "Harness: the gates pass. This is advice on code you changed, not a failure. Look at each: fix it, or if it doesn't apply, say so in one line of your final message, with the class and the file and line your reason rests on. If it is the team's to decide, ask the user; don't edit harness-rules.properties." "$advice" | json_text)"
+}
+
 # The rules that read the test classes take a third of the time and most of the memory. They wait for the full build
 # while the session has changed nothing but production code. A pass without them doesn't count for a session that needs them.
 scope=""
 printf '%s\n' "$changed" | grep -qv '^src/main/' || scope=" production"
 passed=$(cat "$PASSED" 2> /dev/null)
-if [ "$passed" = "$state" ] || [ "$passed" = "$state${scope:- none}" ]; then
+if [ -f "$WARNINGS" ] && { [ "$passed" = "$state" ] || [ "$passed" = "$state${scope:- none}" ]; }; then
   record already-passed
+  advise
   exit 0
 fi
 # Claude already tried once on this exact code and couldn't fix it: let it stop and report the failure.
@@ -144,12 +240,6 @@ errors() {
     | grep -E "\[ERROR\]|\.java:[0-9]+: error:|was violated|^(Method|Field|Class|Constructor) <|is defined by no dependency|is deprecated|$BUILD_FILE_LINE|lets Hibernate change the schema|writes Flyway" \
     | grep -vE 'Re-run Maven|-> \[Help|To see the full stack trace|^\[ERROR\] *$|^\[ERROR\] +[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*:[0-9]+ ' \
     | awk '!seen[$0]++'
-}
-
-# stdin as the inside of a JSON string.
-json_text() {
-  awk 'BEGIN { ORS = "" }
-       { gsub(/\r/, ""); gsub(/\\/, "&&"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
 }
 
 block() {
@@ -254,39 +344,13 @@ else
   }
 fi
 
-# How a diagnostic names a file: compiler errors by path, ArchUnit by class name, other checks by file name.
-names() {
-  while IFS= read -r file; do
-    case "$file" in
-      src/main/java/*.java | src/test/java/*.java)
-        class=$(printf '%s' "$file" | sed -E 's#^src/(main|test)/java/##; s#\.java$##; s#/#.#g')
-        printf '%s\n<%s.\n<%s>\n<%s$\n' "$file" "$class" "$class" "$class" ;;
-      *.java) printf '%s\n' "$file" ;;
-      pom.xml | build.gradle | build.gradle.kts) printf '%s: \n' "$file" ;;
-      *) printf '%s:\n' "${file##*/}" ;;
-    esac
-  done
-}
-owned=$(printf '%s\n' "$changed" | names)
-
-# warnings: what a rule at warn found in a file this session changed, under the rule's heading. A rule the team accepted
-# with a reason has only a heading, so it says nothing here.
-warnings() {
-  cat "$($GRADLE && echo build/harness-warnings/harnessCheck || echo target/harness-warnings)"/*.txt 2> /dev/null | tr -d '\r' \
-    | owned="$owned" awk '
-        BEGIN { count = split(ENVIRON["owned"], names, "\n") }
-        /^[^ ]/ { heading = $0; next }
-        { for (i = 1; i <= count; i++) if (names[i] != "" && index($0, names[i])) {
-            if (heading != "") print heading
-            heading = ""; print; next } }'
-}
 if output=$(run_gates 2>&1); then
+  cat "$($GRADLE && echo build/harness-warnings/harnessCheck || echo target/harness-warnings)"/*.txt 2> /dev/null \
+    | tr -d '\r' > "$WARNINGS"
   printf '%s\n' "$state$scope" > "$PASSED"
   rm -f "$FAILED"
   record passed "" "$count"
-  mentioned=$(warnings)
-  [ -z "$mentioned" ] || printf '{"systemMessage":"%s"}\n' "$({ echo "Harness: the gates pass. The team still has to decide about these in files this session changed:"
-    printf '%s\n' "$mentioned" | head -20; } | json_text)"
+  advise
   exit 0
 fi
 

@@ -7,7 +7,7 @@ Spring Boot {{BOOT_VERSION}} on Java {{JAVA_VERSION}}, built on JDK {{BUILD_JDK}
 Run `{{VERIFY}}` (`{{VERIFY_WINDOWS}}` on Windows) before you say a change is finished, and report its result. Don't claim it passed without running it. It is slow: while you work, run only the tests your change touches, and run it once at the end. When it fails, fix and rerun what it names first. It starts containers, so Docker must be running. If it isn't, say which tests didn't run; don't skip or disable them.
 
 <!-- guardrails:begin -->
-In Claude Code, a hook runs the gates that need no Docker whenever a turn ends with changed code, and sends any failure back to you. In other tools, run `{{VERIFY}}` yourself.
+In Claude Code, a hook runs the gates that need no Docker whenever a turn ends with changed code, and sends any failure or advice back to you. In other tools, run `{{VERIFY}}` yourself.
 
 <!-- guardrails:end -->
 When a gate fails, fix what its message names; `harness-gates` explains each one. The rule tests, `harness-rules.properties` and the records of old violations under `src/test/resources` are the team's: don't edit one to get a change through<!-- guardrails:begin -->, and the harness blocks edits to them<!-- guardrails:end -->. When a rule seems wrong, or fails on code nobody changed, ask the user.

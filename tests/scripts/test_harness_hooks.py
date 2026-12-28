@@ -764,6 +764,7 @@ class StopHookFixture:
     """A git repository with a Maven project in `folder` and a fake mvnw that logs its calls."""
 
     folder = ""
+    message = None
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
@@ -791,6 +792,8 @@ class StopHookFixture:
         env.setdefault("HARNESS_MAVEN", "./mvnw")
         folder = [self.folder] if self.folder else []
         payload = {"session_id": session, "stop_hook_active": active}
+        if self.message is not None:
+            payload["last_assistant_message"] = self.message
         result = subprocess.run([BASH, str(HOOKS / "verify-on-stop.sh"), *args, *folder], input=json.dumps(payload),
                                 capture_output=True, text=True, env=env, cwd=cwd)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -801,8 +804,8 @@ class StopHookFixture:
     def start_session(self):
         self.assertEqual(self.hook("--session-start").blocked, False)
 
-    def stop(self, active: bool = False) -> subprocess.CompletedProcess:
-        return self.hook(active=active)
+    def stop(self, active: bool = False, session: str = "s1") -> SimpleNamespace:
+        return self.hook(active=active, session=session)
 
     def log(self) -> str:
         log = self.project / "mvnw.log"
@@ -895,26 +898,100 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         self.assertIn("Method <one.A.print()>", result.reason)
         self.assertNotIn("codeLogsInsteadOfPrinting:123", result.reason, "Surefire's summary repeats the violation")
 
-    def test_mentions_what_the_team_has_to_decide_in_changed_files_and_never_blocks_on_it(self):
+    def advice(self, **rules: str):
+        reports = self.project / "target/harness-warnings"
+        shutil.rmtree(reports, ignore_errors=True)
+        reports.mkdir(parents=True)
+        for rule, lines in rules.items():
+            (reports / f"CodeRulesTests.{rule}.txt").write_text(f"CodeRulesTests.{rule}: 9 to decide on. Fix them\n{lines}")
+
+    def test_gives_the_agent_advice_on_changed_files_once(self):
         self.start_session()
         self.edit("A")
-        reports = self.project / "target/harness-warnings"
-        reports.mkdir(parents=True)
-        (reports / "CodeRulesTests.a.txt").write_text(
-            "CodeRulesTests.a: 2 to decide on. Fix them\n  Method <one.A.print()> prints \"x\\q\"\n  Method <two.B.print()> prints\n")
-        (reports / "CodeRulesTests.b.txt").write_text("CodeRulesTests.b: 1 to decide on. Fix them\n  Method <two.B.c()> waits\n")
-        (reports / "CodeRulesTests.c.txt").write_text("CodeRulesTests.c: 3 accepted: <one.A> is a legacy class\n")
+        self.advice(a='  Method <one.A.print()> prints "x\\q" in (A.java:3)\n  Method <two.B.print()> prints\n',
+                    b="  Method <two.B.c()> waits\n")
+        (self.project / "target/harness-warnings/CodeRulesTests.c.txt").write_text(
+            "CodeRulesTests.c: 3 accepted: <one.A> is a legacy class\n")
         result = self.stop()
-        self.assertEqual(result.blocked, False)
-        message = json.loads(result.stdout)["systemMessage"]
-        self.assertIn("The team still has to decide", message)
-        self.assertIn('CodeRulesTests.a: 2 to decide on. Fix them\n  Method <one.A.print()> prints "x\\q"', message)
+        self.assertTrue(result.blocked, "the only feedback both agents read")
+        self.assertIn("advice on code you changed, not a failure", result.reason)
+        self.assertIn('CodeRulesTests.a: 9 to decide on. Fix them\n  Method <one.A.print()> prints "x\\q"', result.reason)
         for other in ("two.B", "CodeRulesTests.b", "CodeRulesTests.c"):
-            self.assertNotIn(other, message)
-        self.assertEqual(["passed"], self.results()[-1:])
+            self.assertNotIn(other, result.reason)
+        self.assertEqual(["passed", "advised"], self.results()[-2:])
         self.edit("B")
-        shutil.rmtree(reports)
-        self.assertEqual("", self.stop().stdout, "nothing to decide, nothing to say")
+        self.advice(a='  Method <one.A.print()> prints "x\\q" in (A.java:7)\n  Method <one.A.read()> reads\n')
+        reason = self.stop().reason
+        self.assertIn("one.A.read", reason)
+        self.assertNotIn("one.A.print", reason, "told before, and only its line moved")
+        self.edit("A2")
+        self.advice(a='  Method <one.A.print()> prints "x\\q" in (A.java:9)\n')
+        self.assertEqual("", self.stop().stdout, "nothing new, nothing to say")
+        self.assertEqual(3, self.checks_run())
+
+    def test_asks_once_more_for_advice_the_agent_left_unanswered(self):
+        for message, edited, asked in (("Two notes.\nA keeps print: the console is this tool's output, A.java:3", False, False),
+                                       ("Kept BA.print and A2.", False, True), ("Done.", True, True), (None, False, False)):
+            with self.subTest(message):
+                self.setUp()
+                # Only the message counts, not a name elsewhere in the hook's input.
+                self.hook("--session-start", session="A")
+                self.edit("A")
+                self.advice(a="  Method <one.A.print()> prints in (A.java:3)\n")
+                self.assertIn("one.A.print", self.stop(session="A").reason)
+                if edited:
+                    self.edit("B")
+                self.message = message
+                self.assertEqual(asked, "one.A.print" in self.stop(session="A").reason)
+                self.message = "Still nothing."
+                self.assertEqual("", self.stop(session="A").stdout, "asked once, not for ever")
+
+    def test_sends_the_agent_back_for_advice_three_times_a_turn_at_most(self):
+        self.start_session()
+        self.edit("A")
+        self.advice(a="".join(f"  Method <one.A.m{number}()> prints\n" for number in range(100)))
+        self.assertEqual([20, 20, 20, 0], [self.stop(active=turn > 0).reason.count("one.A.m") for turn in range(4)])
+        self.assertEqual(20, self.stop().reason.count("one.A.m"), "the rest follows on the user's next message")
+
+    def test_does_not_ask_again_for_advice_the_agent_followed(self):
+        self.start_session()
+        self.edit("A")
+        self.advice(a="  Method <one.A.print()> prints in (A.java:3)\n")
+        self.stop()
+        self.edit("B")
+        self.advice(a="  Method <one.A.read()> reads in (A.java:3)\n")
+        self.message = "Done."
+        reason = self.stop().reason
+        self.assertIn("one.A.read", reason)
+        self.assertNotIn("one.A.print", reason)
+
+    def test_gives_advice_to_a_second_session_on_code_that_already_passed(self):
+        for session in ("s1", "s2"):
+            self.hook("--session-start", session=session)
+        self.edit("A")
+        self.advice(a="  Method <one.A.print()> prints in (A.java:3)\n")
+        for session in ("s1", "s2"):
+            self.assertIn("one.A.print", self.stop(session=session).reason)
+        self.assertEqual(1, self.checks_run())
+        (self.root / ".git/harness/warnings").unlink()
+        self.stop(session="s2")
+        self.assertEqual(2, self.checks_run(), "a pass from before the hook kept its warnings")
+
+    def test_gives_long_advice_in_parts_and_each_place_of_a_repeated_finding(self):
+        self.start_session()
+        self.edit("A")
+        self.advice(a="".join(f"  Method <one.A.print()> prints in (A.java:{line})\n" for line in range(1, 26)))
+        self.assertEqual([20, 5, 0], [self.stop().reason.count("one.A.print") for _ in range(3)])
+        self.assertEqual(1, self.checks_run())
+
+    def test_asks_for_the_class_a_finding_is_in_not_one_it_starts_with_or_mentions(self):
+        self.start_session()
+        self.edit("A")
+        (self.project / "src/main/java/one/AB.java").write_text("package one;\n\nclass AB {}\n")
+        self.advice(a="  Method <one.AB.print(one.A)> prints in (AB.java:3)\n")
+        self.stop()
+        self.message = "AB is the console tool."
+        self.assertEqual("", self.stop().stdout)
 
     def test_a_warning_about_a_changed_file_does_not_block_when_something_else_fails(self):
         self.start_session()
@@ -1335,7 +1412,7 @@ class GradleStopHookTests(StopHookFixture, unittest.TestCase):
             reports = self.project / "build/harness-warnings" / task
             reports.mkdir(parents=True)
             (reports / "CodeRulesTests.a.txt").write_text(f"CodeRulesTests.a: {task}\n  Method <one.A.print()> prints\n")
-        message = json.loads(self.stop().stdout)["systemMessage"]
+        message = self.stop().reason
         self.assertEqual(1, message.count("one.A.print"), "the other task's report can be older")
         self.assertIn("harnessCheck", message)
 
