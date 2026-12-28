@@ -7,7 +7,7 @@ description: "Use when a team wants every developer's coding agent (Claude Code 
 
 The harness leaves a project with fewer bugs, a test suite worth waiting for, and build rules that keep it that way. The rules come last: a rule on top of an unfixed bug only records the bug. Rules live in the build wherever they can (`./mvnw verify`, or `./gradlew build` on Gradle): a gate holds whoever writes the code and costs no context.
 
-On a new project, go straight to [Apply it](#apply-it) with `--nullaway all --guardrails`, since nothing there fails yet.
+On a new project, go straight to [Apply it](#apply-it) with `--nullaway all --guardrails`, and `--modules` when it is laid out by business area, since nothing there fails yet.
 
 ## On an existing codebase
 
@@ -42,7 +42,7 @@ Each step is its own branch and pull request, and useful if the team stops there
    - `--nullaway all` or `marked` adds null checks at compile. It rejects code in most packages of a codebase never checked for nulls: `marked` checks only `@NullMarked` packages, so the team adopts it package by package.
    - `--observability` adds the observability pack, for a team that wants agents to check what the running app did. Ask the user whether they want it. It changes the running app (it narrows actuator exposure and adds a filter that logs handled 5xx), so without a yes a first install leaves it out; say so in the setup report. `LogLeakCheck`, which fails a test that logs an email or credential, comes with every install.
    - `--formatter` adds Spotless to a build without a formatter. A whole install adds it by itself; one with `--areas` leaves it out, since its first run rewrites most files of an existing codebase. Ask the user before you pass it there, and pass `--no-formatter` when a whole install shouldn't bring one.
-   - `--no-modules` when the base package's subpackages are layers (`controller`, `service`, `domain`) rather than modules.
+   - `--modules` checks module boundaries. A first install does so by itself only where the project declares modules: a Spring Modulith dependency, `@ApplicationModule`, `@Modulith` or a test of its own. Where nothing does, you decide from `python3 ${CLAUDE_SKILL_DIR}/scripts/assess.py . --packages`, one line per package with what it holds and uses. Business areas that each hold their own controller, service or entity (`orders`, `billing`) are modules: name them to the user and pass `--modules` when they agree. Layers (`controller`, `service`, `repository`) are not: leave it out. When both are mixed, ask. Say in the setup report which it was and why.
    - `--parallel-tests` (experimental: tried on one real codebase, about a fifth faster) runs test classes side by side in one JVM, with Spring tests taking turns. Ask the user whether they want it, like `--observability`; without a yes, leave it off and say so in the setup report. It turns on two rules that are never recorded: Spring tests hold `@ResourceLock("spring-context")`, and tests that change JVM-wide state hold its lock. When to turn it on: [references/apply-options.md](references/apply-options.md).
    - On a build that targets Java 17 to 20 NullAway can't run unless the build uses JDK 21.0.8 or later, which Error Prone needs.
 

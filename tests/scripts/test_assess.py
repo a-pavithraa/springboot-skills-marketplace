@@ -1703,7 +1703,7 @@ class ContextStatisticsTests(unittest.TestCase):
             subprocess.run(command, cwd=root, check=True)
         seen = []
 
-        def gates(target, base, log):
+        def gates(target, base, log, modules=True):
             self.assertEqual("maven", assess.build_of(target)[0])
             (target / "installed-by-the-harness").touch()
             return [], "", ""
@@ -2997,6 +2997,91 @@ class ErrorProneTests(unittest.TestCase):
         self.assertEqual("x" * 2000, assess.baseline_failure("y" + "x" * 2000))
 
 
+class UndeclaredModulesTests(unittest.TestCase):
+    """A project whose packages are layers got hundreds of module findings, or a build that Spring Modulith stopped."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        write(self.root, {"pom.xml": "<project><properties><java.version>17</java.version></properties></project>", "mvnw": "",
+                          "src/main/java/com/acme/App.java": "package com.acme;\n@SpringBootApplication\nclass App {}\n",
+                          "src/main/java/com/acme/modules/billing/Bill.java": "package com.acme.modules.billing;\n@Entity\npublic class Bill {}\n",
+                          "src/main/java/com/acme/web/BillController.java": "package com.acme.web;\n\n"
+                          "import com.acme.modules.billing.Bill;\n\n@RestController\nclass BillController { Bill bill; }\n"})
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+
+    def gates(self, modules: bool | None = None) -> tuple[str, str, dict]:
+        """The warning, why modules are left out, and the environment baseline.py ran in; only the installer runs for real."""
+        run, seen = assess.run, {}
+
+        def only_the_installer(command, folder, env=None):
+            if "apply_harness.py" in " ".join(command):
+                return run(command, folder)
+            if "baseline.py" in " ".join(command):
+                seen.update(env or {})
+            return subprocess.CompletedProcess(command, 1, "", "stop here")
+        why = assess.modules_left_out(self.root, "com.acme", modules)
+        with mock.patch.object(assess, "run", only_the_installer):
+            return assess.assess_gates(self.root, "com.acme", self.root / "build.log", not why)[2], why, seen
+
+    def test_undeclared_modules_are_not_checked_and_the_report_says_so(self):
+        _, why, env = self.gates()
+        warning = assess.MODULES_UNCHECKED + why + "."
+        self.assertEqual("nothing in the project declares modules", why)
+        self.assertNotIn("SPRING_MODULITH_DETECTION_STRATEGY", env)
+        self.assertFalse((self.root / "src/test/java/com/acme/ModuleBoundariesTests.java").exists())
+        skipped, _, other = assess.plain_limits(warning)
+        self.assertEqual([], other)
+        self.assertIn("Module boundaries", skipped[0])
+        self.assertIn("--modules", skipped[0])
+
+    def test_asked_for_modules_are_checked(self):
+        _, why, env = self.gates(modules=True)
+        self.assertEqual("", why)
+        self.assertTrue((self.root / "src/test/java/com/acme/ModuleBoundariesTests.java").exists())
+        self.assertEqual("com.acme.AssessmentModuleDetection", env["SPRING_MODULITH_DETECTION_STRATEGY"])
+
+    def test_a_strategy_of_the_projects_own_is_kept(self):
+        for name, text in (("application.properties", "spring.modulith.detection-strategy=explicitly-annotated\n"),
+                           ("application.yml", "spring:\n  modulith:\n    detection-strategy: com.acme.Ours\n"),
+                           ("META-INF/spring.factories", "org.springframework.modulith.core.ApplicationModuleDetectionStrategy=com.acme.Ours\n")):
+            with self.subTest(name):
+                file = self.root / "src/main/resources" / name
+                write(self.root, {file.relative_to(self.root).as_posix(): text})
+                self.assertNotIn("SPRING_MODULITH_DETECTION_STRATEGY", self.gates(modules=True)[2])
+                file.unlink()
+        write(self.root, {"src/main/resources/application.yml": "modulith:\n  x: 1\nfraud.detection-strategy: strict\n"})
+        self.assertIn("SPRING_MODULITH_DETECTION_STRATEGY", self.gates(modules=True)[2], "another setting of that name")
+
+    def test_an_installed_check_stays_when_the_lock_is_not_in_the_commit(self):
+        self.gates(modules=True)
+        shutil.rmtree(self.root / ".claude")
+        self.assertEqual("", assess.modules_left_out(self.root, "com.acme", None))
+        write(self.root, {".claude/harness.lock": '{"options": {"modules": false}}'})
+        self.assertEqual("the installed harness leaves them out", assess.modules_left_out(self.root, "com.acme", None))
+
+    def test_the_packages_are_listed_for_an_agent_to_tell_layers_from_modules(self):
+        facts = assess.package_facts(self.root, "com.acme")
+        self.assertEqual(["(root): classes 1", "modules: classes 1, directly in it 0 (entity 1); inside: billing 1",
+                          "web: classes 1 (controller 1); uses modules 1"], facts)
+        shown = subprocess.run([sys.executable, str(SCRIPT), str(self.root), "--packages"], capture_output=True, text=True,
+                               encoding="utf-8")
+        self.assertEqual(0, shown.returncode, shown.stderr)
+        self.assertIn("web: classes 1 (controller 1); uses modules 1", shown.stdout)
+
+    def test_the_page_and_the_brief_say_it_first_and_leave_the_part_unticked(self):
+        warning = assess.MODULES_UNCHECKED + self.gates()[1] + "."
+        report = {**modules_report([finding("CodeRulesTests.x", "web", 1)], {}), "build_warning": warning,
+                  "packages": assess.package_facts(self.root, "com.acme")}
+        page = assess.render(report)
+        self.assertIn("Module boundaries were not checked", page.split('class="tabs"')[0])
+        self.assertIn('value="modules" id="part-modules"', page)
+        self.assertIn("Not assessed: nothing in the project declares modules", page)
+        shown = assess.brief(report).splitlines()
+        self.assertIn("Module boundaries weren't checked", shown[1])
+        self.assertTrue(any("web: classes 1 (controller 1)" in line for line in shown))
+
+
 class ContainerPackageTests(unittest.TestCase):
 
     def test_spring_modulith_is_told_to_look_through_a_package_that_only_groups_the_modules(self):
@@ -3006,6 +3091,10 @@ class ContainerPackageTests(unittest.TestCase):
             write(root, {"src/main/java/com/acme/shop/common/Page.java": "",
                          "src/main/java/com/acme/shop/modules/billing/Invoices.java": ""})
             self.assertEqual(assess.container_package(root, BASE), "modules")
+            page = root / "src/main/java/com/acme/shop/modules/Page.java"
+            page.write_text("", encoding="utf-8")
+            self.assertEqual(assess.container_package(root, BASE), "", "Spring Modulith stops on a class outside every module")
+            page.unlink()
             self.assertEqual(assess.detect_modules_under(root, BASE), "com.acme.shop.AssessmentModuleDetection")
             source = (root / "src/test/java/com/acme/shop/AssessmentModuleDetection.java").read_text(encoding="utf-8")
             self.assertIn("package com.acme.shop;", source)
@@ -3491,6 +3580,33 @@ class UncheckedBuildTests(unittest.TestCase):
                 code = stopped.code
         shown.seek(0)
         return code, shown.read(), json.loads((self.folder / "out/report.json").read_text(encoding="utf-8"))
+
+    def test_an_assessment_against_an_earlier_one_checks_the_same_modules(self):
+        boundary = {**finding("ModuleBoundariesTests.cycle", "orders", 1), "area": "modules"}
+        report, seen = self.folder / "out/report.json", []
+
+        def run(*flags: str) -> dict:
+            def gates(target, base, log, modules=True):
+                seen.append(modules)
+                return [boundary] if modules else [], "", ""
+            with mock.patch.object(assess, "assess_gates", gates), \
+                    mock.patch.object(assess, "gates_run", lambda _: ["ModuleBoundariesTests"] if seen[-1] else []), \
+                    mock.patch.object(sys, "argv", ["assess.py", str(self.root), "--out", str(report.parent), *flags]), \
+                    mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+                assess.main()
+            return json.loads(report.read_text(encoding="utf-8"))
+        earlier = self.folder / "earlier.json"
+        earlier.write_text(json.dumps(run("--modules")), encoding="utf-8")
+        same = run("--against", str(earlier))
+        self.assertEqual([True, True], seen)
+        self.assertNotIn("Module boundaries weren't checked", same["build_warning"])
+        without = run("--against", str(earlier), "--no-modules")
+        self.assertFalse(seen[-1])
+        previous = json.loads(earlier.read_text(encoding="utf-8"))
+        passed, lines = assess.check(without, previous, [previous["causes"][0]["id"]])
+        self.assertFalse(passed)
+        self.assertIn("INCONCLUSIVE", lines[0])
+        self.assertIn("Module boundaries weren't checked: nothing in the project declares modules.", run("--no-build")["build_warning"])
 
     def test_the_build_runs_in_a_repository_of_its_own_with_the_projects_line_endings(self):
         write(self.root, {"untracked.txt": "x"})
