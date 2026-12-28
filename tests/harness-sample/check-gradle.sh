@@ -134,6 +134,7 @@ printf 'package com.acme.shop.orders;\n\npublic class Broken {\n    public Strin
 expect_failure "NullAway: null return" '\.java:[0-9]+: error: \[NullAway\]' compileJava
 
 perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' > src/test/resources/harness-rules.properties
 expect_failure "CodeRulesTests: System.out" 'was violated' test --tests '*.CodeRulesTests'
 
 echo "spring.aplication.name=typo" >> src/main/resources/application.properties
@@ -331,6 +332,7 @@ if GITHUB_STEP_SUMMARY=$PWD/build/summary.md ./gradlew test --tests '*.CodeRules
 else fail "warnings: not shown"; tail -30 out.log; ls -R build/harness-warnings; fi
 reset
 perl -pi -e 's|return catalog|System.out.println(quantity);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' > src/test/resources/harness-rules.properties
 expect_failure "baseline: a new violation still fails" 'was violated' test --tests '*.CodeRulesTests'
 perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discounts.cap();\n        return catalog|' \
   src/main/java/com/acme/shop/orders/Orders.java

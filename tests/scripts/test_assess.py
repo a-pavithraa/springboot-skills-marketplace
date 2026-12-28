@@ -1476,9 +1476,9 @@ class RuleRowsTests(unittest.TestCase):
                  finding("ModuleBoundariesTests.cycle", "orders", 3)]
         rows = {row["rule"]: row for row in assess.rule_rows(
             {self.H2: ("warn", "fast")}, {self.CLOCK: 1}, [self.CLOCK, "ModuleBoundariesTests"], found)}
-        self.assertEqual({"rule": self.CLOCK, "level": "new-only", "default": "new-only", "reason": "", "recorded": 1,
+        self.assertEqual({"rule": self.CLOCK, "level": "advice", "default": "advice", "reason": "", "recorded": 1,
                           "ran": True, "found": 2}, rows[self.CLOCK])
-        self.assertEqual({"rule": self.H2, "level": "warn", "default": "new-only", "reason": "fast", "recorded": None,
+        self.assertEqual({"rule": self.H2, "level": "warn", "default": "advice", "reason": "fast", "recorded": None,
                           "ran": False, "found": None}, rows[self.H2])
         self.assertEqual(1, rows[self.EDGES]["found"])
         self.assertEqual("error", rows[self.LOCKS]["default"])
@@ -1512,7 +1512,7 @@ class RuleRowsTests(unittest.TestCase):
                   "choice_mistakes": ["harness-rules.properties, line 4: no"], "own_rule_tests": ["PricingArchRuleTests"],
                   "unread_choices": ["CodeRulesTests.typo"]}
         brief = assess.brief(report)
-        self.assertIn(f"CHOICE: {self.H2}=warn (default new-only): fast <suite>", brief)
+        self.assertIn(f"CHOICE: {self.H2}=warn (default advice): fast <suite>", brief)
         self.assertIn("MISTAKE: harness-rules.properties, line 4: no", brief)
         self.assertIn("NOT READ: harness-rules.properties sets CodeRulesTests.typo", brief)
         self.assertIn("NOT COVERED: the project's own rule tests: PricingArchRuleTests", brief)
@@ -1538,7 +1538,7 @@ class RuleRowsTests(unittest.TestCase):
         setup = page.split('id="apply"')[1].split("</section>")[0]
         self.assertEqual(len(rows), setup.count('<select class="level"'))
         clock = setup.split(f'<tr data-rule="{self.CLOCK}">')[1].split("</tr>")[0]
-        self.assertIn('<option value="error">Error</option><option value="new-only">New only</option><option value="warn" selected>Warn</option>', clock)
+        self.assertIn('<option value="error">Error</option><option value="new-only">New only</option><option value="advice">Advice</option><option value="warn" selected>Warn</option>', clock)
         self.assertIn("Q1 &lt;soon&gt;", clock)
         self.assertEqual(1, setup.count("<th scope=col>Reason</th>"), "only the part with a reason has the column")
         leak = setup.split('<tr data-rule="LogLeakCheck.credential">')[1].split("</tr>")[0]
@@ -2303,7 +2303,11 @@ class ProgressTests(unittest.TestCase):
         since = assess.progress(now, before)
         self.assertEqual([{"rule": self.CLOCK, "before": 2, "now": 5}], since["recorded"])
         self.assertIn("0 still there; 3 more saved in the baseline", assess.progress_line(since))
-        self.assertEqual([{"rule": self.CLOCK, "before": "new-only", "now": "warn", "reason": "until Q2"}], since["loosened"])
+        self.assertEqual([{"rule": self.CLOCK, "before": "advice", "now": "warn", "reason": "until Q2"}], since["loosened"])
+        older = self.report([], rules=[{**row, "level": "new-only", "default": "new-only"} for row in
+                                       assess.rule_rows({}, {}, [], [])])
+        self.assertEqual([], assess.progress(self.report([], rules=assess.rule_rows({}, {}, [], [])), older)["loosened"],
+                         "a harness update changed the default, not the team")
         gone = assess.progress(self.report([], rules_in_build=[self.SLEEP]), before)["loosened"]
         self.assertEqual([(self.CLOCK, "not in the build")], [(row["rule"], row["now"]) for row in gone])
 
@@ -2340,7 +2344,7 @@ class ProgressTests(unittest.TestCase):
         now["progress"] = assess.progress(now, before)
         line = "Since abc (now): 1 new, 1 fixed or removed, 1 rule loosened, 0 still there"
         self.assertIn(line, assess.brief(now))
-        self.assertIn(f"  loosened: {self.SLEEP}: new-only before, warn now: Q1 <soon>", assess.brief(now))
+        self.assertIn(f"  loosened: {self.SLEEP}: advice before, warn now: Q1 <soon>", assess.brief(now))
         page = assess.render(now)
         self.assertIn(line, page)
         self.assertIn("Q1 &lt;soon&gt;", page.split('id="progress"')[1].split("</table>")[0])
@@ -2414,7 +2418,9 @@ class PartialInstallCheckTests(unittest.TestCase):
                                  assess.RULE_CHOICES: "BuildSetupTests.a=warn\n",
                                  report.relative_to(root).as_posix(): f"<testsuite>{case('a')}{case('b')}</testsuite>"})
                 elif "-B" in command and follow_up:
-                    self.assertFalse((root / assess.RULE_CHOICES).exists(), "a rule at warn would hide what it finds")
+                    levels = (root / assess.RULE_CHOICES).read_text(encoding="utf-8")
+                    self.assertNotIn("=warn", levels, "a rule at warn would hide what it finds")
+                    self.assertIn("BuildSetupTests.testsRunOnTheProductionDatabase=new-only\n", levels, "and so would one that only advises")
                     report.write_text("<testsuite>" + "".join(
                         f'<testcase classname="com.acme.BuildSetupTests" name="{name}">{inner}</testcase>'
                         for name, inner in follow_up.items()) + "</testsuite><!-- again -->", encoding="utf-8")
@@ -2454,7 +2460,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(assess.sentence("recordsKeepSecretsOutOfToString"), "Records keep secrets out of toString")
 
     def test_apply_effect_counts_in_words(self):
-        self.assertIn("Today's violation is saved as a baseline, so only a new one fails the build", assess.effect("tests", 1, 4))
+        self.assertIn("Today's violation is saved as a baseline, and new ones are reported; under some rules a new one fails", assess.effect("tests", 1, 4))
         self.assertIn("Nothing breaks them today", assess.effect("observability", 0, 4))
 
     def test_findings_the_record_cant_hold_are_not_promised_a_passing_build(self):

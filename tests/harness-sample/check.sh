@@ -105,6 +105,12 @@ fi
 # The rule checks below behave the same in both NullAway modes, so marked mode skips them: it differs only in
 # what NullAway checks, which the checks above and the rest of the cycle cover.
 if [ "$MODE" = all ]; then
+# Most rules only advise. Here each has to fail the build, so that a mistake it misses shows.
+rule_choices=$(git ls-files 'src/test/java/*/RuleChoices.java')
+advised=$(sed -n '/ ADVISED = /,/);/p' "$rule_choices" | grep -oE '"[^"]+"' | tr -d '"')
+[ "$(echo "$advised" | wc -l)" -gt 40 ] || fail "the rules that only advise weren't found"
+echo "$advised" | sed 's/$/=new-only/' > src/test/resources/harness-rules.properties
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "every rule fails the build"
 perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "CodeRulesTests: System.out" 'CodeRulesTests' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
 
@@ -3412,7 +3418,7 @@ jobs '@Scheduled(fixedDelay = 60000)'
 perl -pi -e 's/fixedRate = 60000/fixedDelay = 30000/' src/main/java/com/acme/shop/orders/Jobs.java
 printf 'spring.threads.virtual.enabled=true\nspring.task.scheduling.pool.size=2\n' >> "src/main/resources/$config"
 expect_failure "BuildSetupTests: virtual threads with two fixedDelay jobs and a pool size, $config" \
-  'virtual threads on, Boot runs the fixedDelay jobs \(Jobs.prices\(\), Jobs.stock\(\)\) on one thread' \
+  'virtual threads on, Boot runs the fixedDelay jobs \(<com.acme.shop.orders.Jobs.prices\(\)>, <com.acme.shop.orders.Jobs.stock\(\)>\) on one thread' \
   test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false
 done
 jobs '// @Scheduled(cron = "0 0 * * * *")'
@@ -3465,7 +3471,7 @@ expect_failures test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=fa
   "BuildSetupTests: a placeholder that lets Hibernate change the schema by default" \
     'ddl-auto=..ddl_auto:..schema:update.. lets Hibernate change the schema' \
   "BuildSetupTests: two @Scheduled jobs on one scheduler thread, except in dev, named" \
-    '2 @Scheduled jobs \(Jobs.prices\(\), Jobs.stock\(\)\), and Boot runs them all on one scheduler thread' \
+    '2 @Scheduled jobs \(<com.acme.shop.orders.Jobs.prices\(\)>, <com.acme.shop.orders.Jobs.stock\(\)>\), and Boot runs them all on one scheduler thread' \
   "BuildSetupTests: H2 in the tests, PostgreSQL in production" 'the tests run on h2 while production runs postgresql' \
   "BuildSetupTests: migrations off in the tests" 'spring.flyway.enabled=false runs the tests with no migrations' \
   "BuildSetupTests: a test-only HTTP client the application builds a client with" \
@@ -3624,6 +3630,7 @@ expect_failure "CodeRulesTests: printStackTrace" 'printStackTrace' test -Dtest=C
 perl -pi -e 's|    private final Catalog catalog;|  private final Catalog catalog;|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "Spotless: unformatted code" 'spotless' verify -DskipTests
 
+git rm -q src/test/resources/harness-rules.properties && git -c user.name=ci -c user.email=ci@example.com commit -qm "the default levels"
 fi  # rule checks
 
 # The rest of the cycle, as a team meets it: rerunning the harness changes nothing, the Stop hook catches a mistake
@@ -3754,6 +3761,22 @@ elif grep -q "spring.aplication.name is defined by no dependency" baseline.log &
 else fail "baseline: a rerun failed for another reason"; tail -30 baseline.log; fi
 rm -f baseline.log out.log
 git reset -q --hard HEAD~1
+perl -pi -e 's|return catalog|System.out.println(quantity);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
+printf 'package com.acme.shop.orders;\n\nimport org.springframework.scheduling.annotation.EnableScheduling;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\n@EnableScheduling\nclass Jobs {\n    @Scheduled(fixedRate = 60000)\n    void prices() {}\n\n    @Scheduled(cron = "0 0 * * * *")\n    void stock() {}\n}\n' \
+  > src/main/java/com/acme/shop/orders/Jobs.java
+printing=target/harness-warnings/CodeRulesTests.codeLogsInsteadOfPrinting.txt
+if "$MVN" -B test -Dtest=CodeRulesTests,BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 \
+  && grep -q "^CodeRulesTests.codeLogsInsteadOfPrinting: 1 new, which doesn't fail the build" $printing \
+  && [ "$(grep -c '^  Method <com.acme.shop.orders.Orders.total(' $printing)" -eq 1 ] \
+  && grep -q ': 1 new, ' target/harness-warnings/BuildSetupTests.scheduledJobsDontShareOneThread.txt \
+  && git diff --quiet -- src/test/resources/archunit_store; then
+  pass "advice: reports a new violation, not the recorded one, and fails nothing"
+else fail "advice: failed the build, or reported something else"; head -5 $printing; tail -40 out.log; fi
+# From here on, as a team that wants this rule to fail the build.
+git checkout -q -- . && git clean -qfd
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' >> $rules
+git -c user.name=ci -c user.email=ci@example.com commit -qam "no printing"
+base=$(git rev-parse HEAD)
 perl -pi -e 's|return catalog|System.out.println(quantity);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "baseline: a new violation still fails" 'CodeRulesTests' test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false
 

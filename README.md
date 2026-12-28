@@ -2,7 +2,7 @@
 
 **Spring Modulith checks your module boundaries. The team harness runs it as a gate, adds the Spring runtime, null-safety and test rules it doesn't cover, and, if you ask, hooks so coding agents can't get around them.**
 
-Claude Code and Codex skills for **Spring Boot 4 and Java 25**, on Maven or Gradle. The main one, `spring-boot-team-harness`, gives every developer on a team the same agent setup and makes `./mvnw verify` (or `./gradlew build`) fail on the mistakes agents make. It also installs on Spring Boot 3, without the rules that only hold on Boot 4. The others create, migrate, test and review Spring Boot projects.
+Claude Code and Codex skills for **Spring Boot 4 and Java 25**, on Maven or Gradle. The main one, `spring-boot-team-harness`, gives every developer on a team the same agent setup and makes `./mvnw verify` (or `./gradlew build`) check for the mistakes agents make, and fail on the ones that break production. It also installs on Spring Boot 3, without the rules that only hold on Boot 4. The others create, migrate, test and review Spring Boot projects.
 
 Each skill was trialled with and without it, and content that made no difference was cut ([results](#trial-results)).
 
@@ -86,9 +86,9 @@ flowchart LR
 > [!IMPORTANT]
 > Hooks are advisory in both tools. Make both CI checks required on `main`: they are the protection every tool shares.
 
-### What `./mvnw verify` fails on
+### What `./mvnw verify` checks
 
-Every failure message says how to fix it.
+About 20 rules whose mistakes break production fail the build. The rest advise: they report a new violation, and the build passes. A team can move any rule either way. Every message says how to fix it.
 
 | Gate | Checked by | For example |
 | --- | --- | --- |
@@ -140,7 +140,7 @@ The rules come last: a rule added on top of an unfixed bug only records the bug.
 
 - **Prove it before you adopt.** Doubt a finding? `serve.py` opens the report with an Agent panel: click **Prove it** on a card and the agent runs the relevant test in a throwaway worktree and replies with what it printed, for example `retryPending tasks registered = 0` when `@EnableScheduling` is missing.
 - **Green build on day one.** `baseline.py` records existing NullAway, ArchUnit, Spring Modulith, build and configuration violations, and fixed ones drop out. The trade-offs it finds, such as H2 in the tests or email addresses in the logs, become questions for the team instead of failures. Two things still block, because recording them would be unsafe: a credential in the logs, and tests that run in parallel without the locks they need.
-- **The team decides what blocks.** One line in `harness-rules.properties` sets a rule to `error`, `new-only` or `warn`, with the reason beside it. Warnings show in the build output, on the GitHub run's summary page and, with `--guardrails`, at the end of an agent's turn that changed the file. With `--guardrails`, a pull request that lowers a level needs a maintainer's label.
+- **The team decides what blocks.** One line in `harness-rules.properties` sets a rule to `error`, `new-only`, `advice` or `warn`, with the reason beside it. By default about 20 rules whose mistakes break production fail the build, and the rest advise. Advice and warnings show in the build output, on the GitHub run's summary page and, with `--guardrails`, go to the agent whose turn changed the file. With `--guardrails`, a pull request that lowers a level needs a maintainer's label.
 
 The page it draws has these tabs:
 

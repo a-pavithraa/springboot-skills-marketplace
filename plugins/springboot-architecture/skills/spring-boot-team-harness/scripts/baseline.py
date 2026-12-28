@@ -89,8 +89,8 @@ NULL_CHECK = re.compile(r"<nullaway\.version>([^<]+)|nullaway:nullaway:([\w.${}-
                         r"|NullAway:((?:AnnotatedPackages|OnlyNullMarked)\W+[\w.${}-]+)")
 # The levels the team chose, one "<rule>=<level> <reason>" a line. BuildSetupTests fails on a line it can't read.
 RULE_CHOICES = "src/test/resources/harness-rules.properties"
-CHOICE = re.compile(r"([A-Za-z0-9]+\.[A-Za-z0-9-]+)=(error|new-only|warn)(?: .*)?")
-CHOICES_HEADER = """# The team's exceptions to the harness's rules: <rule>=<level> <reason>, with the level error, new-only or warn.
+CHOICE = re.compile(r"([A-Za-z0-9]+\.[A-Za-z0-9-]+)=(error|new-only|advice|warn)(?: .*)?")
+CHOICES_HEADER = """# The team's exceptions to the harness's rules: <rule>=<level> <reason>, with the level error, new-only, advice or warn.
 # A line at warn without a reason is a question the team still has to answer.
 """
 # What a team may mean to keep, and says so with a reason.
@@ -518,7 +518,7 @@ def record_module_violations(project: Path) -> set[str]:
         print("Module boundaries: not checked, since the project has no ModuleBoundariesTests. apply_harness.py --modules adds it")
         return set()
     level = choices(project).get(BOUNDARY_RULE, "new-only")
-    if level != "new-only":
+    if level not in ("new-only", "advice"):
         print(f"Spring Modulith: {BOUNDARY_RULE} is set to {level}, so its violations aren't recorded")
         return set()
     store = project / MODULITH_STORE
@@ -560,10 +560,10 @@ def record_rule_violations(project: Path) -> set[str]:
         # ArchUnit writes this one file with the machine's own line endings.
         index.write_bytes(index.read_bytes().replace(b"\r\n", b"\n"))
     print("ArchUnit: recorded today's violations in src/test/resources/archunit_store")
-    # A rule at warn records nothing, so its report is the only trace of what it found.
+    # A rule at warn records nothing, and one at advice nothing new, so its report is the only trace of what it found.
     for report in sorted((build_folder(project) / "harness-warnings").rglob("*.txt")):
         heading = report.read_text(encoding="utf-8").split("\n", 1)[0]
-        if " to decide on" in heading:
+        if " accepted: " not in heading:
             print(f"Only reported: {heading.partition('. ')[0]}, listed in {report.relative_to(project).as_posix()}")
     problems = {record.stem: len(record.read_text(encoding="utf-8").splitlines())
                 for record in sorted((project / HARNESS_STORE).glob("*.txt"))}

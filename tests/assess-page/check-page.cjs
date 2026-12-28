@@ -125,11 +125,12 @@ function playwright() {
     const impact = () => page.locator('#impact').innerText();
     const before = await impact();
     check(await page.locator('#choices').isHidden(), 'no lines to save while no level is changed');
-    const rule = await page.evaluate(() => Object.keys(LEVELS).find(name => LEVELS[name].found && LEVELS[name].level === 'new-only'
-      && LEVELS[name].default === 'new-only'));
+    const rule = await page.evaluate(() => Object.keys(LEVELS).find(name => LEVELS[name].found && LEVELS[name].level === LEVELS[name].default
+      && ['new-only', 'advice'].includes(LEVELS[name].default)));
     if (rule) {
       const row = page.locator(`tr[data-rule="${rule}"]`), level = row.locator('select');
       await row.evaluate(tr => tr.closest('details').open = true);
+      const usual = await level.inputValue();
       await level.selectOption('error');
       check((await row.locator('.does').innerText()).startsWith('Fails until'), 'at error the row says it fails until fixed');
       check(await impact() !== before && (await impact()).includes('rules set to error'), 'at error the summary counts it as failing');
@@ -141,7 +142,7 @@ function playwright() {
       await page.selectOption('#level-filter', 'open');
       check((await page.locator('#level-edits').innerText()) === '1 change, 1 hidden by the filter', 'a change the filter hides is counted');
       await page.selectOption('#level-filter', '');
-      await level.selectOption('new-only');
+      await level.selectOption(usual);
       check(await impact() === before && await page.locator('#choices').isHidden(), 'the old level brings back the summary');
     }
     const spare = page.locator('input.extra[value="--parallel-tests"]:not([data-on])');

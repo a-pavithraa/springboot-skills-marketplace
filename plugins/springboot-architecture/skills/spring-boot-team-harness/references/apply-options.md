@@ -34,7 +34,7 @@ A first install leaves NullAway out unless `--nullaway` or `null-safety` in `--a
 
 ## Choosing a rule's level
 
-`src/test/resources/harness-rules.properties` holds the team's exceptions, one a line, in the module that has the harness. The first `baseline.py` run creates it when it finds a trade-off to ask about: H2 in the tests, tests without the migrations, a schema of their own for the tests, or email addresses in the logs, each at `warn` without a reason. It writes the line on email addresses wherever `LogLeakCheck` is installed, since only the whole test suite shows whether one is logged. A line the team wrote stays as it is, and a later run changes none. A rule the file doesn't name is `new-only`, but for the ones named below.
+`src/test/resources/harness-rules.properties` holds the team's exceptions, one a line, in the module that has the harness. The first `baseline.py` run creates it when it finds a trade-off to ask about: H2 in the tests, tests without the migrations, a schema of their own for the tests, or email addresses in the logs, each at `warn` without a reason. It writes the line on email addresses wherever `LogLeakCheck` is installed, since only the whole test suite shows whether one is logged. A line the team wrote stays as it is, and a later run changes none. Of the rules the file doesn't name, the ones whose mistakes break production are `new-only`, most are `advice`, and a few have a level of their own, named below. `RuleChoices` lists the `advice` ones under `ADVISED`.
 
 ```properties
 # <rule>=<level> <reason>
@@ -47,16 +47,17 @@ LogLeakCheck.email-address=warn
 |---|---|---|
 | `error` | fail | fail |
 | `new-only` | tolerated | fail |
+| `advice` | tolerated | reported |
 | `warn` | reported | reported |
 
 - The rule is the test class and method a failure names. `LogLeakCheck` has one per kind: `email-address`, `credential`, `bearer-token`, `jwt`.
-- `warn` without a reason is an open question, and every run prints what the rule found. With a reason it prints one line. Ask the user for the reason; don't make one up. Keep credentials and tokens at `error`.
-- Log leaks, the two test-lock rules and `parallelSettingsLiveInOneFile` have no record, so they are `error` unless set to `warn`, and `new-only` is refused.
+- `warn` without a reason is an open question, and every run prints what the rule found. With a reason it prints one line. `advice` takes no such answer: a finding stays until it is fixed or the rule is set to `warn` with a reason. Ask the user for the reason; don't make one up. Keep credentials and tokens at `error`.
+- Log leaks, the two test-lock rules and `parallelSettingsLiveInOneFile` have no record, so they are `error` unless set to `warn`, and `new-only` and `advice` are refused.
 - `CodeRulesTests.transactionsDontReachRemoteCalls` and `messagesWaitForTheCommit` can't tell whether a call really happens or is safe, so they are `warn` unless set to `error`. They have no record either.
 - A line that isn't in this form, or a rule named twice, fails `BuildSetupTests.teamChoicesAreReadable`. A rule nothing here checks prints a warning.
 - `baseline.py` records nothing for a rule at `error` or `warn`. NullAway has no level.
 - The assessment ignores the file: it reports what every rule finds.
-- Warnings are in the test output, and in `target/harness-warnings/`, one file per rule. Gradle hides the output of passing tests, so there each rule's first line follows the test task, and the rest is in `build/harness-warnings/<task>/`; a task Gradle skips as up to date prints nothing. A rule's file changes when its test runs. On GitHub Actions the run's summary page lists them and each undecided rule is an annotation, with no change to the workflow. With `--guardrails`, the Stop hook gives the agent the undecided ones in files the session changed, once each, to fix or to answer; they never fail a build.
+- Warnings are in the test output, and in `target/harness-warnings/`, one file per rule. Gradle hides the output of passing tests, so there each rule's first line follows the test task, and the rest is in `build/harness-warnings/<task>/`; a task Gradle skips as up to date prints nothing. A rule's file changes when its test runs. On GitHub Actions the run's summary page lists them and each rule without a reason is an annotation, with no change to the workflow. With `--guardrails`, the Stop hook gives the agent the ones without a reason in files the session changed, once each, to fix or to answer; they never fail a build.
 - With `--guardrails`, agents can't edit the file, and a pull request that lowers a level needs the `harness-rule-change` label. Without it, only the diff shows the change.
 - A rule test the team edited before this file existed ignores it. The installer names each one.
 

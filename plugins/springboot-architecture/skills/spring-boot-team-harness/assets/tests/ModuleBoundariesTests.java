@@ -62,7 +62,8 @@ class ModuleBoundariesTests {
     void modulesRespectTheirBoundaries() throws IOException {
         var violations = violations(modules());
         RuleChoices.Level level = RuleChoices.level(RULE);
-        if (level == RuleChoices.Level.NEW_ONLY && Boolean.getBoolean("modulith.store.record") && Files.notExists(STORE)) {
+        if ((level == RuleChoices.Level.NEW_ONLY || level == RuleChoices.Level.ADVICE)
+                && Boolean.getBoolean("modulith.store.record") && Files.notExists(STORE)) {
             write(violations.keySet());
             return;
         }
@@ -80,10 +81,14 @@ class ModuleBoundariesTests {
                     .filter(violation -> recorded.stream().noneMatch(entry -> Key.covers(entry, violation.getKey())))
                     .map(Map.Entry::getValue)
                     .toList();
-            assertThat(unrecorded)
-                    .as("%d module-boundary violations are new (%d older ones are recorded in %s)%s",
-                            unrecorded.size(), stillPresent.size(), STORE_PATH, cycleAdvice(unrecorded))
-                    .isEmpty();
+            if (level == RuleChoices.Level.ADVICE) {
+                RuleChoices.warn(RULE, unrecorded);
+            } else {
+                assertThat(unrecorded)
+                        .as("%d module-boundary violations are new (%d older ones are recorded in %s)%s",
+                                unrecorded.size(), stillPresent.size(), STORE_PATH, cycleAdvice(unrecorded))
+                        .isEmpty();
+            }
         }
         // Last, so a run that fails leaves the record alone: undoing the change then passes again.
         if (!stillPresent.equals(before)) {

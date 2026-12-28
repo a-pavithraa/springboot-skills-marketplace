@@ -64,6 +64,25 @@ class RuleIdTests(unittest.TestCase):
                          re.findall(r'if \(rule == "([^"]+)"\) return 1', check))
         self.assertEqual(sorted(re.findall(r'if \(rule == "([^"]+)"\) return 1', check)), sorted(assess.REPORTED))
 
+    def test_each_rule_has_one_default(self):
+        java = (HARNESS / "assets/tests/RuleChoices.java").read_text(encoding="utf-8")
+        known = set(KNOWN.read_text(encoding="utf-8").split())
+        self.assertLessEqual(assess.ADVISED, known, "RuleChoices advises on a rule that doesn't exist")
+        self.assertEqual([], [rule for rule in assess.ADVISED if java.count(f'"{rule}"') > 1], "in two of the sets")
+        self.assertEqual({"advice"}, {assess.default_level(rule) for rule in assess.ADVISED})
+
+    def test_what_breaks_production_fails_the_build(self):
+        """Moving a rule out of this list is a decision, not a side effect."""
+        self.assertEqual({
+            "asyncAndSchedulingAreSwitchedOn", "asyncListenersWaitForTheCommit", "controllersDontExposeEntities",
+            "enumColumnsAreStoredByName", "everyBootKeyIsDefinedAndCurrent", "flywayMigrationsRun",
+            "httpClientsComeFromTheBuilder", "modulesRespectTheirBoundaries", "proxiedMethodsAreNotCalledFromTheirOwnClass",
+            "proxiedMethodsCanBeIntercepted", "recordsKeepSecretsOutOfToString", "requestBodiesAreValidated",
+            "resilienceAnnotationsAreSwitchedOn", "scheduledJobsRunOnOneInstanceAtATime", "schemaComesFromMigrations",
+            "shippedConfigKeepsActuatorPrivate", "transactionsDontWaitOnRemoteCalls",
+            "transactionsNameTheirManagerWithSeveralDataSources"},
+            {rule.split(".")[1] for rule in KNOWN.read_text(encoding="utf-8").split() if assess.default_level(rule) == "new-only"})
+
     def test_java_python_and_the_ci_check_read_a_line_the_same_way(self):
         java = (HARNESS / "assets/tests/RuleChoices.java").read_text(encoding="utf-8")
         check = (HARNESS / "assets/project/.github/harness/check-protected.sh").read_text(encoding="utf-8")
@@ -71,7 +90,7 @@ class RuleIdTests(unittest.TestCase):
                    "Python": baseline.CHOICE.pattern,
                    "CI": re.search(r"line !~ /\^(.+)\$/\)", check)[1]}
         for line, readable in {"A.b=warn": True, "A.b=warn a reason=x": True, "A.b=warn ": True, "A.e-mail=error": True,
-                               "A.b=new-only": True, "A.b:warn": False, "A.b = warn": False, "A.b=warn\treason": False,
+                               "A.b=new-only": True, "A.b=advice why": True, "A.b:warn": False, "A.b = warn": False, "A.b=warn\treason": False,
                                " A.b=warn": False, "A.b=off": False, "A.b=Warn": False, "A=warn": False, "A.b": False,
                                "A.\\u0062=warn": False, "A.b=warning": False}.items():
             for reader, pattern in readers.items():

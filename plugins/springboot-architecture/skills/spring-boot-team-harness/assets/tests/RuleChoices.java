@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -33,10 +34,11 @@ import java.util.stream.Stream;
  */
 final class RuleChoices {
 
-    /** Whether a rule fails on everything, on what its record doesn't hold, or only reports. */
+    /** Whether a rule fails on everything, fails on what its record doesn't hold, reports only that, or reports everything. */
     enum Level {
         ERROR,
         NEW_ONLY,
+        ADVICE,
         WARN
     }
 
@@ -45,7 +47,7 @@ final class RuleChoices {
     private static final Path FILE = Path.of("src/test/resources/harness-rules.properties");
 
     /** Stricter than a properties file, so that this, baseline.py and the check in CI read each line the same way. */
-    private static final Pattern LINE = Pattern.compile("([A-Za-z0-9]+\\.[A-Za-z0-9-]+)=(error|new-only|warn)(?: (.*))?");
+    private static final Pattern LINE = Pattern.compile("([A-Za-z0-9]+\\.[A-Za-z0-9-]+)=(error|new-only|advice|warn)(?: (.*))?");
 
     /** A recorded race is still a race, and a recorded leak still leaks: these fail on everything unless set to warn. */
     private static final Set<String> NEVER_RECORDED = Set.of(
@@ -61,6 +63,58 @@ final class RuleChoices {
     private static final Set<String> REPORTED =
             Set.of("CodeRulesTests.messagesWaitForTheCommit", "CodeRulesTests.transactionsDontReachRemoteCalls");
 
+    /**
+     * Sound rules whose violations rarely break production, or that a project can have good reasons to break. New ones go to
+     * the developer and the agent, who fix them or say why not, and never fail the build unless the team wants that.
+     */
+    private static final Set<String> ADVISED = Set.of(
+            "BuildSetupTests.bootDependenciesAreNotTestOnly",
+            "BuildSetupTests.completedEventPublicationsAreRemoved",
+            "BuildSetupTests.scheduledJobsDontShareOneThread",
+            "BuildSetupTests.testsRunInTheBuild",
+            "BuildSetupTests.testsRunOnTheProductionDatabase",
+            "BuildSetupTests.testsRunTheMigrations",
+            "CodeRulesTests.beansHaveAConstructorSpringCanChoose",
+            "CodeRulesTests.beansKeepNoCountersOrFlags",
+            "CodeRulesTests.catchAllHandlersKeepTheExceptionServerSide",
+            "CodeRulesTests.codeLogsInsteadOfPrinting",
+            "CodeRulesTests.controllerTestsGoThroughSpringMvc",
+            "CodeRulesTests.controllersDontStartTransactions",
+            "CodeRulesTests.controllersDontUseRepositories",
+            "CodeRulesTests.dependenciesAreInjectedThroughConstructors",
+            "CodeRulesTests.exceptionHandlersLiveInControllerAdvice",
+            "CodeRulesTests.exceptionsGoToTheLogger",
+            "CodeRulesTests.integrationTestsCleanUpInsteadOfRollingBack",
+            "CodeRulesTests.jsonUsesJackson3",
+            "CodeRulesTests.manyToManyAssociationsAreSets",
+            "CodeRulesTests.nullnessUsesJSpecify",
+            "CodeRulesTests.oldCodeIsDeletedNotDeprecated",
+            "CodeRulesTests.servicesDontUseHttpTypes",
+            "CodeRulesTests.springBootTestsShareOneConfiguration",
+            "CodeRulesTests.springTestsTakeContainersFromTheContext",
+            "CodeRulesTests.testsAreNotDisabled",
+            "CodeRulesTests.testsLeaveTheContextClean",
+            "CodeRulesTests.testsUseJUnit5",
+            "CodeRulesTests.testsWaitForWhatTheyNeed",
+            "CodeRulesTests.testsWaitWithADeadline",
+            "CodeRulesTests.timeComesFromAClock",
+            "CodeRulesTests.toOneAssociationsAreLazy",
+            "CodeRulesTests.unitTestsRunTheirOwnModulesServices",
+            "CodeRulesTests.webSlicesUseTheAppsSecurity",
+            "CodeRulesTests.webTestsLoadOnlyTheWebLayer",
+            "ConfigurationKeysTests.shippedConfigHasNoStandInDefaults",
+            "DesignRulesTests.beansDoMoreThanPassCallsOn",
+            "DesignRulesTests.domainDependsOnNothingOuter",
+            "DesignRulesTests.innerLayersDontDependOnTheWebLayer",
+            "DesignRulesTests.parameterListsStayShort",
+            "DesignRulesTests.threadsComeFromTheExecutor",
+            "DesignRulesTests.vendorSdksLiveInOneModule",
+            "UnusedCodeTests.columnsAreFilled",
+            "UnusedCodeTests.flagsAreChecked",
+            "UnusedCodeTests.productionMethodsAreNotThereOnlyForTests",
+            "UnusedCodeTests.settingsAreRead",
+            "UnusedCodeTests.statusesAreReached");
+
     private static final Path STORE = Path.of("src/test/resources/harness_store");
 
     private static final boolean RECORDING = Boolean.getBoolean("harness.store.record");
@@ -69,7 +123,7 @@ final class RuleChoices {
 
     private static final Map<String, Choice> CHOICES = read();
 
-    /** One file per rule at warn that found something, for whoever doesn't see the output of a passing test. */
+    /** One file per rule at advice or warn that found something, for whoever doesn't see the output of a passing test. */
     private static final Path WARNINGS = Path.of(System.getProperty("harness.warnings", "target/harness-warnings"));
 
     private static final Map<String, List<String>> WARNED = new HashMap<>();
@@ -77,10 +131,10 @@ final class RuleChoices {
     private static final int MOST_IN_THE_SUMMARY = 50;
 
     static {
-        // A rule the team took off warn no longer reports, so its last file would stay. A mistake says nothing about levels.
+        // A rule that no longer reports would leave its last file. A mistake says nothing about levels.
         File[] reported = WARNINGS.toFile().listFiles();
         for (File file : reported == null ? new File[0] : reported) {
-            if (MISTAKES.isEmpty() && !warns(file.getName().replaceFirst("\\.txt$", ""))) {
+            if (MISTAKES.isEmpty() && level(file.getName().replaceFirst("\\.txt$", "")).compareTo(Level.ADVICE) < 0) {
                 file.delete();
             }
         }
@@ -100,15 +154,16 @@ final class RuleChoices {
             String place = "harness-rules.properties, line " + (i + 1) + ": ";
             Matcher choice = LINE.matcher(line);
             if (!choice.matches()) {
-                MISTAKES.add(place + "write <rule>=<level> <reason>, with the level error, new-only or warn and no other "
+                MISTAKES.add(place + "write <rule>=<level> <reason>, with the level error, new-only, advice or warn and no other "
                         + "spaces before the reason: " + line);
                 continue;
             }
             String rule = choice.group(1);
-            Level level = Level.valueOf(choice.group(2).toUpperCase().replace('-', '_'));
+            Level level = Level.valueOf(choice.group(2).toUpperCase(Locale.ROOT).replace('-', '_'));
             String reason = choice.group(3) == null ? "" : choice.group(3).strip();
-            if (level == Level.NEW_ONLY && (NEVER_RECORDED.contains(rule) || REPORTED.contains(rule))) {
-                MISTAKES.add(place + rule + " has no record of older problems, so new-only can't work. Set it to error or warn");
+            if ((level == Level.NEW_ONLY || level == Level.ADVICE) && (NEVER_RECORDED.contains(rule) || REPORTED.contains(rule))) {
+                MISTAKES.add(place + rule + " has no record of older problems, so " + choice.group(2)
+                        + " can't work. Set it to error or warn");
             } else if (choices.putIfAbsent(rule, new Choice(level, reason)) != null) {
                 MISTAKES.add(place + rule + " is already set above. Keep one line");
             }
@@ -157,7 +212,10 @@ final class RuleChoices {
         if (CHOICES.containsKey(rule)) {
             return CHOICES.get(rule).level();
         }
-        return REPORTED.contains(rule) ? Level.WARN : NEVER_RECORDED.contains(rule) ? Level.ERROR : Level.NEW_ONLY;
+        return REPORTED.contains(rule) ? Level.WARN
+                : NEVER_RECORDED.contains(rule) ? Level.ERROR
+                : ADVISED.contains(rule) ? Level.ADVICE
+                : Level.NEW_ONLY;
     }
 
     /** Whether the team only wants to hear of it. While the file has a mistake in it, nothing is let through. */
@@ -166,7 +224,7 @@ final class RuleChoices {
     }
 
     /**
-     * Reports what a rule at warn found: one line when the team gave its reason, everything while it is undecided. Call it
+     * Reports what a rule at advice or warn found: one line when the team gave its reason for warn, else everything. Call it
      * on a clean result too, which removes the file an earlier run left. A test can check one rule twice.
      */
     static synchronized void warn(String rule, Collection<String> problems) {
@@ -192,12 +250,14 @@ final class RuleChoices {
 
     /** What to decide or what was accepted, then each problem while it is undecided. */
     private static List<String> report(String rule, Collection<String> problems) {
+        boolean advice = level(rule) == Level.ADVICE;
         String reason = CHOICES.containsKey(rule) ? CHOICES.get(rule).reason() : "";
-        if (!reason.isEmpty()) {
+        if (!advice && !reason.isEmpty()) {
             return List.of(rule + ": " + problems.size() + " accepted: " + reason);
         }
         List<String> report = new ArrayList<>();
-        report.add(rule + ": " + problems.size() + " to decide on. Fix them, or accept them with "
+        report.add(advice ? rule + ": " + problems.size() + " new, which doesn't fail the build. Fix each, or say why it doesn't apply"
+                : rule + ": " + problems.size() + " to decide on. Fix them, or accept them with "
                 + (CHOICES.containsKey(rule) ? "a reason on its line" : "the line " + rule + "=warn <reason>") + " in " + FILE.getFileName());
         problems.stream().flatMap(String::lines).forEach(line -> report.add("  " + line));
         return report;
@@ -223,27 +283,33 @@ final class RuleChoices {
         System.out.println("[WARNING] harness: " + warning);
     }
 
-    /** The ArchUnit rule as the team wants it: failing on everything, on what isn't recorded, or never. */
+    /** The ArchUnit rule as the team wants it. */
     static ArchRule chosen(String rule, ArchRule archRule) {
         Level level = level(rule);
         return level == Level.NEW_ONLY && !NEVER_RECORDED.contains(rule)
                 ? HarnessSupport.frozenIfRecorded(archRule)
-                : new Unfrozen(rule, level, archRule);
+                : new AtLevel(rule, level, archRule);
     }
 
-    /** A rule at error or warn: its record tolerates nothing, but what is fixed still drops out of it. */
-    private record Unfrozen(String id, Level level, ArchRule rule) implements ArchRule {
+    /**
+     * A rule at error or warn, whose record tolerates nothing, though what is fixed still drops out of it; or one at advice,
+     * which reports what its record doesn't hold.
+     */
+    private record AtLevel(String id, Level level, ArchRule rule) implements ArchRule {
 
         @Override
         public void check(JavaClasses classes) {
             boolean recording = RECORDING || Boolean.getBoolean("archunit.freeze.store.default.allowStoreCreation");
-            ArchRule recorded = recording ? rule : HarnessSupport.frozenIfRecorded(rule);
-            if (recorded != rule) {
-                recorded.evaluate(classes);
+            ArchRule checked = level == Level.ADVICE ? HarnessSupport.frozenIfRecorded(rule) : rule;
+            if (level != Level.ADVICE && !recording) {
+                ArchRule recorded = HarnessSupport.frozenIfRecorded(rule);
+                if (recorded != rule) {
+                    recorded.evaluate(classes);
+                }
             }
             try {
-                rule.check(classes);
-                if (level == Level.WARN) {
+                checked.check(classes);
+                if (level != Level.ERROR) {
                     warn(id, List.of());
                 }
             } catch (AssertionError violated) {
@@ -257,17 +323,17 @@ final class RuleChoices {
 
         @Override
         public ArchRule because(String reason) {
-            return new Unfrozen(id, level, rule.because(reason));
+            return new AtLevel(id, level, rule.because(reason));
         }
 
         @Override
         public ArchRule allowEmptyShould(boolean allowed) {
-            return new Unfrozen(id, level, rule.allowEmptyShould(allowed));
+            return new AtLevel(id, level, rule.allowEmptyShould(allowed));
         }
 
         @Override
         public ArchRule as(String description) {
-            return new Unfrozen(id, level, rule.as(description));
+            return new AtLevel(id, level, rule.as(description));
         }
 
         @Override
@@ -294,14 +360,14 @@ final class RuleChoices {
     }
 
     /**
-     * The messages of the problems that fail the build: at new-only, those the rule's record doesn't hold. Call it on a
-     * clean result too: a problem that is fixed and comes back is new, whatever the level was when it was fixed. Two
-     * problems with one key need two lines in the record.
+     * The messages of the problems that fail the build: at new-only, those the rule's record doesn't hold, which at advice
+     * are reported instead. Call it on a clean result too: a problem that is fixed and comes back is new, whatever the level
+     * was when it was fixed. Two problems with one key need two lines in the record.
      */
     static List<String> unrecorded(String rule, List<Problem> problems) throws IOException {
         Level level = level(rule);
         Path record = STORE.resolve(rule + ".txt");
-        if (level == Level.NEW_ONLY && RECORDING && Files.notExists(record)) {
+        if ((level == Level.NEW_ONLY || level == Level.ADVICE) && RECORDING && Files.notExists(record)) {
             write(record, problems.stream().map(Problem::key).toList());
             return List.of();
         }
@@ -326,7 +392,7 @@ final class RuleChoices {
         if (level == Level.ERROR) {
             return messages;
         }
-        warn(rule, messages);
+        warn(rule, level == Level.ADVICE ? unrecorded : messages);
         return List.of();
     }
 
