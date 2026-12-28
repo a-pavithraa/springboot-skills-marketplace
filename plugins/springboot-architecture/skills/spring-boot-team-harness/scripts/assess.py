@@ -4243,9 +4243,9 @@ def setup_problems(report: dict, setup: object) -> list[str]:
     parts, steps = (setup.get("parts"), setup.get("steps")) if isinstance(setup, dict) else (None, None)
     extras = {flag.removeprefix("--") for flag, *_ in EXTRAS}
     if not (isinstance(parts, dict) and set(INSTALLABLE) <= set(parts) <= {*INSTALLABLE, *extras}
-            and all(said(entry, "why") and entry.get("when") in SETUP_WHEN for entry in parts.values())
+            and all(said(entry, "why", "when") and entry["when"] in SETUP_WHEN for entry in parts.values())
             and isinstance(steps, list) and 1 <= len(steps) <= 4
-            and all(said(step, "title", "change", "done") for step in steps)):
+            and all(said(step, "title", "change", "done") and ("next" not in step or said(step, "next")) for step in steps)):
         return [f"setup: write parts, with when ({', '.join(SETUP_WHEN)}) and why for each of {', '.join(INSTALLABLE)}, "
                 f"and for {', '.join(sorted(extras))} if you like; and one to four steps, each with title, change, done "
                 "and, if something must be true before the next one, next"]
@@ -4254,7 +4254,9 @@ def setup_problems(report: dict, setup: object) -> list[str]:
     now = [part for part in parts if parts[part]["when"] == "now"]
     return [f"setup: {part} now: the harness needs Spring Boot 4" for part in now if on_boot3(report)] or [
         f"setup: {part} now: this run didn't check it, so nothing shows what it would find" for part in now
-        if part in parts_not_checked(report)]
+        if part in parts_not_checked(report)] + [
+        f"setup: {part} now: it needs {'tests' if part == 'parallel-tests' else 'a part'} installed now" for part in now
+        if part in extras and not ({"tests"} if part == "parallel-tests" else set(INSTALLABLE)) & set(now)]
 
 
 def violations(count: int) -> str:
@@ -4739,9 +4741,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             unassessed.append((area, effect(area, 0, 0, False, built=built)))
         # The observability pack changes what the app does at runtime, so the team opts into it. NullAway is ticked
         # only where it ran: asked for, the installer adds it even where the JDK can't compile with it.
-        unticked = (area == "observability" and not report.get("observability_installed")
-                    or area == "null-safety" and without_nullaway(report) or area == "modules" and without_modules(report)
-                    or setup["parts"].get(area, {"when": "now"})["when"] != "now")
+        unticked = (setup["parts"][area]["when"] != "now" if area in setup["parts"] else
+                    area == "observability" and not report.get("observability_installed")
+                    or area == "null-safety" and without_nullaway(report) or area == "modules" and without_modules(report))
         box = ("" if dual_build or area == "comments" else
                f'<input type="checkbox" class="area" value="{area}"'
                f'{"" if unticked else " checked"}'

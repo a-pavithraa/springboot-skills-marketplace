@@ -2920,6 +2920,8 @@ class FoundProblemTests(unittest.TestCase):
         self.assertEqual(2, steps.count("<li>"))
         self.assertIn("Move <code>now()</code> out", steps)
         self.assertIn("The agent recommends installing Determinism and Agent hooks and their CI check now, in 2 steps.", page)
+        self.assertIn('class="area" value="observability" checked', self.page(
+            {**self.conclusions([]), "setup": self.setup_of(1, observability=("now", "Agents read its traces."))}))
         nothing = self.page({**self.conclusions([]), "setup": self.setup_of(1)})
         self.assertNotRegex(nothing, 'class="area" value="[a-z-]+" checked')
         self.assertIn("The agent recommends installing nothing yet, and 1 step.", nothing)
@@ -2947,10 +2949,16 @@ class FoundProblemTests(unittest.TestCase):
         self.assertIn("setup: modules now: the harness needs Spring Boot 4", said(good, boot_version="3.5.1"))
         self.assertEqual("", said(self.setup_of(1), boot_version="3.5.1"), "install nothing yet is a plan")
         self.assertIn("setup: the harness is installed already", said(good, harnessed=True))
+        # The page has no command for these.
+        self.assertIn("setup: guardrails now: it needs a part installed now", said(self.setup_of(1, guardrails=("now", "x"))))
+        parallel = {"parallel-tests": ("now", "x"), "design": ("now", "x")}
+        self.assertIn("setup: parallel-tests now: it needs tests installed now", said(self.setup_of(1, **parallel)))
+        self.assertEqual("", said(self.setup_of(1, **parallel, tests=("now", "x"))))
         for broken in ([], {"parts": good["parts"], "steps": []}, self.setup_of(1, speed=("no", "x")),
                        self.setup_of(1, tests=("soon", "x")), self.setup_of(1, tests=("no", " ")),
                        {"parts": {"tests": {"when": "no", "why": "x"}}, "steps": good["steps"]},
-                       {**good, "steps": [{"title": "a", "change": "b"}]}):
+                       {**good, "steps": [{"title": "a", "change": "b"}]}, self.setup_of(1, tests=([], "x")),
+                       {**good, "steps": [{**good["steps"][0], "next": True}]}):
             self.assertIn("setup: write", said(broken))
 
     def test_two_bugs_in_one_file_are_counted_labelled_and_handed_over_whatever_their_order(self):
