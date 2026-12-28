@@ -2665,10 +2665,13 @@ elif "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=fals
   pass "upgrade: a rule whose reason was reworded keeps its record"
 else fail "upgrade: rewording a rule's reason dropped its record"; tail -40 out.log; fi
 dirty NewDirtyTests
-if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false -Dharness.productionOnly=true > out.log 2>&1 \
-    && [ "$(cat src/test/resources/archunit_store/* | cksum)" = "$recorded" ]; then
-  pass "end of turn: with only production code changed, rules on the tests wait and keep their record"
-else fail "end of turn: a rule on the tests ran or lost its record"; tail -40 out.log; fi
+# Also for a team that forbids changes to the store, or has ArchUnit record everything again.
+for setting in store.default.allowStoreUpdate=true store.default.allowStoreUpdate=false refreeze=true; do
+  if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false -Dharness.productionOnly=true \
+      -Darchunit.freeze.$setting > out.log 2>&1 && [ "$(cat src/test/resources/archunit_store/* | cksum)" = "$recorded" ]; then
+    pass "end of turn: with only production code changed, rules on the tests wait and keep their record ($setting)"
+  else fail "end of turn: a rule on the tests ran or lost its record ($setting)"; tail -40 out.log; fi
+done
 printf 'package com.acme.shop.orders;\n\nclass NewMapper {\n    void write(com.fasterxml.jackson.databind.ObjectMapper mapper) {}\n}\n' \
   > src/main/java/com/acme/shop/orders/NewMapper.java
 if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false -Dharness.productionOnly=true > out.log 2>&1; then

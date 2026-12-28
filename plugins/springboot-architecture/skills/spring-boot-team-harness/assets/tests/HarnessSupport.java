@@ -62,8 +62,8 @@ final class HarnessSupport {
     static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
 
     /**
-     * The Stop hook's run while a session has changed only production code. It reads no test classes, so it leaves every
-     * record as it is: a recorded violation in a test would look fixed.
+     * The Stop hook's run while a session has changed only production code. It reads no test classes, so it drops
+     * nothing from a record: a recorded violation in a test would look fixed.
      */
     static final boolean PRODUCTION_ONLY = Boolean.getBoolean("harness.productionOnly");
 
@@ -169,9 +169,16 @@ final class HarnessSupport {
     }
 
     /** Reads and updates a rule's record under the description it was recorded with. */
-    private record StoredAs(String description, ViolationStore store, List<String> before) implements ViolationStore {
+    private static final class StoredAs implements ViolationStore {
+        private final String description;
+
+        private final ViolationStore store = new TextFileBasedViolationStore();
+
+        /** Null until ArchUnit reads the record. */
+        private List<String> recorded;
+
         StoredAs(String description) {
-            this(description, new TextFileBasedViolationStore(), new ArrayList<>());
+            this.description = description;
         }
 
         @Override
@@ -187,19 +194,27 @@ final class HarnessSupport {
         /** ArchUnit saves what it still finds. A run without the test classes only adds to the record, and drops nothing. */
         @Override
         public void save(ArchRule rule, List<String> violations) {
-            List<String> kept = new ArrayList<>(violations);
-            if (PRODUCTION_ONLY) {
-                before.forEach(kept::remove);
-                kept.addAll(0, before);
+            if (!PRODUCTION_ONLY) {
+                store.save(rule.as(description), violations);
+                return;
             }
-            store.save(rule.as(description), kept);
+            // Not read first: ArchUnit is told to record everything again, which takes the test classes.
+            if (recorded == null) {
+                return;
+            }
+            List<String> kept = new ArrayList<>(violations);
+            recorded.forEach(kept::remove);
+            kept.addAll(0, recorded);
+            // A team can forbid writing to the store.
+            if (!kept.equals(store.getViolations(rule.as(description)))) {
+                store.save(rule.as(description), kept);
+            }
         }
 
         @Override
         public List<String> getViolations(ArchRule rule) {
-            List<String> recorded = store.getViolations(rule.as(description));
+            recorded = store.getViolations(rule.as(description));
             List<String> known = withCommitted(recordOf(description), recorded);
-            before.addAll(recorded);
             if (known.size() > recorded.size()) {
                 // ArchUnit saves again when one of them is gone.
                 store.save(rule.as(description), known);
