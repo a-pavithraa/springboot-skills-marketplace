@@ -19,8 +19,8 @@ already fails:
   with no file yet.
 - Spring Modulith: when the project has ModuleBoundariesTests, it runs once in record mode and writes today's
   module-boundary violations to src/test/resources/modulith_store, one per line. Each is keyed by what it is, not
-  where: a cycle by its modules, a disallowed dependency by its two modules, an internal-type access by caller and
-  callee. New violations fail; a fixed one drops out the next time the test runs. Without the record, every
+  where: a dependency on a cycle, or a disallowed one, by its two modules, an internal-type access by caller and
+  callee. New violations fail; a fixed one drops out the next time the test passes. Without the record, every
   violation fails. A rerun adds nothing to the record: a violation that is new since then fails it.
 
 A run that stops leaves the records as they were. The first one that finishes also puts the trade-offs it finds, such as

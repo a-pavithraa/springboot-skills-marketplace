@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -39,7 +40,7 @@ import org.springframework.modulith.core.NamedInterface;
  * interfaces that publish a module's layers instead of a capability.
  *
  * <p>Violations recorded in {@code src/test/resources/modulith_store} are older than the harness and tolerated. Only
- * the harness's baseline.py writes that record, once; a fixed violation drops out of it on the next run of this test.
+ * the harness's baseline.py writes that record, once; a fixed violation drops out of it on the next run that passes.
  * Without the record, every violation fails.
  */
 // Alone: while modules() has its property set, another test's ApplicationModules would take the named modules too.
@@ -66,27 +67,27 @@ class ModuleBoundariesTests {
             return;
         }
         Set<String> recorded = Files.exists(STORE) ? Set.copyOf(Files.readAllLines(STORE)) : Set.of();
-        var stillPresent = new TreeSet<>(recorded);
-        stillPresent.retainAll(violations.keySet());
+        var stillPresent = recorded.stream()
+                .filter(entry -> violations.keySet().stream().anyMatch(key -> Key.covers(entry, key)))
+                .collect(Collectors.toSet());
+        if (level == RuleChoices.Level.WARN) {
+            RuleChoices.warn(RULE, violations.values());
+        } else if (level == RuleChoices.Level.ERROR) {
+            assertThat(violations.values()).as("module-boundary violations%s", cycleAdvice(violations.values())).isEmpty();
+        } else {
+            var unrecorded = violations.entrySet().stream()
+                    .filter(violation -> recorded.stream().noneMatch(entry -> Key.covers(entry, violation.getKey())))
+                    .map(Map.Entry::getValue)
+                    .toList();
+            assertThat(unrecorded)
+                    .as("%d module-boundary violations are new (%d older ones are recorded in %s)%s",
+                            unrecorded.size(), stillPresent.size(), STORE_PATH, cycleAdvice(unrecorded))
+                    .isEmpty();
+        }
+        // Last, so a run that fails leaves the record alone: undoing the change then passes again.
         if (stillPresent.size() < recorded.size()) {
             write(stillPresent);
         }
-        if (level == RuleChoices.Level.WARN) {
-            RuleChoices.warn(RULE, violations.values());
-            return;
-        }
-        if (level == RuleChoices.Level.ERROR) {
-            assertThat(violations.values()).as("module-boundary violations%s", cycleAdvice(violations.values())).isEmpty();
-            return;
-        }
-        var unrecorded = violations.entrySet().stream()
-                .filter(violation -> !recorded.contains(violation.getKey()))
-                .map(Map.Entry::getValue)
-                .toList();
-        assertThat(unrecorded)
-                .as("%d module-boundary violations are new (%d older ones are recorded in %s)%s",
-                        unrecorded.size(), stillPresent.size(), STORE_PATH, cycleAdvice(unrecorded))
-                .isEmpty();
     }
 
     private static ApplicationModules modules() {
@@ -147,13 +148,73 @@ class ModuleBoundariesTests {
      */
     private static Map<String, String> violations(ApplicationModules modules) {
         var found = new LinkedHashMap<String, String>();
-        modules.detectViolations().getMessages().forEach(message -> found.putIfAbsent(Key.of(message), message));
+        var messages = modules.detectViolations().getMessages();
+        messages.stream().filter(message -> !message.startsWith(CYCLE)).forEach(message -> found.putIfAbsent(Key.of(message), message));
+        if (messages.stream().anyMatch(message -> message.startsWith(CYCLE))) {
+            modules.getRootPackages().forEach(root -> found.putAll(dependenciesOnCycles(modules, root)));
+        }
         internalTypesInPublicConstructors(modules).forEach(leak -> found.putIfAbsent("leak|" + leak, leak));
         unusedAllowedDependencies(modules).forEach((key, message) -> found.putIfAbsent(key, message));
         openModulesThatAreNotAKernel(modules).forEach((key, message) -> found.putIfAbsent(key, message));
         namedInterfacesThatExposeLayers(modules).forEach((key, message) -> found.putIfAbsent(key, message));
         return found;
     }
+
+    /**
+     * Each dependency on a cycle, not each cycle: ArchUnit stops at 100 of them, so in a tangled codebase one
+     * dependency less would show cycles it left out before. Like Spring Modulith's own check, it takes each root
+     * package by itself and leaves out open modules.
+     */
+    private static Map<String, String> dependenciesOnCycles(ApplicationModules modules, JavaPackage root) {
+        var moduleOf = new LinkedHashMap<JavaClass, String>();
+        // A root package lists only the classes directly in it.
+        Stream.concat(root.stream(), modules.stream().flatMap(module -> module.getBasePackage().stream()))
+                .distinct()
+                .filter(type -> (type.getPackageName() + ".").startsWith(root.getName() + "."))
+                .forEach(type -> modules.getModuleByType(type)
+                        .filter(module -> !module.isOpen())
+                        .ifPresent(module -> moduleOf.put(type, module.getIdentifier().toString())));
+        var uses = new TreeMap<String, Map<String, Set<String>>>();
+        moduleOf.forEach((type, from) -> type.getDirectDependenciesFromSelf().forEach(dependency -> {
+            var to = moduleOf.get(dependency.getTargetClass());
+            if (to != null && !to.equals(from)) {
+                uses.computeIfAbsent(from, name -> new TreeMap<>()).computeIfAbsent(to, name -> new TreeSet<>())
+                        .add(dependency.getDescription());
+            }
+        }));
+        var found = new TreeMap<String, String>();
+        uses.forEach((from, targets) -> targets.forEach((to, places) -> {
+            var back = path(uses, to, from);
+            if (!back.isEmpty()) {
+                found.put("cycle|" + from + "|" + to, "%s module '%s' depends on '%s', which leads back: %s -> %s. %d uses, such as:%n  %s"
+                        .formatted(CYCLE, from, to, from, String.join(" -> ", back), places.size(),
+                                places.stream().limit(MAX_USES_SHOWN).collect(Collectors.joining("%n  ".formatted()))));
+            }
+        }));
+        return found;
+    }
+
+    /** The shortest way from one module to another, both included; empty when there is none. */
+    private static List<String> path(Map<String, Map<String, Set<String>>> uses, String from, String to) {
+        var cameFrom = new LinkedHashMap<String, String>(Map.of(from, from));
+        var queue = new ArrayDeque<String>(List.of(from));
+        while (!queue.isEmpty() && !cameFrom.containsKey(to)) {
+            var at = queue.remove();
+            uses.getOrDefault(at, Map.of()).keySet().stream()
+                    .filter(next -> cameFrom.putIfAbsent(next, at) == null)
+                    .forEach(queue::add);
+        }
+        if (!cameFrom.containsKey(to)) {
+            return List.of();
+        }
+        var path = new ArrayDeque<String>(List.of(to));
+        while (!path.getFirst().equals(from)) {
+            path.addFirst(cameFrom.get(path.getFirst()));
+        }
+        return List.copyOf(path);
+    }
+
+    private static final int MAX_USES_SHOWN = 5;
 
     private static final String CYCLE = "Cycle detected:";
 
@@ -369,22 +430,21 @@ class ModuleBoundariesTests {
 
     /**
      * What a violation is, without where it is: a comment added above a recorded violation must not make it new.
-     * A cycle is keyed by the modules in it, so another call along a recorded cycle passes while a new cycle, or a
-     * module joining one, fails. A dependency that {@code allowedDependencies} leaves out is keyed by the two modules.
+     * A dependency on a cycle, or one that {@code allowedDependencies} leaves out, is keyed by its two modules, so
+     * another call along a recorded one passes.
      */
     static final class Key {
 
         private static final Pattern LOCATION = Pattern.compile(" in \\([^()]+\\.(?:java|kt):\\d+\\)");
-        private static final Pattern CYCLE_SLICE = Pattern.compile("Slice (\\S+)");
         private static final Pattern DEPENDENCY = Pattern.compile("^Module '([^']+)' depends on module '([^']+)' via ");
 
+        /** Releases up to 2.10 recorded a cycle as its modules, "cycle|a,b,c": it covers each dependency between them. */
+        static boolean covers(String recorded, String key) {
+            return recorded.equals(key) || recorded.startsWith("cycle|") && key.startsWith("cycle|")
+                    && List.of(recorded.substring(6).split(",")).containsAll(List.of(key.substring(6).split("\\|")));
+        }
+
         static String of(String message) {
-            if (message.startsWith(CYCLE)) {
-                var path = message.lines().takeWhile(line -> !line.matches("\\s*1\\. .*")).collect(Collectors.joining(" "));
-                var slices = new TreeSet<String>();
-                CYCLE_SLICE.matcher(path).results().forEach(slice -> slices.add(slice.group(1)));
-                return "cycle|" + String.join(",", slices);
-            }
             var dependency = DEPENDENCY.matcher(message);
             if (dependency.find()) {
                 return "dependency|" + dependency.group(1) + "|" + dependency.group(2);

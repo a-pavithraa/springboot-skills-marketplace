@@ -76,7 +76,7 @@ class GateFindingTests(unittest.TestCase):
                 "Method <com.acme.shop.catalog.CatalogTests.waits()> calls\\\n"
                 "  method <java.lang.Thread.sleep(long)>\n",
             "src/test/resources/archunit_store/9b1c": "Class <com.acme.shop.Odd> is strange\n",
-            "src/test/resources/modulith_store": "cycle|catalog,orders\ndependency|billing|orders\n"
+            "src/test/resources/modulith_store": "cycle|catalog|orders\ndependency|billing|orders\n"
                                                 "internal|Module 'billing' depends on non-exposed type x\n"})
         self.output = ("NullAway: marked @NullUnmarked in 1 files: 0 whole classes, 2 methods or constructors\n"
                        "  src/main/java/com/acme/shop/orders/Ledger.java: total, Ledger\n"
@@ -117,6 +117,7 @@ class GateFindingTests(unittest.TestCase):
         self.assertEqual(modules, [("ModuleBoundariesTests.cycle", "catalog"),
                                    ("ModuleBoundariesTests.dependency", "billing"),
                                    ("ModuleBoundariesTests.internal", "billing")])
+        self.assertEqual("catalog -> orders", self.by_rule("ModuleBoundariesTests.cycle")[0]["detail"])
         self.assertEqual([(finding["module"], finding["area"]) for finding in self.by_rule("NullAway")],
                          [("orders", "null-safety")])
         self.assertEqual("src/main/java/com/acme/shop/orders/Ledger.java is rejected by NullAway today",
@@ -2424,6 +2425,23 @@ class PartialInstallCheckTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("INCONCLUSIVE", lines[0])
         self.assertTrue(assess.check({**now, "gates_run": ["ModuleBoundariesTests"]}, previous, [item])[0])
+
+    def test_whole_cycles_of_an_earlier_report_are_not_fixed_by_listing_their_dependencies(self):
+        def cycles(*details: str) -> dict:
+            found = [{**finding("ModuleBoundariesTests.cycle", "orders", number), "id": detail, "detail": detail}
+                     for number, detail in enumerate(details)]
+            return {**report_of(found, {"orders": 1}), "gates_run": ["ModuleBoundariesTests"], "commit": "abc"}
+        whole, each = cycles("catalog,orders"), cycles("catalog -> orders", "orders -> catalog")
+        since = assess.progress(each, whole)
+        self.assertEqual([[], [], 1, 2], [since["fixed"], since["new"], since["unchecked"][0]["count"],
+                                          since["first_checked"][0]["count"]])
+        item = whole["work_items"][0]["id"]
+        passed, lines = assess.check(each, whole, [item])
+        self.assertFalse(passed)
+        self.assertIn("one report lists whole cycles", lines[0])
+        self.assertEqual(1, assess.progress(cycles(), whole)["fixed"][0]["count"], "no cycle is left")
+        self.assertTrue(assess.check(cycles(), whole, [item])[0])
+        self.assertEqual(1, assess.progress(cycles("catalog -> orders"), each)["fixed"][0]["count"])
 
     def test_a_harnessed_project_whose_lock_git_ignores_is_assessed_by_every_rule(self):
         root = Path(tempfile.mkdtemp())

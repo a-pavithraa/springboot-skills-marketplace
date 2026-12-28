@@ -616,7 +616,8 @@ def gate_findings(clone: Path, base: str, baseline_output: str) -> list[dict]:
         kind, _, rest = key.partition("|")
         module = modulith_module(rest, base)
         findings.append({"id": finding_id("modulith", key), "kind": "gate", "area": "modules", "module": module,
-                         "rule": f"ModuleBoundariesTests.{kind}", "detail": rest})
+                         "rule": f"ModuleBoundariesTests.{kind}",
+                         "detail": rest.replace("|", " -> ") if kind in ("cycle", "dependency") else rest})
     # "  CodeRulesTests.rule: violation" per violation of a rule baseline.py never records.
     unrecorded = re.search(r"Not recorded \(fix these\):[^\n]*\n((?:  .+\n?)*)", baseline_output)
     for line in (unrecorded.group(1).splitlines() if unrecorded else []):
@@ -2374,6 +2375,11 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: this run checked other modules; check again with --modules "
                          + ",".join(previous.get("modules_named", [])))
             continue
+        if cycles_differ(report, previous, item):
+            passed = False
+            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: one report lists whole cycles, the other each "
+                         "dependency on a cycle; assess again and fix from that report")
+            continue
         gone = [finding for finding in previous["findings"] if finding["id"] in set(item["findings"]) - present]
         if item["rule"] == "NullAway" and not report["build_note"] and not all(was_checked(report, finding) for finding in gone):
             passed = False
@@ -2572,6 +2578,12 @@ def file_and_package(finding: dict) -> tuple[str, ...]:
     return (path[1], path[1].rpartition("/")[0] + "/package-info.java") if path else ()
 
 
+def cycles_differ(report: dict, previous: dict, finding: dict) -> bool:
+    """Whether one report lists whole cycles ("a,b,c", up to 2.10) and the other the dependencies on them ("a -> b")."""
+    return finding["rule"] == "ModuleBoundariesTests.cycle" and 1 < len({
+        "->" in found["detail"] for found in report["findings"] + previous["findings"] if found["rule"] == finding["rule"]})
+
+
 def of_other_modules(report: dict, previous: dict, finding: dict) -> bool:
     """Whether the two reports checked different modules, so that this boundary finding of one says nothing about the other."""
     return (finding["rule"].startswith("ModuleBoundariesTests.")
@@ -2633,6 +2645,10 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             came[without_place(finding)].append(finding)
     there = {re.sub(r"^.*?src/\w+/\w+/", "", path) for path in files}
 
+    def comparable(other: dict, finding: dict) -> bool:
+        return (was_checked(other, finding) and not of_other_modules(report, previous, finding)
+                and not cycles_differ(report, previous, finding))
+
     def still_has_its_file(finding: dict) -> bool:
         path = file_and_package(finding)
         named = re.search(r"\b(?:[a-z_]\w*\.)+[A-Z]\w*", finding["detail"])
@@ -2647,7 +2663,7 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             came[without_place(finding)].pop()
             moved += 1
         else:
-            gone["unchecked" if not was_checked(report, finding) or of_other_modules(report, previous, finding) else "accepted" if switched_off(finding, report, previous)
+            gone["unchecked" if not comparable(report, finding) else "accepted" if switched_off(finding, report, previous)
                  else "unexplained" if name in kept else "fixed"].append(finding)
     fresh = [finding for left in came.values() for finding in left]
 
@@ -2684,8 +2700,8 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             "moved": moved, "fixed": per_rule(gone["fixed"]), "unchecked": per_rule(gone["unchecked"]),
             "unexplained": per_rule(gone["unexplained"]),
             "accepted": per_rule(gone["accepted"], "its check is switched off in the code"), "recorded": recorded,
-            "new": per_rule([finding for finding in fresh if was_checked(previous, finding) and not of_other_modules(report, previous, finding)]),
-            "first_checked": per_rule([finding for finding in fresh if not was_checked(previous, finding) or of_other_modules(report, previous, finding)]),
+            "new": per_rule([finding for finding in fresh if comparable(previous, finding)]),
+            "first_checked": per_rule([finding for finding in fresh if not comparable(previous, finding)]),
             "loosened": [{"rule": row["rule"], "before": old, "now": new, "reason": row["reason"]}
                          for row, old, new in levels if old and new and order.index(new) > order.index(old)],
             "fewer_tests": [{"module": row["module"], "before": row["tests"], "now": tests.get(row["module"], 0)}
