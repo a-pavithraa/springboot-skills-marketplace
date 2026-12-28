@@ -431,12 +431,6 @@ class SignalTests(unittest.TestCase):
                                            "StockListener.on() runs @TransactionalEventListener"),
                          assess.async_signals(self.root, BASE)[0]["id"])
 
-    def test_cover_is_the_action_for_background_work_without_a_test_reference(self):
-        write(self.root, self.LISTENER)
-        found = assess.async_signals(self.root, BASE)
-        self.assertEqual((found[0]["area"], assess.action_of(found[0])), ("tests", "cover"))
-        self.assertEqual([item["action"] for item in assess.work_items(found)], ["cover"])
-
     def runtime_findings(self, name: str, body: str) -> list[str]:
         write(self.root, {f"src/main/java/com/acme/shop/orders/{name}.java": body})
         return [finding["detail"].removeprefix("src/main/java/com/acme/shop/orders/")
@@ -1328,10 +1322,6 @@ class WorkItemTests(unittest.TestCase):
         left = assess.work_items([finding("suppression", "orders", 1, "signal")])
         self.assertEqual(left[0]["id"], both[0]["id"])
         self.assertEqual(assess.rule_catalog()["comments.prune"]["title"], "Comments to prune")
-        tests = assess.work_items([finding("test-assumes", "orders", 1, "signal"),
-                                   finding("test-without-assertion", "orders", 1, "signal")])
-        self.assertEqual([(item["rule"], item["action"], item["area"]) for item in tests],
-                         [("tests.strengthen", "strengthen", "tests")])
 
     def test_test_methods_are_counted_per_module(self):
         root = Path(tempfile.mkdtemp())
@@ -2012,48 +2002,6 @@ class RandomOrderTests(unittest.TestCase):
         self.assertEqual(assess.order_text(None), "")
 
 
-class CoverCheckTests(unittest.TestCase):
-
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        write(self.root, SignalTests.LISTENER)
-        self.signals = assess.async_signals(self.root, BASE)
-        self.previous = report_of(self.signals, {"orders": 2})
-        self.item = self.previous["work_items"][0]["id"]
-
-    def test_check_passes_a_cover_item_once_a_test_method_refers_to_the_class(self):
-        write(self.root, {"src/test/java/com/acme/shop/orders/StockListenerTests.java":
-                          "class StockListenerTests {\n    @Autowired\n    StockListener listener;\n}\n"})
-        passed, lines = assess.check(report_of(assess.async_signals(self.root, BASE), {"orders": 3}), self.previous,
-                                     [self.item])
-        self.assertTrue(passed, lines)
-
-    def test_check_fails_a_cover_item_resolved_by_a_comment(self):
-        write(self.root, {"src/test/java/com/acme/shop/orders/OrderTests.java":
-                          "class OrderTests {\n    // StockListener\n}\n"})
-        passed, _ = assess.check(report_of(assess.async_signals(self.root, BASE), {"orders": 2}), self.previous,
-                                 [self.item])
-        self.assertFalse(passed)
-
-    def test_check_passes_a_guarded_cover_item_that_cites_an_indirect_test(self):
-        conclusions = {"checked": [{"id": self.item, "verdict": "guarded",
-                                    "why": "PlaceOrderApiTest.placesAnOrder waits for the reserved stock",
-                                    "where": "src/integrationTest/java/com/acme/shop/orders/PlaceOrderApiTest.java"}]}
-        passed, lines = assess.check(report_of(self.signals, {"orders": 2}), self.previous, [self.item], conclusions)
-        self.assertTrue(passed, lines)
-        self.assertTrue(any("guarded" in line for line in lines))
-        no_test = {"checked": [{**conclusions["checked"][0], "where": "src/main/java/com/acme/shop/orders/X.java"}]}
-        self.assertFalse(assess.check(report_of(self.signals, {"orders": 2}), self.previous, [self.item], no_test)[0])
-
-    def test_check_fails_a_cover_item_when_tests_were_deleted(self):
-        write(self.root, {"src/test/java/com/acme/shop/orders/StockListenerTests.java":
-                          "class StockListenerTests {\n    StockListener listener;\n}\n"})
-        passed, _ = assess.check(report_of(assess.async_signals(self.root, BASE), {"orders": 1}), self.previous,
-                                 [self.item])
-        self.assertFalse(passed)
-
-
 class CheckTests(unittest.TestCase):
 
     def setUp(self):
@@ -2133,7 +2081,7 @@ class HiddenFindingTests(unittest.TestCase):
         return *assess.check(now, before, [before["work_items"][0]["id"]]), assess.progress(now, before)
 
     def test_no_rule_calls_a_finding_fixed_while_its_line_is_unchanged(self):
-        groups = {"ErrorProne", "ModuleBoundariesTests.other", "tests.cover", "tests.strengthen", "comments.prune"}
+        groups = {"ErrorProne", "ModuleBoundariesTests.other", "comments.prune"}
         rules = {*assess.rule_catalog(), "ErrorProne.ArrayEquals", "ModuleBoundariesTests.unheard-of"} - groups
         self.assertGreater(len(rules), 90)
         for rule in sorted(rules):
@@ -2147,7 +2095,6 @@ class HiddenFindingTests(unittest.TestCase):
             with self.subTest(rule):
                 self.assertFalse(self.compared(rule)[0])
         for rule, fix in (("NullAway", "@Nullable on the method"), ("ErrorProne.EqualsHashCode", "a hashCode below it"),
-                          ("async-code-without-test-reference", "the test the item asks for"),
                           ("CodeRulesTests.testsWaitForWhatTheyNeed", "a helper that polls with a deadline"),
                           ("CodeRulesTests.testsWaitWithADeadline", "an atMost on its own line of the chain")):
             with self.subTest(rule):
@@ -3089,7 +3036,7 @@ class PlainWordsTests(unittest.TestCase):
             report = {"revision": revision, "project_path": str(root)}
             comment = {"id": "w1", "kind": "signal", "area": "comments", "module": "a", "rule": "workaround-comment",
                        "detail": "src/A.java:3: revisit once billing moves"}
-            test = {"id": "t1", "kind": "signal", "area": "tests", "module": "a", "rule": "test-echoes-mock",
+            test = {"id": "t1", "kind": "signal", "area": "tests", "module": "a", "rule": "whole-application-repository-test",
                     "detail": "src/test/ATest.java:4: b()", "excerpt": "when(x.y()).thenReturn(1);\nassertThat(a.b()).isEqualTo(1);"}
             shown = assess.previews(report, [comment, test])
             self.assertEqual({"why": "Listed because it says “revisit”.", "start": 1, "at": 3,
@@ -3521,7 +3468,7 @@ class ReportTests(unittest.TestCase):
                                f"'common'! Method <com.acme.shop.modules.{module}.A.b()> calls it"}
                     for number, module in enumerate(("orders", "orders", "billing"))]
         findings.append({"id": "t1", "kind": "signal", "area": "tests", "module": "orders",
-                         "rule": "test-without-assertion", "detail": "src/test/java/OrderTests.java:4: placed()"})
+                         "rule": "test-depends-on-order", "detail": "src/test/java/OrderTests.java:4: placed()"})
         report = {"project": "shop", "commit": "abc", "base_package": BASE, "generated": "now", "days": 90,
                   "build_note": "", "test_contexts": {},
                   "modules": assess.summarise(findings, {"orders": 7, "billing": 2}, {}, {}), "findings": findings,
@@ -3536,9 +3483,7 @@ class ReportTests(unittest.TestCase):
                       f'uses audit moduleboundariestests.internal {breach["id"].lower()}"', page)
         self.assertIn(f'<input type="checkbox" value="{breach["id"]}"', page)
         self.assertIn('<span class="cause-of">uses Audit</span>', page)
-        self.assertIn('data-action="strengthen"', page)
         self.assertNotIn('<span class="cause-of">orders</span>', page)
-        self.assertIn('<option value="strengthen">Strengthen the test</option>', page)
         self.assertNotIn('<option value="prune">', page)
         self.assertIn('<option value="orders">orders (3)</option>', page)
         self.assertIn('<button type="button" class="link" data-module="orders"', page)
@@ -3563,14 +3508,10 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<div class="tier" data-harm="t2"><h3 class="group"><span class="sw" style="background:var(--t2)">'
                       '</span>Blocks safe change</h3><details class="cause"', page)
         self.assertNotIn('<details class="rule-group"', page)
-        # Each flagged test method is a row of its own, its body a click away, linked to its cause.
-        self.assertIn('<tr><td><details><summary><b>placed()</b></summary><pre></pre></details>'
-                      '<code>src/test/java/OrderTests.java:4</code></td><td>No recognized assertion</td><td>orders</td>'
-                      '<td><a href="#f-t1">Open its cause</a></td></tr>', page)
         # Each group in the lead links to its own heading.
-        self.assertIn('<a href="#tests-wrong">', page)
-        self.assertIn('<h3 id="tests-wrong">Tests that may not catch a bug</h3>', page)
-        self.assertNotIn('data-search="test-without-assertion">Show causes', page)
+        self.assertIn('<a href="#tests-slow">', page)
+        self.assertIn('<h3 id="tests-slow">Slow or flaky tests</h3>', page)
+        self.assertIn('data-search="test-depends-on-order">Show causes', page)
         # The units once: gates and signals add up to the findings, grouped into causes, none reviewed yet.
         self.assertIn('<p class="status">Agent review: no cause checked. <a href="#causes?review=open">2 not checked yet</a>. '
                       '<span class="small">4 findings in 2 causes: 3 from the build&#x27;s rules, 1 read from the code.'
@@ -3643,6 +3584,60 @@ class ReportTests(unittest.TestCase):
         self.assertIn('"nullaway": false}', page)
 
 
+class ReadingListTests(unittest.TestCase):
+    """What only a reader can judge is handed to the agent, and is no finding of the report."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def test_suspicious_tests_and_background_work_are_listed_for_the_agent_and_never_counted(self):
+        project, out = self.root / "shop", self.root / "out"
+        write(project, {
+            "pom.xml": "<project/>\n",
+            "src/main/java/com/acme/shop/ShopApplication.java":
+                "package com.acme.shop;\n\n@SpringBootApplication\nclass ShopApplication {}\n",
+            "src/main/java/com/acme/shop/orders/Weekly.java":
+                "package com.acme.shop.orders;\nclass Weekly {\n    @Scheduled(cron = \"0 0 * * *\")\n    void run() {}\n}\n",
+            "src/test/java/com/acme/shop/orders/OrderTests.java":
+                "package com.acme.shop.orders;\nclass OrderTests {\n    @Test\n    void places() {\n        orders.place();\n    }\n}\n"})
+        for command in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"]):
+            subprocess.run(["git", *command], cwd=project, check=True)
+        subprocess.run([sys.executable, str(SCRIPT), str(project), "--no-build", "--out", str(out)],
+                       capture_output=True, text=True, check=True)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(([], [], []), (report["findings"], report["causes"], report["work_items"]))
+        self.assertEqual({"async-code-without-test-reference", "test-without-assertion"},
+                         {entry["rule"] for entry in report["to_read"]})
+        self.assertFalse(assess.TO_READ & set(report["signals"]), "a later report can't call one of them fixed")
+        self.assertIn("TO READ: 1 test and 1 method that runs later", assess.brief(report))
+        listed = assess.show(report, "to-read")
+        self.assertIn("OrderTests.java:3: OrderTests.places()", listed)
+        self.assertIn("Weekly.run() runs @Scheduled", listed)
+        self.assertNotIn("Weekly", assess.show(report, "test-without-assertion"))
+        page = assess.render(report)
+        self.assertIn("1 test and 1 method that runs later looked worth reading", page)
+        self.assertNotIn("OrderTests", page)
+
+    def test_a_report_without_them_says_nothing_about_a_list(self):
+        report = {**report_of([], {"orders": 1}), "project": "shop", "commit": "abc", "base_package": BASE, "to_read": []}
+        self.assertNotIn("TO READ", assess.brief(report))
+        with self.assertRaises(SystemExit):
+            assess.show(report, "to-read")
+
+    def test_an_older_reports_flagged_test_is_never_called_fixed(self):
+        for rule in sorted(assess.TO_READ):
+            with self.subTest(rule):
+                previous = {**report_of([finding(rule, "orders", 1, "signal")], {"orders": 1}), "commit": "abc"}
+                now = {**report_of([], {"orders": 1}), "signals": []}
+                since = assess.progress(now, previous)
+                self.assertEqual(([], 1), (since["fixed"], since["unchecked"][0]["count"]))
+                for item in (previous["work_items"][0]["id"], assess.causes(previous["findings"])[0]["id"]):
+                    passed, lines = assess.check(now, previous, [item])
+                    self.assertFalse(passed)
+                    self.assertTrue(lines[0].startswith(f"INCONCLUSIVE {item} {rule}: "), lines)
+
+
 class FindingBriefTests(unittest.TestCase):
     def test_archunit_sentences_keep_the_code_they_name_and_where(self):
         self.assertEqual("A.b() → Instant.now() · A.java:3",
@@ -3655,9 +3650,9 @@ class FindingBriefTests(unittest.TestCase):
 class MustCheckTests(unittest.TestCase):
     def test_the_largest_causes_are_chosen_by_size_whether_gate_or_signal(self):
         findings = [finding(f"DesignRulesTests.r{n}", "orders", 1) for n in range(5)]
-        findings += [finding("test-without-assertion", "billing", n, "signal") for n in range(3)]
+        findings += [finding("suppression", "billing", n, "signal") for n in range(3)]
         signal_cause = next(entry["id"] for entry in assess.causes(findings)
-                            if entry["rule"] == "test-without-assertion")
+                            if entry["rule"] == "suppression")
         self.assertIn(signal_cause, assess.must_check({"findings": findings}))
 
 

@@ -6,7 +6,7 @@ On an existing codebase, show the team what the harness would find before applyi
 python3 ${CLAUDE_SKILL_DIR}/scripts/assess.py .
 ```
 
-It works on the last commit in a temporary clone, so uncommitted files don't reach the report and the project stays as it is. The findings are of two kinds: what the harness's build rules reject today, and signals no gate checks, such as a test without an assertion, an outdated comment, or an `@Async`, listener or `@Scheduled` method no test refers to. Signals are there to weigh. For the last of these, write the test or mark the cause `guarded` with the test that proves its outcome.
+It works on the last commit in a temporary clone, so uncommitted files don't reach the report and the project stays as it is. The findings are of two kinds: what the harness's build rules reject today, and signals no gate checks, such as an outdated comment or a transaction that starts background work before it commits. Signals are there to weigh. Tests that may prove nothing, and `@Async`, listener or `@Scheduled` methods no test refers to, are no findings: you get them as a [list to read](#read-the-tests-it-lists).
 
 It writes `report.json` to a temp folder (`--out` to choose) and no page. When the build fails it says "Couldn't check" and exits 1: fix the build and assess again, and don't present the report as a clean result. The build's output is in `build.log` there; read it before you share it, since a secret under a name the masking doesn't know stays in it. A Spring Boot 3 project is assessed without the parts that need Boot 4: migrate it with `springboot-migration` before applying.
 
@@ -33,6 +33,14 @@ Do this while the assessment builds, before its findings draw your attention. St
 - What wrong result would today's tests accept?
 
 When you find a mistake, search for the same one elsewhere. Report what you find in `found`. When only the team can say what the right result is, make it `unknown` and put the question to them in its `why`.
+
+## Read the tests it lists
+
+`--show <out> to-read` prints the tests and the methods that run later that a text search picked, under the question each check asks. Most are fine: on a real codebase 42 of 54 were. Read them all up to about 60; past that, those of the workflow you read and of the busiest modules. For each, name a realistic mistake in the production code that no test would catch:
+
+- **You can name one:** put it in `found` as `real`, with the weak line as `where`, the mistake in `why`, and in `verify` the line to break that the repaired test must turn red. Tests with one weakness in one class are one entry.
+- **You can't:** leave it out. The next line may check the exception's message, a helper may assert, "doesn't throw" may be the whole contract, and Mockito's strict stubs (`MockitoExtension`) already fail a test whose stub goes unused.
+- **A method that runs later:** look for a test that waits for its effect without naming its class. Report it only when there is none, and a wrong result would go unnoticed.
 
 ## Check the findings and write the conclusions
 

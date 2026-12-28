@@ -12,7 +12,8 @@ violations, including those a record in the commit already tolerates. Code alrea
 reported. Those are the gate findings, and also what adopting the harness would freeze on day one. Uncommitted
 changes are not assessed. Then it scans the project's own files for signals no gate checks: comment density,
 commented-out code, comments that state a constraint or a workaround, suppressions, how many Spring test contexts
-the tests start, and how often each module changed in the last --days days.
+the tests start, and how often each module changed in the last --days days. Tests and background work that only a
+reader can judge are listed for the agent under to_read, and count as no finding.
 
 It writes report.json to --out (default: a new folder in the system temp directory) and no page: a rule match is not a
 bug, so nothing is shown until the agent has read the code behind it. --no-build skips the clone and the build,
@@ -46,7 +47,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 import xml.etree.ElementTree as ElementTree
 from collections import Counter, defaultdict
@@ -203,10 +203,6 @@ FIXED_RULES = {
                                       "published outside a transaction, so check every publisher first. Where the "
                                       "method only stores work for later, call it without @Async so it commits with "
                                       "the change."),
-    "tests.cover": ("Background work to cover", "Methods of one module that run on another thread or a schedule and "
-                    "that no test refers to. Find the test that proves each outcome, or write one that waits for it."),
-    "tests.strengthen": ("Tests to strengthen", "Test methods of one module that assert little or nothing. Rewrite each "
-                         "to assert an outcome, or delete it and say why."),
     "comments.prune": ("Comments to prune", "Commented-out code, workaround comments and suppressions of one module, "
                        "pruned together. Where a workaround comment names a real defect, fix the defect with it."),
 }
@@ -509,6 +505,10 @@ REMOTE_CALLS = "CodeRulesTests.transactionsDontReachRemoteCalls"
 MESSAGES = "CodeRulesTests.messagesWaitForTheCommit"
 REPORTED = (REMOTE_CALLS, MESSAGES)
 # Read from the code, and wrong at runtime, so the agent must check them like the correctness rules.
+# What only a reader can judge: on a real codebase 42 of 54 flagged tests were fine. The agent gets them as a list to
+# read, and puts the real problems in found; none is a finding of the report.
+TO_READ = {"test-without-assertion", "test-echoes-mock", "test-swallows-exception", "test-expects-any-exception",
+           "test-assumes", "test-counts-the-whole-table", "async-code-without-test-reference"}
 RUNTIME_SIGNALS = ("failed-events-never-retried", "background-work-before-commit", *REPORTED)
 
 
@@ -1645,7 +1645,6 @@ PUBLISHED = re.compile(r"\.publish\w*\s*\(\s*(?:\(\)\s*->\s*)?new\s+(?:\w+\.)*(\
 # An ArchUnit rule's check(classes) throws when a class breaks it: an assertion too, as is a Modulith Scenario's wait.
 ASSERTS = re.compile(r"\b(assert\w*|verify\w*|expect\w*|andExpect(?:All)?|fail|then|should\w*|StepVerifier|await)\s*\(|"
                      r"\.check\s*\(|\bassert\s+[^\s(]|\.(?:andWaitForStateChange|andVerify\w*|toArrive\w*|notToArrive\w*)\s*\(")
-EXCERPT_LINES = 12
 JAVA_COMMENT = re.compile(r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|/\*[\s\S]*?\*/|//[^\n]*')
 # Between a method's parentheses, with an annotation's own: @Header(KafkaHeaders.RECEIVED_KEY) String key.
 PARAMETERS = r"[^()]*(?:\([^()]*\)[^()]*)*"
@@ -1828,10 +1827,8 @@ def test_signals(project: Path, base: str) -> list[dict]:
                       ("test-expects-any-exception", bool(ANY_EXCEPTION.search(body))),
                       ("test-assumes", bool(ASSUMES.search(body))),
                       ("test-counts-the-whole-table", relative in spring_tests and bool(WHOLE_TABLE_COUNT.search(body))))
-            # The body, so a reader sees on the page what the scan judged, stub and assertion side by side.
-            excerpt = "\n".join(textwrap.dedent(body.strip("\n")).splitlines()[:EXCERPT_LINES])
-            findings += [{**signal(rule, module, relative, line, f"{source.stem}.{name}()"), "area": "tests",
-                          "excerpt": excerpt} for rule, found in checks if found]
+            findings += [{**signal(rule, module, relative, line, f"{source.stem}.{name}()"), "area": "tests"}
+                         for rule, found in checks if found]
     return findings
 
 
@@ -2115,15 +2112,13 @@ def action_of(finding: dict) -> str:
     return ("fix" if finding["kind"] == "gate" or finding["rule"] in ("test-depends-on-order",
                                                                     "whole-application-repository-test",
                                                                     *RUNTIME_SIGNALS)
-            else "encode" if finding["rule"] == "constraint-comment"
-            else "cover" if finding["rule"] == "async-code-without-test-reference"
-            else "strengthen" if finding["area"] == "tests" else "prune")
+            else "encode" if finding["rule"] == "constraint-comment" else "prune")
 
 
 def work_items(findings: list[dict]) -> list[dict]:
     """One item per rule and module, since a rule's findings in one module share a cause and are fixed together. A
-    gate finding is fixed in the code; a constraint comment is encoded as a test or type with the add-rule skill; a
-    test signal is strengthened; the other comment signals are pruned. The signals of one module are one item per
+    gate finding is fixed in the code; a constraint comment is encoded as a test or type with the add-rule skill; the
+    other comment signals are pruned. The signals of one module are one item per
     action, so a single comment to prune doesn't weigh as much as a rule broken in fifty classes."""
     grouped = defaultdict(list)
     for finding in findings:
@@ -2133,7 +2128,7 @@ def work_items(findings: list[dict]) -> list[dict]:
     for (key, module), members in grouped.items():
         kind = members[0]["kind"]
         action = action_of(members[0])
-        merged = f"tests.{action}" if action in ("strengthen", "cover") else f"comments.{action}"
+        merged = f"comments.{action}"
         rules = sorted({finding["rule"] for finding in members})
         # The id stays put when fixes leave one kind of signal in the item, so --check still finds it.
         items.append({"id": "W-" + finding_id(key if action == "fix" else merged, module)[:8], "action": action,
@@ -2215,6 +2210,13 @@ def module_api_note(report: dict) -> str:
             f"each module exposes first; the most used: {largest}.")
 
 
+def to_read_count(report: dict) -> str:
+    later = sum(entry["rule"] == "async-code-without-test-reference" for entry in report["to_read"])
+    tests = len({entry["detail"] for entry in report["to_read"]}) - later
+    return " and ".join(f"{count} {one if count == 1 else many}" for count, one, many in (
+        (tests, "test", "tests"), (later, "method that runs later", "methods that run later")) if count)
+
+
 def brief(report: dict, limit: int = 60) -> str:
     """The report in about 150 lines for an agent to start from: the causes that can misbehave at runtime, then the
     largest, each with its count, modules and one example, and the rest counted per rule, instead of every finding."""
@@ -2261,6 +2263,9 @@ def brief(report: dict, limit: int = 60) -> str:
     for entry in grouped[limit:]:
         rest[entry["rule"]][0] += 1
         rest[entry["rule"]][1] += entry["count"]
+    if report.get("to_read"):
+        lines.append(f"TO READ: {to_read_count(report)}. A text search picked them and most are fine, so they count as no "
+                     "finding: --show FOLDER to-read lists them. Put a real problem in found.")
     if rest:
         lines.append(f"Smaller causes, {len(grouped) - limit} in all; --show FOLDER RULE lists a rule's findings:")
         lines += [f"  {rule}: {count} causes, {found} findings"
@@ -2269,7 +2274,15 @@ def brief(report: dict, limit: int = 60) -> str:
 
 
 def show(report: dict, identifier: str) -> str:
-    """Every finding of one cause, work item or rule, or one finding, for an agent that wants more than the brief."""
+    """Every finding of one cause, work item or rule, or one finding, for an agent that wants more than the brief; for
+    to-read, what the agent judges itself, under the question each check asks."""
+    listed = [entry for entry in report.get("to_read", []) if identifier in ("to-read", entry["rule"])]
+    if listed:
+        by_rule = defaultdict(list)
+        for entry in listed:
+            by_rule[entry["rule"]].append(entry["detail"])
+        return "\n".join("\n".join((f"{rule}: {FIXED_RULES[rule][1]}", *(f"  {detail}" for detail in details)))
+                         for rule, details in by_rule.items())
     groups = {entry["id"]: entry for entry in causes(report["findings"])}
     groups |= {item["id"]: item for item in report["work_items"]}
     by_id = {finding["id"]: finding for finding in report["findings"]}
@@ -2339,7 +2352,7 @@ def order_text(ordered: dict | None) -> str:
             + (f", and {both} failed in both orders." if both else "."))
 
 
-def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | None = None) -> tuple[bool, list[str]]:
+def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[str]]:
     """Whether each wanted work item or cause of the previous report is fixed in this one, and nothing was moved or
     deleted to get there: a new finding under its rule or in its modules fails, as does a module with fewer test
     methods."""
@@ -2364,6 +2377,11 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
             passed = False
             lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: found by {', '.join(missing)}, which this run didn't "
                          f"use; check again with {' '.join('--judge ' + name for name in missing)}")
+            continue
+        if any(finding["id"] in item["findings"] and finding["rule"] in TO_READ for finding in previous["findings"]):
+            passed = False
+            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: the assessment lists these for a reader now and can't tell "
+                         "whether one is fixed. Break the code the test guards and show the test fail")
             continue
         gate = item["rule"].split(".")[0]
         if ("gates_run" in report and gate in HARNESS_TESTS | {"NullAway", "ErrorProne"}
@@ -2403,14 +2421,6 @@ def check(report: dict, previous: dict, wanted: list[str], conclusions: dict | N
         kept = [finding for finding in gone if finding["id"] in (report.get("unchanged_lines") or []) and finding not in silenced]
         hidden = kept if item["rule"] in LINE_IS_THE_MISTAKE else []
         left = now.get(item_id, {}).get("count", 0)
-        # A test can prove background work without naming its class; the reader's guarded verdict, citing that test,
-        # settles a cover item the signal can't.
-        cited = next((entry for entry in (conclusions or {}).get("checked", []) if entry.get("id") == item_id
-                      and entry.get("verdict") == "guarded" and re.match(r"src/(?!main/)[^/]+/", str(entry.get("where", "")))),
-                     None)
-        if left and item.get("action") == "cover" and cited:
-            lines.append(f"ok   {item_id} {item['rule']}: guarded by {cited['where']}: {cited.get('why', '')}")
-            left = 0
         passed &= left == 0 and not hidden
         lines += [f"FAIL {item_id} {item['rule']}: gone, but the flagged line is unchanged: {finding['detail']}" for finding in hidden]
         modules = modules_of(item)
@@ -3365,13 +3375,12 @@ padding:4px 8px;border-radius:5px;white-space:nowrap}
 .act{box-shadow:inset 0 0 0 1px var(--line-strong)} .act.fix{background:var(--hot-soft);color:var(--hot);box-shadow:none}
 .act.encode{background:var(--accent-soft);color:var(--accent);box-shadow:none}
 .act.prune{background:var(--surface);color:var(--muted);box-shadow:none}
-.act.strengthen{background:var(--warn-soft);color:var(--signal);box-shadow:none}
 .verdict-tag{font-size:12px;font-weight:600;padding:1px 7px;border-radius:4px;white-space:nowrap}
 .v-bug{background:var(--hot-soft);color:var(--hot)}.v-guarded,.v-false-positive{color:var(--good);box-shadow:inset 0 0 0 1px var(--good)}
 .v-real{background:var(--accent-soft);color:var(--accent)}.v-unknown{background:var(--warn-soft);color:var(--signal)}.v-none{color:var(--muted);box-shadow:inset 0 0 0 1px var(--line-strong);font-weight:500}
 .checked{margin:0 0 8px}
 #tests code,.summary td{overflow-wrap:anywhere}
-#tests pre{white-space:pre-wrap;font-size:12.5px;background:var(--surface);padding:8px 10px;border-radius:6px;margin:6px 0}.methods td{vertical-align:top}
+#tests pre{white-space:pre-wrap;font-size:12.5px;background:var(--surface);padding:8px 10px;border-radius:6px;margin:6px 0}
 .cmd{display:flex;align-items:center;gap:10px;margin:16px 0;padding:8px 8px 8px 14px;background:var(--surface);
 border:1px solid var(--line);border-radius:8px}
 .cmd code{flex:1;color:var(--ink);overflow-wrap:anywhere}
@@ -3919,10 +3928,8 @@ HARM_OF = {"correctness": "t1", "modules": "t2", "null-safety": "t3", "tests": "
 PROJECT_ROWS = ("(root)", "(build)")
 TEST_GROUPS = {
     "wrong": ("Tests that may not catch a bug", "in tests that may not catch a bug",
-              "What the scan saw: no recognized assertion, a value that also appears in a stub, an exception "
-              "swallowed or accepted whatever its type, or a skip. Read each before changing it: some protect a "
-              "contract through a stub or a rule check. Strengthen the ones that check nothing; deleting one loses "
-              "the bug it could catch."),
+              "Tests that never run, or that test something other than what production runs. Fix the test; deleting "
+              "one loses the bug it could catch."),
     "slow": ("Slow or flaky tests", "in tests that slow CI or fail at random",
              "A test that sleeps is slow when the wait is long and flaky when it is short: wait for the condition. "
              "A test of repositories alone that starts a whole-application context of its own pays for what it "
@@ -3930,7 +3937,8 @@ TEST_GROUPS = {
     "control": ("Code a test can't control", "in production code a test can't control",
                 "Production code that reads the wall clock or starts its own threads, so a test can't fix the time or "
                 "wait for the work. Inject a Clock or an executor.")}
-SLOW_TEST_RULES = {"testsWaitForWhatTheyNeed", "testsWaitWithADeadline", "whole-application-repository-test"}
+SLOW_TEST_RULES = {"testsWaitForWhatTheyNeed", "testsWaitWithADeadline", "whole-application-repository-test",
+                   "test-depends-on-order"}
 
 
 def test_group(key: str) -> str:
@@ -4026,7 +4034,7 @@ def flagged_for(finding: dict) -> str:
 
 def previews(report: dict, findings: list[dict], around: int = 2) -> dict:
     """For each comment finding, why it was listed and the lines around it in the assessed commit; a test signal's
-    method body as it was read. Each file is read once."""
+    own lines as they were read. Each file is read once."""
     files: dict[str, list[str]] = {}
     shown = {}
     for finding in findings:
@@ -4067,8 +4075,8 @@ def source_file(report: dict, name: str) -> bool:
 VERDICTS = {"bug": "Bug", "real": "Improvement", "guarded": "Already guarded", "false-positive": "Not a problem here",
             "unknown": "Suspected"}
 KIND_LABEL = {"gate": "build rule", "signal": "potential issue"}
-ACTION_LABEL = {"fix": "Fix", "encode": "Enforce with a test", "strengthen": "Strengthen the test",
-                "prune": "Remove comments", "cover": "Write the test", "record": "Record as known"}
+ACTION_LABEL = {"fix": "Fix", "encode": "Enforce with a test", "prune": "Remove comments",
+                "record": "Record as known"}
 # What the Findings tab's review filter and the overview's counts group the verdicts into.
 REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "untested": "Untested guard", "ruled-out": "Ruled out",
           "open": "Awaiting review"}
@@ -4720,7 +4728,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
             + ("The harness applied in a temporary clone, and <code>baseline.py</code> recorded what fails: "
                f"{len(archunit)} ArchUnit rules, Spring Modulith's boundary checks and NullAway."
                if built else html.escape(report["build_note"].partition("\n")[0]))
-            + '</dd><dt>Signals</dt><dd>Comments, suppressions, tests that assert little, and Spring test contexts, '
+            + '</dd><dt>Signals</dt><dd>Comments, suppressions and Spring test contexts, '
               f'read from the files; commits from the last {report["days"]} days.</dd>'
             + '</dl>')
 
@@ -4947,7 +4955,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         + '</select></label><label>Part <select id="filter-part">'
         + options([(area, area_label(area)) for area in AREAS if any(part_of(entry) == area for entry in grouped)], "Any part")
         + '</select></label><label>Action <select id="filter-action">'
-        + options([(action, ACTION_LABEL[action]) for action in ("fix", "encode", "strengthen", "cover", "prune", "record")
+        + options([(action, ACTION_LABEL[action]) for action in ("fix", "encode", "prune", "record")
                    if any(action_of(entry) == action for entry in grouped)], "All actions")
         + '</select></label><label>Review <select id="filter-review">'
         + options([(key, label) for key, label in REVIEW.items()
@@ -5078,24 +5086,11 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                    '<p class="lead">No test findings.</p>' if built else "")
     if not built:
         tests_panel += f'<p class="lead">{unchecked}</p>'
-    # One row per flagged test method, with its body: a reader judges the test, not a count of it.
-    methods = [finding for finding in report["findings"] if finding["kind"] == "signal" and finding["area"] == "tests"
-               and finding["rule"].startswith("test-")]
-    method_rows = "".join(
-        f'<tr><td><details><summary><b>{html.escape(finding["detail"].split(": ", 1)[1])}</b></summary>'
-        f'<pre>{html.escape(finding.get("excerpt", ""))}</pre></details>'
-        f'<code>{html.escape(finding["detail"].split(": ", 1)[0])}</code></td>'
-        f'<td>{html.escape(title(finding))}</td><td>{html.escape(finding["module"])}</td>'
-        f'<td><a href="#f-{finding["id"]}">Open its cause</a></td></tr>' for finding in methods)
-    method_table = ('<div class="scroll"><table class="methods stack"><thead><tr><th>Test method</th><th>What the scan saw'
-                    f'</th><th>Module</th><th></th></tr></thead>{method_rows}</table></div>' if method_rows else "")
-    signal_rules = {rule_key(finding) for finding in methods}
     for group, (heading, _, advice) in TEST_GROUPS.items():
         extra = f"<p>{html.escape(contexts)}</p>{shape_list}" if group == "slow" else ""
         if in_group[group] or extra:
-            rules = {key: mine for key, mine in test_rules[group].items() if key not in signal_rules}
             tests_panel += (f'<h3 id="tests-{group}">{heading}</h3><p class="lead">{html.escape(advice)}</p>{extra}'
-                            f'{method_table if group == "wrong" else ""}{test_table(rules)}')
+                            f'{test_table(test_rules[group])}')
 
     blind = [(f"Part not assessed: {area}", reason) for area, reason in unassessed]
     if report["build_note"]:
@@ -5109,6 +5104,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                       "test reads that: the name is wrong, or the test is missing or older than levels."))
     if not_covered(report):
         blind.append(("Not covered", f"This report leaves out {not_covered(report)}."))
+    if report.get("to_read"):
+        blind.append(("Suspicious tests", f"{to_read_count(report)} looked worth reading. A text search can't tell a weak "
+                      "test from a sound one, so they are the agent's to judge: only a problem it reports counts here."))
     blind.append(("Behaviour", "How the code behaves when it runs, its configuration per environment, and whether the "
                                "tests would catch a bug. Mutation testing answers the last one; this assessment ran no "
                                "tests for it."))
@@ -5352,7 +5350,9 @@ def main():
         base = base_package(source)
         candidates = [] if args.judge else None
         comments, density = comment_signals(source, base, candidates)
-        signals = (comments + test_signals(source, base) + async_signals(source, base)
+        read = test_signals(source, base) + async_signals(source, base)
+        to_read = [entry for entry in read if entry["rule"] in TO_READ]
+        signals = (comments + [entry for entry in read if entry["rule"] not in TO_READ]
                    + transaction_signals(source, base) + event_retry_signals(source))
         facts = {"boot_version": boot_version(source), "test_contexts": test_contexts(source),
                  "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
@@ -5430,7 +5430,7 @@ def main():
               "boot_version": facts["boot_version"], "dual_build": dual_build, "test_contexts": facts["test_contexts"],
               "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
               "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],
-              "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings,
+              "modules": summarise(findings, churned, density, facts["tests"]), "findings": findings, "to_read": to_read,
               "packages": packages, "modules_named": NAMED_MODULES[:],
               "modules_flag": "" if modules is None or modules is False else " ".join(["--modules", *([",".join(modules)] if modules is not True else [])]),
               "work_items": work_items(findings), "causes": causes(findings), "nullaway_preview": preview,
@@ -5438,7 +5438,7 @@ def main():
               "choice_mistakes": mistakes, "unread_choices": unread,
               "own_rule_tests": facts["own_rule_tests"], "folders_not_gated": not_gated, "extras_on": facts["extras_on"],
               "silenced": facts["silenced"], "rules_in_build": facts["rules_in_build"], "null_marked": facts["null_marked"], "checks": checks_digest(),
-              "signals": sorted(rule for rule in FIXED_RULES if rule not in ("NullAway", "ErrorProne", *REPORTED)
+              "signals": sorted(rule for rule in FIXED_RULES if rule not in {"NullAway", "ErrorProne", *REPORTED, *TO_READ}
                                 and not rule.startswith("ModuleBoundariesTests."))}
     if previous:
         previous["silenced"] = silenced_before(project, previous)
@@ -5466,9 +5466,7 @@ def main():
         print("ERROR: the build failed, so this assessment is incomplete. Fix what it says above, or in "
               f"{out / 'build.log'}, and assess again.", file=sys.stderr)
     if args.check:
-        concluded = Path(args.against).parent / "conclusions.json"
-        passed, lines = check(report, previous, [item.strip() for item in args.check.split(",") if item.strip()],
-                              json.loads(concluded.read_text(encoding="utf-8")) if concluded.is_file() else None)
+        passed, lines = check(report, previous, [item.strip() for item in args.check.split(",") if item.strip()])
         print("\n".join(lines))
         sys.exit(0 if passed else 1)
     if failed:
