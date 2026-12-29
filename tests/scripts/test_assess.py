@@ -2714,7 +2714,11 @@ class ApplyPanelTests(unittest.TestCase):
                            "questions": ["Where else is the clock read?"]}
             write(folder, {"src/A.java": "class A {}"})
             (folder / "conclusions.json").write_text(json.dumps(conclusions), encoding="utf-8")
-            subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True)
+            drawn = subprocess.run([sys.executable, str(SCRIPT), "--render", str(folder)], check=True, capture_output=True,
+                                   text=True, encoding="utf-8")
+            # The agent that draws the page is told to offer the served one: its reader can't know there is one.
+            self.assertIn("Offer the user to serve it", drawn.stdout)
+            self.assertIn(f'serve.py" start "{(folder / "report.html").resolve()}"', drawn.stdout)
             page = (folder / "report.html").read_text(encoding="utf-8")
             # The agent's verdict alone heads the page; the counts it replaces are in the tiles.
             self.assertIn('<p class="headline"><b>Time is read from the wall clock in <code>orders</code>.</b> ', page)
@@ -3626,6 +3630,12 @@ class ReportTests(unittest.TestCase):
                               "findings": findings, "work_items": assess.work_items(findings)})
         self.assertIn('data-label="Classes">2</td><td class="num" data-label="Findings">4</td>', page)
         self.assertIn('data-label="Classes">1</td><td class="num" data-label="Findings">2</td>', page)
+
+    def test_a_reader_of_the_plain_file_learns_that_it_can_be_served(self):
+        start = assess.render(modules_report([], {})).split('id="start"')[1].split("</section>")[0]
+        self.assertIn('id="serve-hint"', start)
+        self.assertIn("Ask the agent that made this report to serve it", start)
+        self.assertIn("$('serve-hint').remove()", assess.AGENT_JS)
 
     def test_rules_about_time_and_order_sit_with_the_slow_or_flaky_tests(self):
         for rule in ("springBootTestsShareOneConfiguration", "springTestsTakeContainersFromTheContext",
