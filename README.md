@@ -68,7 +68,7 @@ flowchart LR
     A["AGENTS.md<br/>modules, commands,<br/>conventions, how to work"] --> B["Agent changes code"]
     G["PreToolUse hook<br/>refuses force-push, reset --hard,<br/>rule edits, applied migrations"] -. guards .-> B
     B --> C{"Stop hook<br/>gates without Docker"}
-    C -- "errors sent back" --> B
+    C -- "errors and advice sent back" --> B
     C -- pass --> D["Pull request"]
     D --> E{"CI<br/>./mvnw verify<br/>+ integrity check"}
     E -- fail --> B
@@ -108,6 +108,8 @@ The [gate audit](docs/plans/2026-12-15-gate-audit-findings.md) records how often
 
 <details>
 <summary>Full list of rules</summary>
+
+`ADVISED` in the project's `RuleChoices.java` lists the rules that only advise. `harness-rules.properties` moves any of them.
 
 - **Null safety, with `--nullaway`:** NullAway with JSpecify.
 - **Module boundaries (Spring Modulith):** a module using another's internal type, a published type whose public constructor takes an internal one, a dependency cycle, a dependency its `allowedDependencies` leave out, or an allowed dependency it no longer uses; and the ways around the check: an `OPEN` module that is more than a shared kernel, a named interface named after a layer, a `::*` allowance, three or more interfaces of one module, or a module that publishes most of its types.
