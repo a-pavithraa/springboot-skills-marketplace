@@ -3382,7 +3382,7 @@ td.num{text-align:right} td.rule{white-space:normal;min-width:240px} td.rule cod
 .impact{font-weight:550;max-width:none}
 details.levels{border:1px solid var(--line);border-radius:8px;background:var(--paper);margin:0 0 8px;padding:8px 12px}
 details.levels>summary{cursor:pointer} details.levels .how{font-size:13px;color:var(--muted);margin-left:10px}
-.filters.still{position:static;margin:0 0 10px} .whose{display:block;color:var(--muted);margin-top:2px} .extras{list-style:none;padding:0;margin:0 0 18px;max-width:72em}
+select.level:disabled{opacity:.5;cursor:not-allowed} .filters.still{position:static;margin:0 0 10px} .whose{display:block;color:var(--muted);margin-top:2px} .extras{list-style:none;padding:0;margin:0 0 18px;max-width:72em}
 .extras li{margin:6px 0;color:var(--muted)} .extras b{color:var(--ink)} #choice-lines{white-space:pre-wrap}
 .grid td{text-align:center;min-width:46px} .grid td.num{text-align:right}
 .grid td.harms,.grid td.start-with{text-align:left} .grid td.start-with{white-space:normal;min-width:220px}
@@ -3660,7 +3660,8 @@ document.documentElement.classList.add('js');
     let hidden = 0;
     selects.forEach((select, rule) => {
       const row = select.closest('tr'), data = LEVELS[rule], edited = select.value !== data.level;
-      row.querySelector('.does').textContent = installs(rule) ? does(rule, select.value) : 'Left out with its part';
+      select.disabled = !installs(rule);
+      row.querySelector('.does').textContent = select.disabled ? 'Not installed' : does(rule, select.value);
       row.querySelector('.whose').textContent = edited ? 'Changed here, was ' + named(select, data.level)
         : data.asked ? 'The first run starts it here, for the team to decide' : data.level !== data.default ? 'The team’s choice; default ' + named(select, data.default) : data.reason ? 'The team’s choice' : '';
       row.hidden = show === 'found' ? !data.found : show === 'open' ? data.ran || data.found > 0
@@ -3670,9 +3671,11 @@ document.documentElement.classList.add('js');
     document.querySelectorAll('details.levels').forEach(group => {
       const mine = [...group.querySelectorAll('tr[data-rule]')], shown = mine.filter(row => !row.hidden).length;
       const waiting = mine.filter(row => row.querySelector('.does').textContent.startsWith('Reported')).length;
+      const off = mine.filter(row => row.querySelector('select').disabled).length, box = boxes.find(box => box.value === group.dataset.part);
       group.hidden = !shown;
       group.querySelector('.how').textContent = (shown < mine.length ? shown + ' of ' : '') + mine.length + (mine.length === 1 ? ' rule' : ' rules')
-        + (waiting ? ', ' + waiting + ' to decide' : '');
+        + (waiting ? ', ' + waiting + ' to decide' : '')
+        + (off && box ? ' · ' + (off < mine.length ? off + ' ' : '') + 'not being installed: tick ' + label(box.value) + ' above to include ' + (mine.length === 1 ? 'it' : 'them') : '');
     });
     const changed = edits().length;
     if ($('level-edits')) $('level-edits').textContent = changed ? changed + (changed === 1 ? ' change' : ' changes')
