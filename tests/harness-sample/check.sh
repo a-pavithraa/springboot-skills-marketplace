@@ -1292,6 +1292,8 @@ class CarrierLogins {
     record GeneratedLogin(String url, Generated credentials) {}
 
     record NextPage(String query, String nextPageToken) {}
+
+    record LoginLimits(java.time.Duration activationTokenTtl, java.time.Instant passwordChanged) {}
 }
 JAVA
 cat > src/main/java/com/acme/shop/orders/Throttle.java <<'JAVA'
@@ -1389,8 +1391,8 @@ for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin PrinterLogin 
 done
 if grep -qF 'CarrierLogins$PagedLogin> has a generated toString that prints accessToken, nextPageToken' out.log; then pass "CodeRulesTests: a record that prints a secret keeps the text a baseline recorded for it"
 else fail "CodeRulesTests: PagedLogin's text changed, so a recorded violation would read as a new one"; fi
-if grep -qE 'CarrierLogins\$(MaskedLogin|StarredLogin|BuiltLogin|NextPage)>' out.log; then fail "CodeRulesTests: a type that masks itself or a page token was rejected"
-else pass "CodeRulesTests: a component whose own toString leaves the secret out, and a page token, pass"; fi
+if grep -qE 'CarrierLogins\$(MaskedLogin|StarredLogin|BuiltLogin|NextPage|LoginLimits)>' out.log; then fail "CodeRulesTests: a type that masks itself, a page token or a time was rejected"
+else pass "CodeRulesTests: a component whose own toString leaves the secret out, a page token and a time pass"; fi
 if grep -qF "Ledger.named()" out.log; then fail "CodeRulesTests: a @Transactional that names its manager was rejected"
 else pass "CodeRulesTests: a @Transactional that names its manager passes"; fi
 if grep -qF "Ledger.jakarta()> uses jakarta.transaction.Transactional, which can't name a manager" out.log; then pass "CodeRulesTests: jakarta.transaction.Transactional beside two DataSources"
@@ -3822,8 +3824,26 @@ echo 'spring.aplication.group=shop' >> src/main/resources/application.properties
 printf '# ours\r\n\r\nCodeRulesTests.codeLogsInsteadOfPrinting=warn\r\nCodeRulesTests.noSuchRule=error\r\n' > $rules
 printf 'ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent=warn goes with the rename\nModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n' >> $rules
 warned=target/harness-warnings
-if GITHUB_STEP_SUMMARY=$WORK/summary.md "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
-  pass "choices: at warn new violations don't fail"
+# A team's own rule against printing that reads the test classes too, the harness's among them.
+cat > src/test/java/com/acme/shop/TeamRulesTests.java <<'JAVA'
+package com.acme.shop;
+
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.library.GeneralCodingRules;
+import org.junit.jupiter.api.Test;
+
+class TeamRulesTests {
+    @Test
+    void nothingPrints() {
+        GeneralCodingRules.NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS.check(new ClassFileImporter()
+                .withImportOption(new ImportOption.OnlyIncludeTests())
+                .importPackages("com.acme.shop"));
+    }
+}
+JAVA
+if GITHUB_STEP_SUMMARY=$WORK/summary.md "$MVN" -B test $three,TeamRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+  pass "choices: at warn new violations don't fail, nor does printing them break a team's own rule against it"
   if grep -qF '  Method <com.acme.shop.orders.Orders.total(' $warned/CodeRulesTests.codeLogsInsteadOfPrinting.txt \
     && [ "$(cat $warned/ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent.txt)" = \
       "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted: goes with the rename" ]; then

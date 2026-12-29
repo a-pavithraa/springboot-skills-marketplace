@@ -3033,8 +3033,8 @@ class PlainWordsTests(unittest.TestCase):
     def test_the_builds_limits_read_as_what_was_skipped_and_what_to_do(self):
         warning = ("No build wrapper in this commit; audited with the system mvn. Add mvnw before applying the harness. "
                    "Spring Boot 3.5.0: assessed without the parts that need Boot 4 (the observability pack, and the "
-                   "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4. Migrate to Boot 4 before applying the "
-                   "harness. Something new.")
+                   "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4. The harness installs without them "
+                   "too. Something new.")
         skipped, todo, other = assess.plain_limits(warning)
         self.assertEqual(1, len(skipped))
         self.assertIn("This project is on Spring Boot 3.5.0", skipped[0])
@@ -3356,6 +3356,29 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<p class="headline"><b>1 rule violation today, in orders.</b>', page)
         self.assertNotIn("http", page.split("<body>")[1])
         json.dumps(report)
+
+    def test_a_boundary_finding_reads_as_text_not_as_its_key(self):
+        for key, said in (("cycle|catalog|orders", "catalog -> orders"), ("unused-allowance|orders|billing", "orders -> billing"),
+                          ("wide-allowance|orders|billing", "orders -> billing"), ("wildcard-allowance|orders|*", "orders -> *"),
+                          ("layer-interface|orders|service", "orders :: service"),
+                          ("open|orders|depends|billing", "orders depends billing"),
+                          ("other|Module 'orders' is odd", "Module 'orders' is odd")):
+            kind, _, rest = key.partition("|")
+            self.assertEqual(said, assess.boundary_text(kind, rest))
+
+    def test_a_package_that_holds_only_tests_is_not_counted_as_a_module(self):
+        findings = [finding("CodeRulesTests.x", module, 1) for module in ("orders", "integration", "(root)")]
+        lines = {"lines": 10, "comments": 1, "decisions": 0}
+        report = {**modules_report(findings, {"orders": 1}, {"orders": lines, "catalog": lines, "(root)": lines}),
+                  "main_classes": 9}
+        self.assertIn(", 2 modules.", assess.count_line(report))
+        page = assess.render(report)
+        self.assertIn('Modules<span class=c title="2 modules">2</span>', page)
+        self.assertIn("9 main\nclasses in 2 modules", page)
+        self.assertIn("<b>1 of 2</b>", page.split("Modules with no rule violations")[1][:60])
+        # Its findings stay in reach, apart from the modules.
+        apart = page.split("<summary>Project root, build and test-only packages · 2 findings</summary>")[1]
+        self.assertIn('data-module="integration"', apart.split("</details>")[0])
 
     def test_modules_are_ranked_and_count_gates_before_signals(self):
         findings = [finding("CodeRulesTests.x", "orders", 1), finding("CodeRulesTests.x", "orders", 2),
@@ -3913,7 +3936,7 @@ class UncheckedBuildTests(unittest.TestCase):
     def test_a_failed_build_exits_1_and_shows_no_zero_counts(self):
         code, shown, report = self.assess([], "baseline.py failed, so the gate findings are incomplete:\nBOOM")
         self.assertEqual(1, code)
-        self.assertIn("Couldn't check the build's rules. 0 signals, 1 modules.", shown)
+        self.assertIn("Couldn't check the build's rules. 0 signals, 0 modules.", shown)
         self.assertIn("BOOM", shown)
         self.assertNotIn("0 causes", shown)
         self.assertIn("Couldn't check the build's rules", assess.brief(report))

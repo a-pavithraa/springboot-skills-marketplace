@@ -1117,7 +1117,9 @@ class CodeRulesTests {
                                 && !BOXED.contains(field.getRawType().getName()))
                         .filter(field -> namesASecret(field.getName()))
                         .toList();
+                // A time says how long the secret lasts or when it was made, as in tokenTtl.
                 if (secrets.stream().anyMatch(field -> !PAGE_TOKEN.matcher(field.getName()).find()
+                        && !field.getRawType().getPackageName().equals("java.time")
                         && !leavesItsSecretsOut(field.getRawType()))) {
                     // All of them, and sorted: a recorded violation must read the same after an update and on every run.
                     events.add(SimpleConditionEvent.violated(record, record.getDescription()

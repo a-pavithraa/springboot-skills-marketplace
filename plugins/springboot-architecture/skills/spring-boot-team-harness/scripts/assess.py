@@ -575,6 +575,13 @@ def first_class(text: str, base: str, bare: bool = False) -> str | None:
     return ".".join(parts[:end + 1]).split("$")[0]
 
 
+def boundary_text(kind: str, rest: str) -> str:
+    """A recorded boundary breach for a reader: its key joins its parts with |."""
+    joins = {"layer-interface": " :: ", "open": " ", **dict.fromkeys(
+        ("cycle", "dependency", "unused-allowance", "wide-allowance", "wildcard-allowance"), " -> ")}
+    return rest.replace("|", joins.get(kind, "|"))
+
+
 def modulith_module(rest: str, base: str) -> str:
     """The module a Spring Modulith violation is in, named as the rest of the report names it."""
     named = re.search(r"Module '([^']+)'", rest)
@@ -614,7 +621,7 @@ def gate_findings(clone: Path, base: str, baseline_output: str) -> list[dict]:
         module = modulith_module(rest, base)
         findings.append({"id": finding_id("modulith", key), "kind": "gate", "area": "modules", "module": module,
                          "rule": f"ModuleBoundariesTests.{kind}",
-                         "detail": rest.replace("|", " -> ") if kind in ("cycle", "dependency") else rest})
+                         "detail": boundary_text(kind, rest)})
     # "  CodeRulesTests.rule: violation" per violation of a rule baseline.py never records.
     unrecorded = re.search(r"Not recorded \(fix these\):[^\n]*\n((?:  .+\n?)*)", baseline_output)
     for line in (unrecorded.group(1).splitlines() if unrecorded else []):
@@ -1303,8 +1310,8 @@ def assess_gates(target: Path, base: str, log: Path, modules: bool | list[str] |
     if boot3:
         warning = " ".join(filter(None, (warning, (
             f"Spring Boot {version}: assessed without the parts that need Boot 4 (the observability pack, and the "
-            "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4. Migrate to Boot 4 before applying the "
-            "harness."))))
+            "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4."
+            + (" The harness installs without them too." if version.startswith("3.") else "")))))
     # A project that installed some parts is still assessed by every rule, or a bug under a rule it left out would read
     # as fixed.
     test_dir = target / "src" / "test" / "java" / Path(*base.split("."))
@@ -2182,12 +2189,17 @@ def module_api_declared(source: Path) -> bool:
                for path in (source / "src" / "main" / "java").rglob("package-info.java"))
 
 
+def code_modules(report: dict) -> list[dict]:
+    """The rows of modules that hold main code: not the project's root and build, nor a package only tests are in."""
+    return [row for row in report["modules"] if row["module"] not in PROJECT_ROWS and not row.get("test_only")]
+
+
 def count_line(report: dict) -> str:
     """The counts a reader starts from. A cause is one fix, so the causes, not the findings, say how much work there is:
     a type every module uses can be a thousand findings."""
     gates = sum(1 for finding in report["findings"] if finding["kind"] == "gate")
     gate_causes = sum(1 for entry in report.get("causes") or causes(report["findings"]) if entry["kind"] == "gate")
-    read = f"{len(report['findings']) - gates} signals, {len(report['modules'])} modules."
+    read = f"{len(report['findings']) - gates} signals, {len(code_modules(report))} modules."
     if report["build_note"] and not gates:
         return f"Couldn't check the build's rules. {read}"
     return (("Couldn't check every build rule. So far: " if report["build_note"] else "")
@@ -2807,6 +2819,8 @@ def summarise(findings: list[dict], churned: dict[str, int], density: dict[str, 
         mine = [finding for finding in findings if finding["module"] == module]
         lines = density.get(module, {}).get("lines", 0)
         rows.append({"module": module, "churn": churned.get(module, 0), "tests": tests.get(module, 0),
+                     # The density counts main code, so a module it doesn't know holds none.
+                     "test_only": bool(density) and module not in density and module not in PROJECT_ROWS,
                      "areas": {area: sum(1 for finding in mine if finding["area"] == area) for area in AREAS},
                      "gate_findings": sum(1 for finding in mine if finding["kind"] == "gate"),
                      "comment_density": round(density.get(module, {}).get("comments", 0) / lines, 3) if lines else None,
@@ -4140,7 +4154,8 @@ def plain_limits(warning: str) -> tuple[list[str], list[str], list[str]]:
         elif boundaries:
             skipped.append(f"Module boundaries: {boundaries.group(1)}, so findings about them are missing here, not zero. If "
                            "the project's packages are modules, assess again with `--modules`.")
-        elif not sentence or re.match(r"(Add (mvnw|gradlew)|Migrate to Boot 4) before applying the harness\.", sentence):
+        elif not sentence or re.match(r"(Add (mvnw|gradlew)|Migrate to Boot 4) before applying the harness\.|"
+                                         r"The harness installs without them too\.", sentence):
             continue
         else:
             other.append(sentence)
@@ -4818,7 +4833,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 
     classes = report.get("main_classes", 0)
     rejected = sum(1 for finding in gates if finding["area"] == "null-safety")
-    code_rows = [row for row in rows if row["module"] not in PROJECT_ROWS]
+    code_rows = code_modules(report)
     clean_modules = sum(1 for row in code_rows if not row["gate_findings"])
     archunit = [key for key in catalog if key not in FIXED_RULES]
     broken = {rule_key(finding) for finding in gates} & set(archunit)
@@ -4902,9 +4917,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                       "pack": bool(report.get("observability_installed")), "nullaway": not without_nullaway(report)}
 
     churned = {row["module"]: row["churn"] for row in rows}
-    ranked_rows = [row for row in rows if row["module"] not in PROJECT_ROWS and any(row["areas"].values())]
-    quiet = [row for row in rows if row["module"] not in PROJECT_ROWS and not any(row["areas"].values())]
-    project = [row for row in rows if row["module"] in PROJECT_ROWS]
+    ranked_rows = [row for row in code_rows if any(row["areas"].values())]
+    quiet = [row for row in code_rows if not any(row["areas"].values())]
+    project = [row for row in rows if row not in code_rows]
     # One scale for every bar, so a module's length says how much it holds next to the others.
     largest_total = max([sum(row["areas"].values()) for row in rows] + [1])
 
@@ -4955,7 +4970,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     if project:
         held = sum(sum(row["areas"].values()) for row in project)
         counted = f' · {held} {"finding" if held == 1 else "findings"}' if built or held else ""
-        grid += (f'<details class="project"><summary>Project root and build{counted}</summary>'
+        held_apart = ("Project root, build and test-only packages" if any(row.get("test_only") for row in project)
+                      else "Project root and build")
+        grid += (f'<details class="project"><summary>{held_apart}{counted}</summary>'
                  f'{module_table("".join(module_row(row) for row in project))}</details>')
     totals = sorted((sum(row["areas"].values()) for row in ranked_rows), reverse=True)
     insight = ""
