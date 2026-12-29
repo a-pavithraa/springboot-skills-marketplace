@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Advises on a source file a change takes over LIMIT bytes, or makes larger when it was over already. A file passes that
-# size mostly when one class does several jobs, and agents add to the file that is already there. Tools' defaults go from
-# 750 lines to 2,000, no study gives a limit, and only someone who has read the code can say whether it belongs together.
-# So nothing fails: the Stop hook gives this to the agent, which splits the file or says why not, and a pull request
-# shows it as a warning. It also points out a new numbered copy, such as OrderService2 next to OrderService.
+# Advises on a production file a change takes over LIMIT bytes, or adds GROWTH bytes to when it was over already. A file
+# passes that size mostly when one class does several jobs, and agents add to the file that is already there. Tools'
+# defaults go from 750 lines to 2,000, no study gives a limit, and only someone who has read the code can say whether it
+# belongs together. So nothing fails: the Stop hook gives this to the agent, which splits the file or says why not, and a
+# pull request shows it as a warning, for the reviewer to decide. It also points out a new numbered copy, such as
+# OrderService2 next to OrderService.
+#
+# Tests and small additions are left out: in the history of three public projects they were 515 of 522 warnings, in one of
+# four commits that changed Java. Advice that comes that often is ignored.
 #
 # Usage: check-file-size.sh <base-commit>       the files a pull request adds or changes, as GitHub warnings
 #        check-file-size.sh <commit> - < files   the files listed on stdin, one per line, in the form of the rules' advice
@@ -14,6 +18,7 @@
 set -u
 # About 600 lines of Java.
 LIMIT=30000
+GROWTH=5000
 base=${1:?usage: check-file-size.sh <base-commit> [-]}
 
 checked() {
@@ -46,6 +51,12 @@ numbered_copy() {
   [[ ${name%.*} =~ ^(.*[^0-9])[0-9]+$ ]] && [ -f "$(dirname "$1")/${BASH_REMATCH[1]}.${name##*.}" ]
 }
 
+# In a source set for tests (src/test, src/integrationTest, src/it), or named as JavaScript and Python name theirs.
+is_test() {
+  local tests='/src/(test[^/]*|[^/]*Test[^/]*|it)/|/__tests__/|\.(test|spec)\.[a-z]+$|/test_[^/]*\.py$'
+  [[ "/$1" =~ $tests ]]
+}
+
 # Without carriage returns: Git can check a file out with CRLF and store it with LF.
 bytes() { tr -d '\r' | wc -c | tr -d ' '; }
 
@@ -69,12 +80,13 @@ while IFS= read -r file; do
   elif numbered_copy "$file"; then
     named+=$(found "$NAME" "$file" "This is a new numbered copy of the class next to it.")$'\n'
   fi
-  if [ "$size" -gt "$LIMIT" ] && [ "$size" -gt "$before" ]; then
-    if [ "$before" -eq 0 ]; then what="This new or moved file is over the limit."
-    elif [ "$before" -gt "$LIMIT" ]; then what="This file was over the limit already and grew."
-    else what="This change takes the file over the limit."; fi
-    sized+=$(found "$SIZE" "$file" "$what")$'\n'
-  fi
+  is_test "$file" && continue
+  what=""
+  if [ "$size" -le "$LIMIT" ]; then :
+  elif [ "$before" -eq 0 ]; then what="This new or moved file is over the limit."
+  elif [ "$before" -le "$LIMIT" ]; then what="This change takes the file over the limit."
+  elif [ $((size - before)) -ge "$GROWTH" ]; then what="This file was over the limit already and grew by $((GROWTH / 1000)) KB or more."; fi
+  [ -z "$what" ] || sized+=$(found "$SIZE" "$file" "$what")$'\n'
 done <<< "$files"
 
 if $for_agent; then

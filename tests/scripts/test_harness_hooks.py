@@ -720,17 +720,18 @@ class FileSizeCheckTests(unittest.TestCase):
         self.assertNotIn("Old.java", output)
 
     def test_the_harnesss_own_files_and_projects_an_old_lock_doesnt_name(self):
-        rule_test = "backend/src/test/java/com/acme/CodeRulesTests.java"
-        lock = {".claude/harness.lock": '{\n  "%s": "abc"\n}\n' % rule_test}
-        self.assertEqual(self.check({**lock, rule_test: LARGE}), "")
+        own = "backend/src/main/java/com/acme/HandledFailureFilter.java"
+        lock = {".claude/harness.lock": '{\n  "%s": "abc"\n}\n' % own}
+        self.assertEqual(self.check({**lock, own: LARGE}), "")
         output = self.check({"backend/src/main/java/com/acme/New.java": LARGE, "scripts/tool.py": LARGE})
         self.assertIn("backend/src/main/java/com/acme/New.java", output)
         self.assertNotIn("tool.py", output)
 
-    def test_an_old_file_over_the_limit_is_named_only_when_it_grows(self):
-        self.assertEqual(self.check({"src/main/java/com/acme/Old.java": LARGE.replace("Big", "Bag")}), "")
-        output = self.check({"src/main/java/com/acme/Old.java": LARGE + "// more\n"})
-        self.assertIn("Old.java::This file was over the limit already and grew.", output)
+    def test_an_old_file_over_the_limit_is_named_only_when_it_grows_a_lot(self):
+        for text in (LARGE.replace("Big", "Bag"), LARGE + "// more\n", LARGE + "// x\n" * 990):
+            self.assertEqual(self.check({"src/main/java/com/acme/Old.java": text}), "")
+        output = self.check({"src/main/java/com/acme/Old.java": LARGE + "// x\n" * 1000})
+        self.assertIn("Old.java::This file was over the limit already and grew by 5 KB or more.", output)
         self.assertIn("Leave the code that was there before where it is", output)
 
     def test_windows_line_endings_do_not_count_as_growth(self):
@@ -740,6 +741,20 @@ class FileSizeCheckTests(unittest.TestCase):
             (self.root / f"src/main/java/com/acme/{name}.java").write_text(text, encoding="utf-8", newline="\r\n")
         listed = "src/main/java/com/acme/Old.java\nsrc/main/java/com/acme/Edge.java\n"
         self.assertEqual(self.run_check("HEAD", "-", listed=listed), "")
+
+    def test_the_size_of_a_test_is_left_out_but_not_its_numbered_name(self):
+        tests = ("src/test/java/com/acme/BigTests.java", "src/integrationTest/java/com/acme/BigIT.java",
+                 "src/testFixtures/kotlin/com/acme/Data.kt", "src/main/frontend/src/__tests__/Big.tsx",
+                 "src/main/frontend/src/Big.spec.ts", "src/app/test_models.py")
+        self.assertEqual(self.check(dict.fromkeys(tests, LARGE)), "")
+        output = self.check({"src/test/java/com/acme/BigTests2.java": LARGE})
+        self.assertEqual(output.count("::warning"), 1, output)
+        self.assertIn("BigTests2.java::This is a new numbered copy", output)
+
+    def test_a_production_package_or_folder_that_sounds_like_a_test_is_not_one(self):
+        output = self.check({"src/main/java/com/acme/test/New.java": LARGE, "src/contest/src/main/java/Rank.java": LARGE})
+        self.assertIn("New.java::", output)
+        self.assertIn("Rank.java::", output)
 
     def test_small_files_generated_code_migrations_and_other_formats_are_left_out(self):
         self.assertEqual(self.check({"src/main/java/com/acme/A.java": "class A { int x; }\n",
@@ -1329,7 +1344,7 @@ class StopHookInSubfolderTests(StopHookFixture, unittest.TestCase):
         self.size_check(kotlin)
         self.start_session()
         self.write_source(SOURCES["A"], LARGE)
-        self.write_source(kotlin, LARGE + "// more\n")
+        self.write_source(kotlin, LARGE * 2)
         result = self.stop()
         self.assertEqual(result.blocked, True)
         self.assertIn("This is advice", result.reason)
@@ -1337,7 +1352,7 @@ class StopHookInSubfolderTests(StopHookFixture, unittest.TestCase):
         self.assertIn(f"{kotlin}: This file was over the limit already and grew", result.reason)
         self.assertEqual(self.results()[-2:], ["passed", "advised"])
         self.message = "A and Old stay whole: the new lines belong to what is there."
-        self.write_source(kotlin, LARGE + "// more\n// and more\n")
+        self.write_source(kotlin, LARGE * 2 + "// more\n")
         self.assertEqual(self.stop().blocked, False, "the same advice came back because the file changed size")
 
     def test_a_pass_of_another_session_does_not_hide_a_large_file(self):

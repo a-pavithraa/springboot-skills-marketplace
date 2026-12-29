@@ -79,7 +79,7 @@ flowchart LR
 | --- | --- | --- |
 | **Before it starts** | `AGENTS.md` (Claude Code reads it through `CLAUDE.md`) | The agent drafts the repo-specific sections from the code; the team corrects them. Asks for a plan on larger changes, a failing test first for bugs |
 | **While it works** | PreToolUse hook (`--guardrails`) | Refuses force-pushes, `git reset --hard`, `git clean -f`, edits to applied Flyway migrations, rule tests, violation records and `package-info.java` |
-| **Before it says done** | Stop hook (`--guardrails`) | Runs the Docker-free gates on changed code and sends errors back. Blocks only on files the session changed. Advises on a source file that grew past 30 KB and on numbered copies such as `OrderService2` |
+| **Before it says done** | Stop hook (`--guardrails`) | Runs the Docker-free gates on changed code and sends errors back. Blocks only on files the session changed. Advises on a production file that a change takes over 30 KB, or adds 5 KB to past that, and on numbered copies such as `OrderService2` |
 | **Before merge** | CI: `verify`, and the integrity check (`--guardrails`) | The integrity check fails a PR that weakens a rule, grows a violation record, widens a module's `allowedDependencies` or edits an applied migration. Label `harness-rule-change` accepts an intended change |
 | **In review** | `REVIEW.md` | The team's failure rules, high-risk changes, what not to report. At most five findings, each traced from an entry point to a wrong result. In a trial, reviewers with the rules found a planted break in 6 of 6 reviews, against 0 of 6 without, at the same cost |
 
