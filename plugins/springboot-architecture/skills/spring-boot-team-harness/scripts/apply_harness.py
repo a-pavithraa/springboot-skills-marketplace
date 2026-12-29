@@ -1088,18 +1088,16 @@ def old_jdks(workflow: str) -> list[str]:
     return sorted({major for major in majors if int(major) < 21}, key=int)
 
 
-def collapse_installed(attributes: str, current: set[str], folder: str) -> str:
+def collapse_installed(attributes: str, current: set[str], locked: set[str], folder: str) -> str:
     """.gitattributes with the harness's own test files in this folder marked as generated, which GitHub collapses in a
-    pull request: thousands of lines nobody wrote there hide the few to review. A file the team edited stays open."""
-    mark = " linguist-generated"
-
-    def ours(line: str) -> bool:
-        path = line.removesuffix(mark).strip('"')
-        return line.endswith(mark) and path.startswith(folder) and path.endswith(".java")
-    kept = [line for line in attributes.splitlines() if not ours(line)]
-    marked = [(f'"{key}"' if " " in key else key) + mark for key in sorted(current)
-              if key.startswith(folder) and key.endswith(".java")]
-    return "".join(line + "\n" for line in kept + marked)
+    pull request: thousands of lines nobody wrote there hide the few to review. A file the team edited stays open.
+    Only lines naming a file the harness wrote change, and the rest keep their place."""
+    def marks(keys: set[str]) -> list[str]:
+        return [(f'"{key}"' if " " in key else key) + " linguist-generated" for key in sorted(keys)
+                if key.startswith(folder) and key.endswith(".java")]
+    stale = marks(locked - current)
+    kept = [line for line in attributes.splitlines() if line not in stale]
+    return "".join(line + "\n" for line in kept + [mark for mark in marks(current) if mark not in kept])
 
 
 class Changes:
@@ -2251,7 +2249,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     lead = "" if not present or present.endswith("\n") else "\n"
     shell = "" if not guardrails or re.search(r"^\*\.sh\s.*eol=lf", present, re.M) else lead + "*.sh text eol=lf\n"
     folder = Path(os.path.relpath(project / test_dir, root)).as_posix() + "/"
-    wanted = collapse_installed(present + shell, changes.current, folder)
+    wanted = collapse_installed(present + shell, changes.current, set(changes.lock), folder)
     if wanted == present:
         changes.keep(at_root(".gitattributes"), "up to date")
     else:

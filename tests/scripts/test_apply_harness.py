@@ -1173,6 +1173,22 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(backend, "--guardrails")
         self.assertEqual(first, (repo / ".gitattributes").read_text(encoding="utf-8"))
 
+    def test_marks_the_team_wrote_stay_and_two_projects_leave_each_others_lines_in_place(self):
+        repo = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        tests = "one/src/test/java/com/acme/orders/"
+        team = f"{tests}generated/Example.java linguist-generated\n{tests}fixtures/*.java linguist-generated\n"
+        attributes = repo / ".gitattributes"
+        attributes.write_text(team, encoding="utf-8")
+        for name in ("one", "two"):
+            shutil.copytree(self.project(STANDARD), repo / name)
+            self.run_script(repo / name)
+        first = attributes.read_text(encoding="utf-8")
+        self.assertTrue(first.startswith(team), first)
+        for name in ("one", "two"):
+            self.run_script(repo / name)
+            self.assertEqual(first, attributes.read_text(encoding="utf-8"), name)
+
     def test_a_first_install_adds_rules_and_no_agent_or_null_checks(self):
         root = self.project(STANDARD)
         before = self.installed_files(root)
