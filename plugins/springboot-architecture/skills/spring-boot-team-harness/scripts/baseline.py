@@ -113,6 +113,8 @@ KNOWN_FAILURES = (
      "MAVEN_OPTS or org.gradle.jvmargs."),
     ("The forked VM terminated without properly saying goodbye", "The test JVM was killed, usually because the "
      "machine or container ran out of memory. Give it more memory, or lower the heaps."),
+    ("surefire.junit4.JUnit4Provider", "Surefire ran the tests as JUnit 4, so it saw no JUnit 5 or later test, the "
+     "project's own included. The old junit-platform-runner dependency makes it do that: remove it."),
     ("warnings found and -Werror specified", "The build turns compiler warnings into errors. If the warnings are Error "
      "Prone's, switch those off: -XepDisableAllWarnings after the harness's -Xplugin:ErrorProne in the pom, or "
      "options.errorprone.disableAllWarnings = true for compileJava in the Gradle build. The checks that fail the build "
@@ -356,12 +358,14 @@ def failure(project: Path, headline: str, output: str) -> str:
 
 
 def build(project: Path, *args: str) -> tuple[int, str]:
+    # A test run isn't quiet: when no test ran, only the build tool's own lines say why.
+    quiet = [] if "test" in args else ["-q"]
     if gradle_build_file(project):
         command = [str(project / "gradlew.bat")] if os.name == "nt" else ["./gradlew"]
-        command.append("-q")
+        command += quiet
     else:
         command = [str(project / "mvnw.cmd")] if os.name == "nt" else ["./mvnw"]
-        command += ["-q", "-B"]
+        command += [*quiet, "-B"]
     result = subprocess.run([*command, *args], cwd=project, capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
     return result.returncode, result.stdout + result.stderr

@@ -1298,8 +1298,8 @@ def assess_gates(target: Path, base: str, log: Path, modules: bool | list[str] |
     if boot3:
         warning = " ".join(filter(None, (warning, (
             f"Spring Boot {version}: assessed without the parts that need Boot 4 (the observability pack, and the "
-            "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4. Migrate to Boot 4 before applying the "
-            "harness."))))
+            "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4."
+            + (" The harness installs without them too." if version.startswith("3.") else "")))))
     # A project that installed some parts is still assessed by every rule, or a bug under a rule it left out would read
     # as fixed.
     test_dir = target / "src" / "test" / "java" / Path(*base.split("."))
@@ -4016,7 +4016,8 @@ def plain_limits(warning: str) -> tuple[list[str], list[str], list[str]]:
         elif boundaries:
             skipped.append(f"Module boundaries: {boundaries.group(1)}, so findings about them are missing here, not zero. If "
                            "the project's packages are modules, assess again with `--modules`.")
-        elif not sentence or re.match(r"(Add (mvnw|gradlew)|Migrate to Boot 4) before applying the harness\.", sentence):
+        elif not sentence or re.match(r"(Add (mvnw|gradlew)|Migrate to Boot 4) before applying the harness\.|"
+                                         r"The harness installs without them too\.", sentence):
             continue
         else:
             other.append(sentence)

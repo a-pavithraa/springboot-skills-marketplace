@@ -10,6 +10,7 @@ import io
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -262,6 +263,21 @@ class RulesThatRanTests(unittest.TestCase):
                 self.assertEqual({"CodeRulesTests.one", "DesignRulesTests.three"}, ran)
                 self.assertEqual("Not checked (skipped in the test run): CodeRulesTests.two\n", printed)
                 shutil.rmtree(self.project / folder)
+
+    def test_a_test_run_keeps_what_the_build_tool_says_about_it(self):
+        # Under -q neither tool says which test provider it chose or that it skipped the tests, so a run of no test
+        # left an empty log.
+        done = subprocess.CompletedProcess([], 0, "", "")
+        for build_file in ("pom.xml", "build.gradle"):
+            (self.project / build_file).write_text("")
+            with self.subTest(build_file=build_file), mock.patch.object(baseline.subprocess, "run", return_value=done) as run:
+                for step, quiet in (("rules", False), ("modules", False), ("compile", True)):
+                    baseline.build(self.project, *baseline.steps(self.project)[step])
+                    self.assertEqual(quiet, "-q" in run.call_args.args[0], step)
+            (self.project / build_file).unlink()
+        message = baseline.failure(self.project, "CodeRulesTests didn't run",
+                                   "[INFO] Using auto detected provider org.apache.maven.surefire.junit4.JUnit4Provider\n")
+        self.assertIn("junit-platform-runner", message)
 
     def test_a_class_that_did_not_run_stops_and_is_named(self):
         write_report(self.project, "CodeRulesTests", ["one", "two"])

@@ -3006,8 +3006,8 @@ class PlainWordsTests(unittest.TestCase):
     def test_the_builds_limits_read_as_what_was_skipped_and_what_to_do(self):
         warning = ("No build wrapper in this commit; audited with the system mvn. Add mvnw before applying the harness. "
                    "Spring Boot 3.5.0: assessed without the parts that need Boot 4 (the observability pack, and the "
-                   "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4. Migrate to Boot 4 before applying the "
-                   "harness. Something new.")
+                   "Jackson 3 and Flyway starter rules), on Spring Modulith 1.4. The harness installs without them "
+                   "too. Something new.")
         skipped, todo, other = assess.plain_limits(warning)
         self.assertEqual(1, len(skipped))
         self.assertIn("This project is on Spring Boot 3.5.0", skipped[0])
