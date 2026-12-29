@@ -119,7 +119,16 @@ if [ "$(cat "$SESSION")" = "$current" ]; then
 fi
 
 state=$(printf '%s\n' "$current" | git hash-object --stdin)
-if [ -f "$PASSED" ] && [ "$(cat "$PASSED")" = "$state" ]; then
+# The session owns the files that differ from its starting point before formatting, so a legacy file that Spotless
+# would touch never becomes the session's.
+changed=$(diff <(cat "$SESSION") <(printf '%s\n' "$current") | sed -n 's/^[<>] [0-9a-f]* //p' | sort -u | grep . || true)
+count=$(printf '%s\n' "$changed" | grep -c . || true)
+# The rules that read the test classes take a third of the time and most of the memory. They wait for the full build
+# while the session has changed nothing but production code. A pass without them doesn't count for a session that needs them.
+scope=""
+printf '%s\n' "$changed" | grep -qv '^src/main/' || scope=" production"
+passed=$(cat "$PASSED" 2> /dev/null)
+if [ "$passed" = "$state" ] || [ "$passed" = "$state${scope:- none}" ]; then
   record already-passed
   exit 0
 fi
@@ -158,14 +167,9 @@ stop_if_not_run() {
     || return 0
   record unverified environment "$count"
   printf '{"systemMessage":"%s"}\n' "$({ echo "Harness: the build could not run, so this turn's changes were not checked. Check its output first, then the JDK: JAVA_HOME=${JAVA_HOME:-unset}. It printed:"
-    printf '%s\n' "$1" | grep . | head -10; } | json_text)"
+    printf '%s\n' "$1" | grep . | grep -v '^NOTE: Picked up' | head -10; } | json_text)"
   exit 0
 }
-
-# The session owns the files that differ from its starting point before formatting, so a legacy file that Spotless
-# would touch never becomes the session's.
-changed=$(diff <(cat "$SESSION") <(printf '%s\n' "$current") | sed -n 's/^[<>] [0-9a-f]* //p' | sort -u | grep . || true)
-count=$(printf '%s\n' "$changed" | grep -c . || true)
 
 # Spotless matches these regexes against absolute paths: only the session's Java files get formatted.
 # The case loops live in functions because Bash 3.2, the macOS default, can't parse case inside $( ).
@@ -229,9 +233,25 @@ if [ -f "$size_check" ] && ! output=$(printf '%s\n' "$changed" | bash "$size_che
   block "The file-size check failed on files you changed. Fix them as it says, then finish:" "$output" file-size
 fi
 if $GRADLE; then
-  run_gates() { ./gradlew -q harnessCheck; }
+  run_gates() { ./gradlew -q harnessCheck ${scope:+-Pharness.productionOnly=true}; }
 else
-  run_gates() { "$MAVEN" -q -B test -Dtest="$FAST_TESTS" -Dsurefire.failIfNoSpecifiedTests=false; }
+  # No rule needs the front end that frontend-maven-plugin builds, here or in a parent pom. These are its goals' switches.
+  skip=""
+  for goal in installnodenpm installyarn installnodepnpm installnodecorepack installbun npm yarn bower bun corepack ember \
+      grunt gulp jspm karma npx pnpm webpack; do
+    skip="$skip -Dskip.$goal"
+  done
+  # These JVMs live for seconds, too short for the slower, better compiler to pay off. The daemon would keep the option for
+  # the developer's own builds.
+  case "$MAVEN" in
+    *mvnd | *mvnd.cmd | *mvnd.exe) ;;
+    *) export JDK_JAVA_OPTIONS="${JDK_JAVA_OPTIONS:-} -XX:TieredStopAtLevel=1" ;;
+  esac
+  # shellcheck disable=SC2086 # The switches have no spaces.
+  run_gates() {
+    "$MAVEN" -q -B test -Dtest="$FAST_TESTS" -Dsurefire.failIfNoSpecifiedTests=false \
+      ${scope:+-Dharness.productionOnly=true} $skip
+  }
 fi
 
 # How a diagnostic names a file: compiler errors by path, ArchUnit by class name, other checks by file name.
@@ -261,7 +281,7 @@ warnings() {
             heading = ""; print; next } }'
 }
 if output=$(run_gates 2>&1); then
-  printf '%s\n' "$state" > "$PASSED"
+  printf '%s\n' "$state$scope" > "$PASSED"
   rm -f "$FAILED"
   record passed "" "$count"
   mentioned=$(warnings)

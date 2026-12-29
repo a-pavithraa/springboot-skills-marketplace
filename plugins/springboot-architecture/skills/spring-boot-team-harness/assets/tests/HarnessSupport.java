@@ -59,6 +59,12 @@ final class HarnessSupport {
     /** Leaves out generated classes. */
     static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
 
+    /**
+     * The Stop hook's run while a session has changed only production code. It reads no test classes, so it leaves every
+     * record as it is: a recorded violation in a test would look fixed.
+     */
+    static final boolean PRODUCTION_ONLY = Boolean.getBoolean("harness.productionOnly");
+
     private static final boolean RECORDING = Boolean.getBoolean("archunit.freeze.store.default.allowStoreCreation");
 
     private static final Set<String> RECORDED_RULES = recordedRules();
@@ -125,7 +131,7 @@ final class HarnessSupport {
      */
     static ArchRule frozenIfRecorded(ArchRule rule) {
         if (RECORDING || RECORDED_RULES.contains(rule.getDescription())) {
-            return freeze(rule);
+            return PRODUCTION_ONLY ? freeze(rule).persistIn(new StoredAs(rule.getDescription())) : freeze(rule);
         }
         return recordedBeforeRewording(rule.getDescription())
                 .<ArchRule>map(recorded -> freeze(rule).persistIn(new StoredAs(recorded)))
@@ -163,7 +169,9 @@ final class HarnessSupport {
 
         @Override
         public void save(ArchRule rule, List<String> violations) {
-            store.save(rule.as(description), violations);
+            if (!PRODUCTION_ONLY) {
+                store.save(rule.as(description), violations);
+            }
         }
 
         @Override

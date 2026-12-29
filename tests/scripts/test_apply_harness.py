@@ -1213,6 +1213,8 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("DirtiesContext", code_rules, "a helper only a rule left out uses")
         self.assertIn("notCallRemoteClientsInsideATransaction", code_rules)
         self.assertNotIn("HarnessSupport.all()", code_rules, "reads the test classes for one rule")
+        for unused in ("assumeFalse", "productionAndTests", "class Tests"):
+            self.assertNotIn(unused, code_rules, "no rule left reads the test classes")
         self.run_script(root, "--areas", "design,tests")
         self.assertIn("productionMethodsAreNotThereOnlyForTests", (tests / "UnusedCodeTests.java").read_text(encoding="utf-8"))
         self.assertIn("called only from tests", project_skill(root))

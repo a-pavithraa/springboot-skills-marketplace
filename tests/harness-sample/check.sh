@@ -2657,6 +2657,9 @@ printf 'package com.acme.shop.orders;\n\n@org.springframework.web.bind.annotatio
   > src/main/java/com/acme/shop/orders/OrderController.java
 printf 'package com.acme.shop;\n\n@org.springframework.context.annotation.Configuration\npublic class SecurityConfig {\n    @org.springframework.context.annotation.Bean\n    org.springframework.security.web.SecurityFilterChain api(org.springframework.security.config.annotation.web.builders.HttpSecurity http) throws Exception {\n        return http.build();\n    }\n}\n' \
   > src/main/java/com/acme/shop/SecurityConfig.java
+mkdir -p src/main/java/com/fasterxml/jackson/databind
+printf 'package com.fasterxml.jackson.databind;\n\npublic class ObjectMapper {}\n' > src/main/java/com/fasterxml/jackson/databind/ObjectMapper.java
+old_test OldMapperTests '' $'    void write(com.fasterxml.jackson.databind.ObjectMapper mapper) {}'
 dirty OldDirtyTests
 old_test OldContainerTests $'@org.springframework.boot.test.context.SpringBootTest\n@org.testcontainers.junit.jupiter.Testcontainers' ''
 old_test OldStandaloneTests '' $'    @org.junit.jupiter.api.Test\n    void builds() {\n        org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(new OrderController(org.mockito.Mockito.mock(Orders.class))).build();\n    }'
@@ -2695,6 +2698,19 @@ elif "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=fals
   pass "upgrade: a rule whose reason was reworded keeps its record"
 else fail "upgrade: rewording a rule's reason dropped its record"; tail -40 out.log; fi
 dirty NewDirtyTests
+if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false -Dharness.productionOnly=true > out.log 2>&1 \
+    && [ "$(cat src/test/resources/archunit_store/* | cksum)" = "$recorded" ]; then
+  pass "end of turn: with only production code changed, rules on the tests wait and keep their record"
+else fail "end of turn: a rule on the tests ran or lost its record"; tail -40 out.log; fi
+printf 'package com.acme.shop.orders;\n\nclass NewMapper {\n    void write(com.fasterxml.jackson.databind.ObjectMapper mapper) {}\n}\n' \
+  > src/main/java/com/acme/shop/orders/NewMapper.java
+if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false -Dharness.productionOnly=true > out.log 2>&1; then
+  fail "end of turn: Jackson 2 in new production code passed"
+elif grep -qF "NewMapper.write" out.log && ! grep -qF "OldMapperTests" out.log \
+    && [ "$(cat src/test/resources/archunit_store/* | cksum)" = "$recorded" ]; then
+  pass "end of turn: a rule on all code still checks production code, and keeps its record of the tests"
+else fail "end of turn: Jackson 2 in new production code, or its record"; tail -40 out.log; fi
+rm src/main/java/com/acme/shop/orders/NewMapper.java
 if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   fail "upgrade: a new violation passed"
 elif grep -qF "NewDirtyTests" out.log && ! grep -E '^Class <' out.log | grep -qF "OldDirtyTests" \

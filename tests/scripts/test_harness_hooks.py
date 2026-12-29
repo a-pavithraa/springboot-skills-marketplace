@@ -978,6 +978,55 @@ class StopHookTests(StopHookFixture, unittest.TestCase):
         self.assertEqual([call.split()[0] for call in calls], ["mvnd", "mvnd"], calls)
         self.assertIn(" test ", calls[-1])
 
+    def test_rules_that_read_the_tests_wait_while_only_production_code_changed(self):
+        test = self.project / "src/test/java/one/ATests.java"
+        for change, waits in ((lambda: self.edit("A"), True),
+                              (lambda: (test.parent.mkdir(parents=True), test.write_text("class ATests {}\n")), False)):
+            self.start_session()
+            change()
+            self.assertEqual(self.stop().blocked, False)
+            self.assertEqual("-Dharness.productionOnly=true" in self.log().splitlines()[-1], waits)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "tests")
+        self.assertEqual(self.hook("--session-start", session="s2").blocked, False)
+        pom = self.project / "pom.xml"
+        pom.write_text(pom.read_text() + "\n")
+        self.assertEqual(self.hook(session="s2").blocked, False)
+        self.assertNotIn("productionOnly", self.log().splitlines()[-1], "the build file changed")
+
+    def test_a_pass_without_the_rules_on_tests_does_not_count_for_a_session_that_changed_a_test(self):
+        self.start_session()
+        test = self.project / "src/test/java/one/ATests.java"
+        test.parent.mkdir(parents=True)
+        test.write_text("class ATests {}\n")
+        self.assertEqual(self.hook("--session-start", session="s2").blocked, False)
+        self.edit("A")
+        for session, runs in (("s2", 1), ("s2", 1), ("s1", 2), ("s2", 2)):
+            self.assertEqual(self.hook(session=session).blocked, False)
+            self.assertEqual(self.checks_run(), runs, session)
+
+    def test_leaves_out_the_front_end(self):
+        self.start_session()
+        self.edit("A")
+        self.assertEqual(self.stop().blocked, False)
+        self.assertLessEqual({"-Dskip.npm", "-Dskip.installnodenpm"}, set(self.log().splitlines()[-1].split()))
+
+    def test_the_rule_jvm_starts_fast_and_keeps_the_developers_options(self):
+        env = self.fake_maven_on_path("maven-of-choice")
+        maven = self.root / "tools" / "maven-of-choice"
+        maven.write_text('#!/usr/bin/env bash\necho "$1 $2 $3 $JDK_JAVA_OPTIONS" >> mvnw.log\n', newline="\n")
+        env.update(HARNESS_MAVEN=str(maven), JDK_JAVA_OPTIONS="-Dours=1")
+        self.assertEqual(self.hook("--session-start", env=env).blocked, False)
+        self.edit("A")
+        self.assertEqual(self.hook(env=env).blocked, False)
+        self.assertEqual("-q -B test -Dours=1 -XX:TieredStopAtLevel=1", self.log().splitlines()[-1])
+        daemon = self.root / "tools" / "mvnd"
+        daemon.write_text(maven.read_text(), newline="\n")
+        daemon.chmod(0o755)
+        self.edit("B")
+        self.assertEqual(self.hook(env=dict(env, HARNESS_MAVEN=str(daemon))).blocked, False)
+        self.assertEqual("-q -B test -Dours=1", self.log().splitlines()[-1], "a daemon would keep it")
+
     def test_harness_maven_names_the_maven_to_run(self):
         env = self.fake_maven_on_path("mvnd")
         self.fake_maven_on_path("maven-of-choice")
@@ -1239,7 +1288,8 @@ class GradleStopHookTests(StopHookFixture, unittest.TestCase):
         self.edit("A")
         self.assertEqual(self.stop().blocked, False)
         calls = self.log().splitlines()
-        self.assertEqual(calls, [f"-q spotlessApply -PharnessFiles={SOURCES['A']}", "-q harnessCheck"])
+        self.assertEqual(calls, [f"-q spotlessApply -PharnessFiles={SOURCES['A']}",
+                                 "-q harnessCheck -Pharness.productionOnly=true"])
 
     def test_blocks_on_compiler_errors_in_files_changed_in_this_session(self):
         self.start_session()

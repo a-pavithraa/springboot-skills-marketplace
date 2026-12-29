@@ -178,6 +178,21 @@ else fail "baseline.py: failFast ended the run"; tail -30 baseline.log; fi
 rm -f baseline.log
 reset
 
+# Another checkout, such as CI, reuses cached test results, and a changed fork setting is never taken for unchanged.
+other=$(mktemp -d)
+if ./gradlew harnessCheck --build-cache > out.log 2>&1 && cp -r . "$other/shop" && rm -rf "$other/shop/build" \
+  && (cd "$other/shop" && ./gradlew harnessCheck --build-cache --console=plain) > out.log 2>&1 \
+  && grep -q '^> Task :harnessCheck FROM-CACHE' out.log; then
+  pass "harnessCheck: another checkout reuses the cached result"
+else fail "harnessCheck: another checkout ran it again"; tail -30 out.log; fi
+rm -rf "$other"
+if [ "$BUILD" = build.gradle.kts ]; then echo 'tasks.named<Test>("test") { setForkEvery(1) }' >> "$BUILD"
+else echo "tasks.named('test') { forkEvery = 1 }" >> "$BUILD"; fi
+if ./gradlew harnessCheck > out.log 2>&1; then fail "harnessCheck: a changed fork setting counted as up to date"
+elif grep -q 'forkEvery' out.log; then pass "harnessCheck: runs again when a fork setting changed"
+else fail "harnessCheck: failed for another reason"; tail -30 out.log; fi
+reset
+
 perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 echo "spring.aplication.name=typo" >> src/main/resources/application.properties
 if ./gradlew harnessCheck > out.log 2>&1; then fail "harnessCheck: passed two mistakes"
