@@ -45,7 +45,7 @@ class ReportTests(unittest.TestCase):
     def test_counts_checks_blocks_by_gate_and_fixes(self):
         root = self.project([
             stop("started"), stop("no-change"), stop("blocked", gates="nullaway,rules", seconds=40),
-            stop("passed", seconds=30), stop("already-passed"),
+            stop("passed", seconds=30), stop("advised"), stop("already-passed"),
             stop("started", "s2"), stop("blocked", "s2", "nullaway", 50), stop("gave-up", "s2"),
             stop("unverified", "s2", "compile", 20),
             {"ts": stop("x")["ts"], "hook": "guard", "session": "s2", "result": "refused", "rule": "force-push"},
@@ -62,6 +62,7 @@ class ReportTests(unittest.TestCase):
         text = self.report(root).stdout
         self.assertIn("4 turns: 1 passed, 2 blocked, 1 could not be fully verified", text)
         self.assertIn("Fixed by the agent after a block: 1 of 2", text)
+        self.assertIn("Gave the agent advice 1 times", text)
 
     def test_turns_with_no_starting_point_are_counted_as_not_checked(self):
         root = self.project([stop("no-baseline"), stop("passed", seconds=30)])

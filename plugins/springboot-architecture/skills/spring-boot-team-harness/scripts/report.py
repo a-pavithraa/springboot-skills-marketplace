@@ -73,6 +73,7 @@ def summarise(events: list[dict]) -> dict:
         "checked": len(checked),
         "results": {r: results[r] for r in CHECKED + SKIPPED},
         "blocked_by_gate": dict(gates.most_common()),
+        "advised": results["advised"],
         "fixed_after_block": fixed,
         "unverified_by_gate": dict(unverified_gates.most_common()),
         "check_seconds": {
@@ -101,6 +102,8 @@ def text(summary: dict, days: int | None) -> str:
         lines.append(f"  Blocks by gate: {gates}")
         lines.append(f"  Fixed by the agent after a block: {summary['fixed_after_block']} of {r['blocked']}; "
                      f"gave up after one retry: {r['gave-up']}")
+    if summary["advised"]:
+        lines.append(f"  Gave the agent advice {summary['advised']} times")
     if summary["unverified_by_gate"]:
         gates = ", ".join(f"{gate} {n}" for gate, n in summary["unverified_by_gate"].items())
         lines.append(f"  Unverified turns by gate: {gates}")
