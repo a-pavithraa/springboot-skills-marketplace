@@ -1475,7 +1475,7 @@ class ApplyHarnessTests(unittest.TestCase):
         rules = {path.name: path.read_text(encoding="utf-8") for path in tests.glob("*Tests.java")}
         support = (tests / "HarnessSupport.java").read_text(encoding="utf-8")
         self.assertNotIn("{{", support)
-        for helper in ("new ClassFileImporter()", "record StoredAs(", "Set<String> recordedRules()", "handwritten() {"):
+        for helper in ("new ClassFileImporter()", "class StoredAs implements ViolationStore", "Properties recordedRules()", "handwritten() {"):
             self.assertIn(helper, support)
             self.assertEqual([name for name, text in rules.items() if helper in text], [], helper)
 
@@ -1495,10 +1495,10 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("Tests that start Spring", project_skill(with_tests, "test-conventions"))
         self.assertNotIn("shared-tests:", project_skill(with_tests, "test-conventions"))
 
-    BUILD_SETUP_RULES = {"bootDependenciesAreNotTestOnly", "bootAutoConfigurationIsModular", "flywayMigrationsRun",
+    BUILD_SETUP_RULES = {"bootDependenciesAreNotTestOnly", "flywayMigrationsRun",
                          "schemaComesFromMigrations", "scheduledJobsDontShareOneThread",
                          "completedEventPublicationsAreRemoved", "teamChoicesAreReadable"}
-    BUILD_SETUP_TEST_RULES = {"testJvmsAreReused", "testsRunOnTheProductionDatabase", "testsRunTheMigrations",
+    BUILD_SETUP_TEST_RULES = {"testsRunOnTheProductionDatabase", "testsRunTheMigrations",
                               "parallelSettingsLiveInOneFile", "testsRunInTheBuild"}
 
     @staticmethod

@@ -305,7 +305,8 @@ final class RuleChoices {
             write(record, problems.stream().map(Problem::key).toList());
             return List.of();
         }
-        List<String> fixed = Files.exists(record) ? new ArrayList<>(Files.readAllLines(record)) : new ArrayList<>();
+        List<String> recorded = Files.exists(record) ? Files.readAllLines(record) : List.of();
+        List<String> fixed = HarnessSupport.withCommitted(record, recorded);
         List<String> stillPresent = new ArrayList<>();
         List<String> unrecorded = new ArrayList<>();
         for (Problem problem : problems) {
@@ -315,7 +316,7 @@ final class RuleChoices {
                 unrecorded.add(problem.message());
             }
         }
-        if (!fixed.isEmpty()) {
+        if (!fixed.isEmpty() || stillPresent.size() > recorded.size()) {
             write(record, stillPresent);
         }
         if (level == Level.NEW_ONLY) {

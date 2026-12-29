@@ -716,7 +716,10 @@ class MainTests(unittest.TestCase):
         # The team edited this one before the record existed, so the installer left it: it can only fail.
         (tests / "ConfigurationKeysTests.java").write_text("class ConfigurationKeysTests { @Test void old() {} }\n")
         (store / "BuildSetupTests.testsRunOnTheProductionDatabase.txt").write_text("pom.xml|h2|test-database\n")
-        (store / "BuildSetupTests.testJvmsAreReused.txt").write_text("")
+        (store / "BuildSetupTests.testsRunTheMigrations.txt").write_text("")
+        index = project / baseline.ARCHUNIT_STORE / "stored.rules"
+        index.parent.mkdir()
+        index.write_bytes(b"#\r\n#Mon Dec 28 10:00:00 UTC 2026\r\nclasses\\ should\\ log=1f\r\n")
         warnings = project / "target/harness-warnings"
         warnings.mkdir(parents=True)
         (warnings / "CodeRulesTests.reaches.txt").write_text("CodeRulesTests.reaches: 2 to decide on. Fix them\n  one\n  two\n")
@@ -728,11 +731,12 @@ class MainTests(unittest.TestCase):
         self.assertIn("-Dharness.store.record=true", rules)
         self.assertIn("Build and configuration: 1 problems are recorded in src/test/resources/harness_store\n"
                       "  BuildSetupTests.testsRunOnTheProductionDatabase: 1\n", printed.replace("\r\n", "\n"))
-        self.assertNotIn("testJvmsAreReused", printed)
+        self.assertNotIn("testsRunTheMigrations", printed)
         self.assertIn("Only reported: CodeRulesTests.reaches: 2 to decide on, listed in "
                       "target/harness-warnings/CodeRulesTests.reaches.txt\n", printed.replace("\r\n", "\n"))
         self.assertNotIn("accepted", printed)
         self.assertEqual("BuildSetupTests.a\n", (project / "target" / baseline.RULES_RAN).read_text())
+        self.assertNotIn(b"\r", index.read_bytes(), "on Windows ArchUnit writes CRLF, which an .editorconfig check refuses")
         # The records and the reports of the run before are still there, and prove nothing.
         with mock.patch.object(baseline.Path, "resolve", lambda self: project), \
                 self.assertRaisesRegex(SystemExit, "BuildSetupTests didn't run, so nothing shows what they would find"):

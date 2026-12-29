@@ -129,7 +129,7 @@ class GuardHookTests(unittest.TestCase):
             self.assertIn("module-boundary violations", result.reason)
 
     def test_blocks_edits_to_the_record_of_build_problems(self):
-        record = Path("src/test/resources/harness_store/BuildSetupTests.testJvmsAreReused.txt").resolve()
+        record = Path("src/test/resources/harness_store/BuildSetupTests.testsRunTheMigrations.txt").resolve()
         for tool in ("Edit", "Write"):
             result = self.guard({"tool_name": tool, "tool_input": {"file_path": str(record)}})
             self.assertEqual(result.refused, True, tool)

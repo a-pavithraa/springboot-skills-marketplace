@@ -17,6 +17,8 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -60,14 +62,23 @@ final class HarnessSupport {
     static final DescribedPredicate<JavaClass> HANDWRITTEN = handwritten();
 
     /**
-     * The Stop hook's run while a session has changed only production code. It reads no test classes, so it leaves every
-     * record as it is: a recorded violation in a test would look fixed.
+     * The Stop hook's run while a session has changed only production code. It reads no test classes, so it drops
+     * nothing from a record: a recorded violation in a test would look fixed.
      */
     static final boolean PRODUCTION_ONLY = Boolean.getBoolean("harness.productionOnly");
 
     private static final boolean RECORDING = Boolean.getBoolean("archunit.freeze.store.default.allowStoreCreation");
 
-    private static final Set<String> RECORDED_RULES = recordedRules();
+    private static final Path ARCHUNIT_STORE = Path.of("src/test/resources/archunit_store");
+
+    /** Each recorded rule's description and the file that holds its violations. */
+    private static final Properties RECORDED_RULES = recordedRules();
+
+    /** The records that differ from the last commit's. Empty without git. */
+    private static final Set<Path> CHANGED_RECORDS =
+            git("diff", "--name-only", "--relative", "--diff-filter=M", "HEAD", "--", ARCHUNIT_STORE.toString(),
+                            "src/test/resources/harness_store", "src/test/resources/modulith_store")
+                    .lines().map(Path::of).collect(Collectors.toSet());
 
     private HarnessSupport() {}
 
@@ -130,8 +141,10 @@ final class HarnessSupport {
      * violations on its first run, so a rule with no record fails on every violation until baseline.py runs.
      */
     static ArchRule frozenIfRecorded(ArchRule rule) {
-        if (RECORDING || RECORDED_RULES.contains(rule.getDescription())) {
-            return PRODUCTION_ONLY ? freeze(rule).persistIn(new StoredAs(rule.getDescription())) : freeze(rule);
+        if (RECORDING || RECORDED_RULES.containsKey(rule.getDescription())) {
+            return PRODUCTION_ONLY || CHANGED_RECORDS.contains(recordOf(rule.getDescription()))
+                    ? freeze(rule).persistIn(new StoredAs(rule.getDescription()))
+                    : freeze(rule);
         }
         return recordedBeforeRewording(rule.getDescription())
                 .<ArchRule>map(recorded -> freeze(rule).persistIn(new StoredAs(recorded)))
@@ -148,13 +161,25 @@ final class HarnessSupport {
             return Optional.empty();
         }
         String checks = description.substring(0, reason + ", because ".length());
-        return RECORDED_RULES.stream().filter(recorded -> recorded.startsWith(checks)).findFirst();
+        return RECORDED_RULES.stringPropertyNames().stream().filter(recorded -> recorded.startsWith(checks)).findFirst();
+    }
+
+    private static Path recordOf(String description) {
+        return ARCHUNIT_STORE.resolve(RECORDED_RULES.getProperty(description, ""));
     }
 
     /** Reads and updates a rule's record under the description it was recorded with. */
-    private record StoredAs(String description, ViolationStore store) implements ViolationStore {
+    private static final class StoredAs implements ViolationStore {
+        private final String description;
+
+        private final ViolationStore store = new TextFileBasedViolationStore();
+
+        private List<String> recorded = List.of();
+
+        private boolean read;
+
         StoredAs(String description) {
-            this(description, new TextFileBasedViolationStore());
+            this.description = description;
         }
 
         @Override
@@ -167,32 +192,87 @@ final class HarnessSupport {
             return store.contains(rule.as(description));
         }
 
+        /** ArchUnit saves what it still finds. A run without the test classes only adds to the record, and drops nothing. */
         @Override
         public void save(ArchRule rule, List<String> violations) {
             if (!PRODUCTION_ONLY) {
                 store.save(rule.as(description), violations);
+                return;
+            }
+            // Not read first: ArchUnit is told to record everything again, which takes the test classes.
+            if (!read) {
+                return;
+            }
+            List<String> kept = new ArrayList<>(violations);
+            recorded.forEach(kept::remove);
+            kept.addAll(0, recorded);
+            // A team can forbid writing to the store.
+            if (!kept.equals(store.getViolations(rule.as(description)))) {
+                store.save(rule.as(description), kept);
             }
         }
 
         @Override
         public List<String> getViolations(ArchRule rule) {
-            return store.getViolations(rule.as(description));
+            recorded = store.getViolations(rule.as(description));
+            read = true;
+            List<String> known = withCommitted(recordOf(description), recorded);
+            if (known.size() > recorded.size()) {
+                // ArchUnit saves again when one of them is gone.
+                store.save(rule.as(description), known);
+            }
+            return known;
+        }
+    }
+
+    /**
+     * A record's entries, and those that dropped out of it since the last commit: code that moves away and comes back
+     * before the commit is not new. An entry drops out for good once the shorter record is committed.
+     */
+    static List<String> withCommitted(Path record, Collection<String> entries) {
+        if (!CHANGED_RECORDS.contains(record)) {
+            return new ArrayList<>(entries);
+        }
+        String committed = git("show", "HEAD:./" + record.toString().replace('\\', '/')).replace("\r\n", "\n");
+        // ArchUnit puts a backslash before a line break inside an entry.
+        List<String> known = Stream.of(committed.split("(?<!\\\\)\n"))
+                .filter(entry -> !entry.isEmpty())
+                .map(entry -> entry.replace("\\\n", "\n"))
+                .collect(Collectors.toCollection(ArrayList::new));
+        List<String> added = new ArrayList<>(entries);
+        known.forEach(added::remove);
+        known.addAll(added);
+        return known;
+    }
+
+    private static String git(String... arguments) {
+        try {
+            Process git = new ProcessBuilder(Stream.concat(Stream.of("git"), Stream.of(arguments)).toList())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            String output = new String(git.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            return git.waitFor() == 0 ? output : "";
+        } catch (IOException noGit) {
+            return "";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "";
         }
     }
 
     /** The store files each rule under its description, in this properties file. */
-    private static Set<String> recordedRules() {
-        Path index = Path.of("src/test/resources/archunit_store/stored.rules");
-        if (!Files.isRegularFile(index)) {
-            return Set.of();
-        }
+    private static Properties recordedRules() {
+        Path index = ARCHUNIT_STORE.resolve("stored.rules");
         Properties rules = new Properties();
+        if (!Files.isRegularFile(index)) {
+            return rules;
+        }
         try (Reader reader = Files.newBufferedReader(index)) {
             rules.load(reader);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return rules.stringPropertyNames();
+        return rules;
     }
 
     /**

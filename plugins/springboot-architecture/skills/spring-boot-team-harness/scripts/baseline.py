@@ -555,6 +555,10 @@ def record_rule_violations(project: Path) -> set[str]:
         print(f"Not recorded (fix these): {', '.join(unrecorded)}")
         for rule, violation in unrecorded_violations(output):
             print(f"  {rule}: {violation}")
+    index = project / ARCHUNIT_STORE / "stored.rules"
+    if index.is_file():
+        # ArchUnit writes this one file with the machine's own line endings.
+        index.write_bytes(index.read_bytes().replace(b"\r\n", b"\n"))
     print("ArchUnit: recorded today's violations in src/test/resources/archunit_store")
     # A rule at warn records nothing, so its report is the only trace of what it found.
     for report in sorted((build_folder(project) / "harness-warnings").rglob("*.txt")):

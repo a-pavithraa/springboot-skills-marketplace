@@ -81,12 +81,11 @@ TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed
               "controllerTestsGoThroughSpringMvc", "testsWaitWithADeadline", "webTestsLoadOnlyTheWebLayer",
               "webSlicesUseTheAppsSecurity", "springBootTestsShareOneConfiguration", "integrationTestsCleanUpInsteadOfRollingBack",
               "springTestsHoldTheContextLock", "testsThatChangeGlobalStateHoldItsLock",
-              "testJvmsAreReused", "parallelSettingsLiveInOneFile",
+              "parallelSettingsLiveInOneFile",
               "testsRunOnTheProductionDatabase", "testsRunTheMigrations", "testsRunInTheBuild"}
 AREA_OF_RULE = {"settingsAreRead": "correctness", "columnsAreFilled": "correctness", "flagsAreChecked": "correctness",
                 "statusesAreReached": "correctness",
                 "timeComesFromAClock": "determinism", "threadsComeFromTheExecutor": "determinism",
-                "entryPointsAreNotTimedByHand": "observability",
                 "codeLogsInsteadOfPrinting": "observability", "exceptionsGoToTheLogger": "observability"}
 AREA_OF_CLASS = {"CodeRulesTests": "correctness", "DesignRulesTests": "design", "UnusedCodeTests": "design",
                  "BuildSetupTests": "correctness", "ConfigurationKeysTests": "correctness"}
