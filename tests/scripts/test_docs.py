@@ -57,10 +57,10 @@ class DocsNameWhatShipsTests(unittest.TestCase):
             with self.subTest(skill=skill.parent.name):
                 self.assertLessEqual(len(description), 1024, "tessl plugin lint refuses it, so nothing is published")
 
-    def test_every_gate_is_named_in_the_skill_and_the_agents_template(self):
+    def test_every_gate_is_named_in_the_skill_and_the_projects_gates_skill(self):
         gates = sorted(p.stem for p in (HARNESS / "assets/tests").glob("*.java"))
         self.assert_named(gates, HARNESS / "SKILL.md")
-        self.assert_named(gates, HARNESS / "assets/project/AGENTS.md")
+        self.assert_named(gates, HARNESS / "assets/project-skills/harness-gates/SKILL.md")
 
     def test_every_hook_is_named_in_the_skill(self):
         hooks = sorted(p.name for p in (HARNESS / "assets/project/.claude/hooks").iterdir() if p.is_file())

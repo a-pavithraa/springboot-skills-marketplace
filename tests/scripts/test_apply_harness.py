@@ -121,6 +121,17 @@ def add_after(text: str, anchor: str, addition: str) -> str:
     return text.replace(anchor, anchor + addition, 1)
 
 
+FLYWAY = """    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+    </dependency>
+"""
+
+
+def project_skill(root: Path, name: str = "harness-gates") -> str:
+    return (root / ".claude/skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+
 class ApplyHarnessTests(unittest.TestCase):
 
     def project(self, pom_text: str, extra: dict[str, str] | None = None) -> Path:
@@ -339,7 +350,7 @@ class ApplyHarnessTests(unittest.TestCase):
         result = self.run_script(root)
         self.assertNotIn("spotless", (root / "pom.xml").read_text(encoding="utf-8"))
         self.assertIn("| formatter-maven-plugin | Code isn't formatted | Run `./mvnw formatter:format` |",
-                      (root / "AGENTS.md").read_text(encoding="utf-8"))
+                      project_skill(root))
         self.assertIn("Next: ./mvnw formatter:format", result.stdout)
 
     def test_a_build_running_checkstyle_is_told_to_align_it_with_the_formatter(self):
@@ -383,21 +394,21 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("palantir", pom_text)
         self.assertIn("<artifactId>maven-compiler-plugin</artifactId>", pom_text)
         self.assertIn("| Spring Java Format | Code isn't formatted | Run `./mvnw spring-javaformat:apply` |",
-                      (root / "AGENTS.md").read_text(encoding="utf-8"))
+                      project_skill(root))
         self.assertIn("Spring Java Format checks them", (root / "REVIEW.md").read_text(encoding="utf-8"))
         self.assertIn("Next: ./mvnw spring-javaformat:apply", result.stdout)
 
         root = self.project(STANDARD)
         self.assertIn("Next: ./mvnw spotless:apply", self.run_script(root).stdout)
         self.assertIn("| Spotless | Code isn't formatted | Run `./mvnw spotless:apply` |",
-                      (root / "AGENTS.md").read_text(encoding="utf-8"))
+                      project_skill(root))
 
     def test_a_team_that_adopts_some_parts_gets_no_new_formatter_unless_it_asks(self):
         root = self.project(STANDARD)
         result = self.run_script(root, "--areas", "correctness")
         self.assertNotIn("spotless", (root / "pom.xml").read_text(encoding="utf-8"))
         self.assertNotIn("palantir", (root / "pom.xml").read_text(encoding="utf-8"))
-        self.assertNotIn("Code isn't formatted", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertNotIn("Code isn't formatted", project_skill(root))
         self.assertNotIn("Formatting and import order", (root / "REVIEW.md").read_text(encoding="utf-8"))
         self.assertIn("left the formatter out: --formatter adds Spotless", result.stdout)
         self.assertIn("Next: ./mvnw verify", result.stdout)
@@ -408,7 +419,7 @@ class ApplyHarnessTests(unittest.TestCase):
         result = self.run_script(root, "--formatter")
         self.assertIn("<artifactId>spotless-maven-plugin</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
         self.assertIn("| Spotless | Code isn't formatted | Run `./mvnw spotless:apply` |",
-                      (root / "AGENTS.md").read_text(encoding="utf-8"))
+                      project_skill(root))
         self.assertIn("Next: ./mvnw spotless:apply", result.stdout)
         result = self.run_script(root, "--areas", "tests")
         self.assertIn("<artifactId>spotless-maven-plugin</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
@@ -648,21 +659,20 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root, "--no-parallel-tests")
         self.assertIn("junit.jupiter.execution.parallel.enabled=false\n", (root / properties).read_text(encoding="utf-8"))
 
-    def test_parallel_tests_are_described_in_agents_md_only_when_on(self):
+    def test_parallel_tests_are_described_only_when_on(self):
         on, off = self.project(STANDARD), self.project(STANDARD)
         self.run_script(on, "--parallel-tests")
         self.run_script(off)
-        self.assertIn("springTestsHoldTheContextLock", (on / "AGENTS.md").read_text(encoding="utf-8"))
-        self.assertNotIn("springTestsHoldTheContextLock", (off / "AGENTS.md").read_text(encoding="utf-8"))
-        self.assertNotIn(":begin", (on / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("springTestsHoldTheContextLock", project_skill(on, "test-conventions"))
+        self.assertNotIn("springTestsHoldTheContextLock", project_skill(off, "test-conventions"))
+        self.assertNotIn(":begin", project_skill(on, "test-conventions"))
 
-    def test_parallel_tests_turned_on_later_name_the_agents_md_lines_to_add_and_remove(self):
+    def test_turning_parallel_tests_on_or_off_later_updates_the_test_conventions(self):
         root = self.project(STANDARD)
-        self.run_script(root)
-        self.assertIn("AGENTS.md doesn't mention running tests side by side", self.run_script(root, "--parallel-tests").stdout)
-        on = self.project(STANDARD)
-        self.run_script(on, "--parallel-tests")
-        self.assertIn("AGENTS.md still says tests run side by side", self.run_script(on, "--no-parallel-tests").stdout)
+        for flag, described in (("--parallel-tests", True), ("--no-parallel-tests", False)):
+            self.run_script(root)
+            self.run_script(root, flag)
+            self.assertEqual(described, "springTestsHoldTheContextLock" in project_skill(root, "test-conventions"))
 
     def test_parallel_tests_need_the_tests_area(self):
         root = self.project(STANDARD)
@@ -1002,7 +1012,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("modulith", (root / "pom.xml").read_text(encoding="utf-8"))
         self.assertFalse((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
         self.assertFalse((root / ".claude/skills/add-module").exists())
-        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8") + project_skill(root)
         self.assertNotIn("ModuleBoundariesTests", agents)
         self.assertNotIn("## Modules", agents)
         self.assertNotIn("modules:", agents)
@@ -1193,7 +1203,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("settingsAreRead", unused)
         for left_out in ("productionMethodsAreNotThereOnlyForTests", "HarnessSupport.all()", "ENTRY_POINTS"):
             self.assertNotIn(left_out, unused)
-        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        agents = project_skill(root)
         for absent in ("called only from tests", "@DirtiesContext", "more than 7 parameters", "JVM per test class", "-area:"):
             self.assertNotIn(absent, agents)
         for present in ("calls its own `@Transactional`", "code starts its own threads", "a setting nothing reads"):
@@ -1205,20 +1215,8 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("HarnessSupport.all()", code_rules, "reads the test classes for one rule")
         self.run_script(root, "--areas", "design,tests")
         self.assertIn("productionMethodsAreNotThereOnlyForTests", (tests / "UnusedCodeTests.java").read_text(encoding="utf-8"))
-        self.assertIn("called only from tests", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("called only from tests", project_skill(root))
         self.assertIn("HarnessSupport.all()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
-
-    def test_a_row_the_team_changed_keeps_its_text_when_a_part_is_added(self):
-        root = self.project(STANDARD)
-        self.run_script(root, "--areas", "correctness")
-        agents = root / "AGENTS.md"
-        text = agents.read_text(encoding="utf-8")
-        agents.write_text(text.replace("a setting nothing reads", "a tenant setting nothing reads"), encoding="utf-8",
-                          newline="\n")
-        self.run_script(root, "--areas", "design")
-        updated = agents.read_text(encoding="utf-8")
-        self.assertIn("a tenant setting nothing reads", updated)
-        self.assertNotIn("called only from tests", updated)
 
     def test_asking_for_a_part_leaves_another_part_deleted(self):
         root = self.project(STANDARD)
@@ -1340,36 +1338,97 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root)
         self.assertTrue(json.loads((root / ".claude/harness.lock").read_text(encoding="utf-8"))["options"]["nullaway"])
 
-    def test_an_update_from_2_6_keeps_the_migration_rule_and_drops_the_withdrawn_one(self):
-        flyway = """    <dependency>
+    def test_flyway_added_later_brings_the_migration_rule_once(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        agents, pom = root / "AGENTS.md", root / "pom.xml"
+        self.assertNotIn("Never edit a migration", agents.read_text(encoding="utf-8"))
+        pom.write_text(add_after(pom.read_text(encoding="utf-8"), "<dependencies>\n", """    <dependency>
       <groupId>org.flywaydb</groupId>
       <artifactId>flyway-core</artifactId>
     </dependency>
-"""
-        root = self.project(add_after(STANDARD, "<dependencies>\n", flyway))
+"""), encoding="utf-8")
+        for _ in range(2):
+            self.run_script(root)
+            self.assertEqual(1, agents.read_text(encoding="utf-8").count("\n- Never edit a migration that is on the main branch"))
+
+    def test_a_long_agents_file_from_an_older_release_is_kept_and_the_note_says_how_to_shorten_it(self):
+        root = self.project(STANDARD)
         self.run_script(root)
         agents = root / "AGENTS.md"
-        text = agents.read_text(encoding="utf-8")
-        old = re.sub(r"^- Never edit a migration.*\n", "", text, flags=re.M)
-        old = old.replace("share Boot's one scheduler thread;", "share Boot's one scheduler thread; a deploy would interrupt "
-                          "a running `@Scheduled` or `@Async` job;")
-        old = old.replace("## Skills\n", "## Skills\n\n- Writing a migration: `db-migration`\n")
-        self.assertIn("a deploy would interrupt", old)
-        agents.write_text(old, encoding="utf-8")
-        self.run_script(root)
-        updated = agents.read_text(encoding="utf-8")
-        self.assertEqual(updated.count("Never edit a migration that is on the main branch"), 1)
-        self.assertNotIn("a deploy would interrupt", updated)
-        self.assertNotIn("`db-migration`", updated)
-        self.run_script(root)
-        self.assertEqual(updated, agents.read_text(encoding="utf-8"))
+        old = agents.read_text(encoding="utf-8").replace(
+            "## Tests\n", "| Gate | Fails when | Fix |\n| --- | --- | --- |\n| `CodeRulesTests` | ours | ours |\n\n## Tests\n")
+        agents.write_text(old, encoding="utf-8", newline="\n")
+        result = self.run_script(root)
+        self.assertEqual(old, agents.read_text(encoding="utf-8"))
+        note = next(line for line in result.stdout.splitlines() if "still explains every gate" in line)
+        self.assertIn("harness-gates, test-conventions, finish-change", note)
 
-    def test_the_agents_file_has_no_row_for_a_rule_test_left_out(self):
+    def test_a_rerun_of_a_long_agents_file_keeps_the_teams_row_and_corrects_what_became_wrong(self):
+        root = self.project(STANDARD)
+        self.run_script(root, "--nullaway", "marked")
+        agents = root / "AGENTS.md"
+        marked = next(line for line in project_skill(root).splitlines() if line.startswith("| NullAway, at compile |"))
+        ours = "| `DesignRulesTests` | ours | ours |"
+        text = re.sub(r"^Null checks: .*\n\n", "", agents.read_text(encoding="utf-8"), flags=re.M)
+        agents.write_text(text.replace("## Tests\n", f"| Gate | Fails when | Fix |\n| --- | --- | --- |\n{marked}\n{ours}\n\n## Tests\n")
+                          .replace("## Skills\n", "## Skills\n\n- Writing a migration: `db-migration`\n"),
+                          encoding="utf-8", newline="\n")
+        pom = root / "pom.xml"
+        pom.write_text(add_after(pom.read_text(encoding="utf-8"), "<dependencies>\n", FLYWAY), encoding="utf-8")
+        self.run_script(root, "--nullaway", "all", "--areas", "correctness", "--replace-areas")
+        updated = agents.read_text(encoding="utf-8")
+        self.assertIn(ours, updated)
+        self.assertIn("| NullAway, at compile | Code under `com.acme.orders` can pass", updated)
+        self.assertNotIn("`db-migration`", updated)
+        self.assertEqual(1, updated.count("\n- Never edit a migration"))
+
+    def test_a_teams_own_agents_file_gets_the_migration_rule_when_flyway_comes_later(self):
+        root = self.project(STANDARD, {"AGENTS.md": "# Orders\n\n## Modules\n\nOurs.\n\n## How to work here\n\nOurs too.\n"})
+        self.run_script(root)
+        pom = root / "pom.xml"
+        pom.write_text(add_after(pom.read_text(encoding="utf-8"), "<dependencies>\n", FLYWAY), encoding="utf-8")
+        for _ in range(2):
+            result = self.run_script(root)
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertRegex(agents, r"\n- Never edit a migration .*\n<!-- harness:end -->\n$")
+        self.assertEqual(1, agents.count("Never edit a migration"))
+        self.assertNotIn("remove its Modules section", result.stdout, "that section is the team's")
+
+    def test_the_line_on_null_checks_goes_when_the_team_takes_nullaway_out(self):
+        root = self.project(STANDARD)
+        pom = root / "pom.xml"
+        self.run_script(root)
+        without = pom.read_text(encoding="utf-8")
+        self.run_script(root, "--nullaway", "marked")
+        agents = root / "AGENTS.md"
+        self.assertIn("Null checks: ", agents.read_text(encoding="utf-8"))
+        row = next(line for line in project_skill(root).splitlines() if line.startswith("| NullAway, at compile |"))
+        agents.write_text(agents.read_text(encoding="utf-8").replace("## Tests\n", f"{row}\n\n## Tests\n"), encoding="utf-8")
+        pom.write_text(without, encoding="utf-8")
+        self.run_script(root)
+        self.assertNotIn("Null checks: ", agents.read_text(encoding="utf-8"))
+        self.assertNotIn("NullAway, at compile", agents.read_text(encoding="utf-8"))
+
+    def test_the_agents_file_stays_short(self):
+        """Every session reads all of it. What only some tasks need goes in a project skill."""
+        root = self.project(add_after(STANDARD, "<dependencies>\n", """    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+    </dependency>
+"""))
+        self.run_script(root, "--modules", "--observability", "--parallel-tests", *FULL)
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(agents.split()), 1100)
+        for skill in (root / ".claude/skills").iterdir():
+            self.assertIn(f"`{skill.name}`", agents, "nothing tells the agent when to load it")
+
+    def test_the_gates_skill_has_no_row_for_a_rule_test_left_out(self):
         for areas, absent in (("correctness", "DesignRulesTests"), ("design", "CodeRulesTests")):
             with self.subTest(areas):
                 root = self.project(STANDARD)
                 self.run_script(root, "--areas", areas)
-                self.assertNotIn(f"| `{absent}`", (root / "AGENTS.md").read_text(encoding="utf-8"))
+                self.assertNotIn(f"| `{absent}`", project_skill(root))
 
     def test_an_existing_agents_file_gets_the_gates_and_test_guidance_but_no_working_habits(self):
         root = self.project(STANDARD, {"AGENTS.md": "# Orders\n\nOur own process.\n"})
@@ -1377,7 +1436,7 @@ class ApplyHarnessTests(unittest.TestCase):
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("Our own process.", agents)
         self.assertIn("## Done means verify passes", agents)
-        self.assertIn("Tests that start Spring", agents)
+        self.assertIn("load `test-conventions`", agents)
         for habit in ("## How to work here", "agree a plan with the user", "Never commit on `main`"):
             self.assertNotIn(habit, agents)
 
@@ -1388,7 +1447,8 @@ class ApplyHarnessTests(unittest.TestCase):
     </dependency>
 """))
         self.run_script(root, "--modules")
-        self.assertEqual({path.name for path in (root / ".claude/skills").iterdir()}, {"add-module", "add-rule"})
+        self.assertEqual({path.name for path in (root / ".claude/skills").iterdir()},
+                         {"add-module", "add-rule", "finish-change", "harness-gates", "test-conventions"})
         self.assertIn("Never edit a migration that is on the main branch", (root / "AGENTS.md").read_text(encoding="utf-8"))
         for skill in ("fix-audit", "move-code"):
             text = (SKILL.parent / skill / "SKILL.md").read_text(encoding="utf-8")
@@ -1425,13 +1485,13 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_areas_without_tests_leave_out_the_shared_test_guidance(self):
         root = self.project(STANDARD)
         self.run_script(root, "--areas", "design,correctness")
-        agents = root / "AGENTS.md"
-        self.assertNotIn("Tests that start Spring", agents.read_text(encoding="utf-8"))
-        self.assertNotIn("shared-tests:", agents.read_text(encoding="utf-8"))
+        conventions = project_skill(root, "test-conventions")
+        self.assertNotIn("Tests that start Spring", conventions)
+        self.assertNotIn("shared-tests:", conventions)
         with_tests = self.project(STANDARD)
         self.run_script(with_tests, "--areas", "design,correctness,tests")
-        self.assertIn("Tests that start Spring", (with_tests / "AGENTS.md").read_text(encoding="utf-8"))
-        self.assertNotIn("shared-tests:", (with_tests / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("Tests that start Spring", project_skill(with_tests, "test-conventions"))
+        self.assertNotIn("shared-tests:", project_skill(with_tests, "test-conventions"))
 
     BUILD_SETUP_RULES = {"bootDependenciesAreNotTestOnly", "bootAutoConfigurationIsModular", "flywayMigrationsRun",
                          "schemaComesFromMigrations", "scheduledJobsDontShareOneThread",
@@ -1890,7 +1950,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("-XepOpt:NullAway:AnnotatedPackages=${harness.base-package}", text)
         self.assertNotIn("OnlyNullMarked", text)
         self.assertIn("| NullAway, at compile | Code under `com.acme.orders` can pass",
-                      (root / "AGENTS.md").read_text(encoding="utf-8"))
+                      project_skill(root))
 
     def test_the_compiler_reports_every_nullaway_error(self):
         root = self.project(STANDARD)
@@ -1912,7 +1972,8 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("1 of 2 under com.acme.orders are marked", result.stdout)
         self.assertIn("pass --nullaway all to check every class", result.stdout)
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("| NullAway, at compile | Code in a `@NullMarked` package", agents)
+        self.assertIn("Null checks: Code in a `@NullMarked` package", agents)
+        self.assertIn("| NullAway, at compile | Code in a `@NullMarked` package", project_skill(root))
         self.assertNotIn("{{", agents)
 
     def test_a_project_on_nullability_maven_plugin_gets_marked_mode(self):
@@ -1943,7 +2004,8 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("OnlyNullMarked", text)
         self.assertEqual(text.count("-Xplugin:ErrorProne"), 1)
         self.assertIn("| NullAway, at compile | Code under `com.acme.orders` can pass",
-                      (root / "AGENTS.md").read_text(encoding="utf-8"))
+                      project_skill(root))
+        self.assertIn("Null checks: Code under `com.acme.orders` is checked", (root / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_nullaway_switch_leaves_a_team_nullaway_option_outside_the_harness_alone(self):
         team = ("<pluginManagement><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>"
@@ -1960,7 +2022,7 @@ class ApplyHarnessTests(unittest.TestCase):
     def test_module_markers_are_removed_when_modules_are_kept(self):
         root = self.project(STANDARD)
         self.run_script(root, "--modules")
-        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8") + project_skill(root)
         self.assertIn("ModuleBoundariesTests", agents)
         self.assertNotIn("modules:", agents)
 
@@ -2111,8 +2173,8 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root, "--nullaway", "all")
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("on Java 17, built on JDK 25 (Error Prone needs 21.0.8 or later). Base package", agents)
-        self.assertEqual(1, agents.count("| NullAway, at compile | Code under `com.acme.orders` can pass or return"))
-        self.assertIn("| --- | --- | --- |\n| NullAway, at compile |", agents)
+        self.assertEqual(1, agents.count("Null checks: Code under `com.acme.orders` is checked"))
+        self.assertIn("| --- | --- | --- |\n| NullAway, at compile |", project_skill(root))
         self.assertIn('java-version: "25"', (root / ".github/workflows/verify.yml").read_text(encoding="utf-8"))
         self.assertNotIn("AGENTS.md", self.run_script(root).stdout.split("kept")[0])
 
@@ -2325,21 +2387,9 @@ class ApplyHarnessTests(unittest.TestCase):
         note = next(line for line in result.stdout.splitlines() if "ModularityTests.java" in line)
         self.assertIn("unused allowedDependencies", note)
         self.assertIn("verify()", note)
-        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        agents = project_skill(root)
         self.assertIn("| `ModuleBoundariesTests` |", agents)
         self.assertNotIn("| `ModularityTests` |", agents)
-
-    def test_a_rerun_corrects_an_older_row_that_named_the_projects_boundary_test(self):
-        root = self.project(STANDARD, {"src/test/java/com/acme/orders/ModularityTests.java":
-                                       "class ModularityTests { Object m = ApplicationModules.of(Object.class); }\n"})
-        self.run_script(root)
-        agents = root / "AGENTS.md"
-        agents.write_text(agents.read_text(encoding="utf-8").replace("| `ModuleBoundariesTests` |", "| `ModularityTests` |"),
-                          encoding="utf-8")
-
-        result = self.run_script(root)
-        self.assertIn("patched  AGENTS.md", result.stdout)
-        self.assertIn("| `ModuleBoundariesTests` |", agents.read_text(encoding="utf-8"))
 
     def test_a_rerun_keeps_updating_the_harness_boundary_test(self):
         root = self.project(STANDARD)
@@ -2359,7 +2409,8 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertFalse((root / ".claude/skills/add-module").exists())
         self.assertIn("kept     .agents/skills/add-module/SKILL.md (edited", result.stdout)
         self.assertIn("AGENTS.md", [line.split()[1] for line in result.stdout.splitlines() if line.startswith("kept")])
-        self.assertIn("ModuleBoundariesTests", result.stdout.split("kept     AGENTS.md", 1)[1].splitlines()[0])
+        self.assertIn("remove its Modules section", result.stdout.split("kept     AGENTS.md", 1)[1].splitlines()[0])
+        self.assertNotIn("ModuleBoundariesTests", project_skill(root))
         lock = json.loads((root / ".claude/harness.lock").read_text(encoding="utf-8"))
         self.assertNotIn("src/test/java/com/acme/orders/ModuleBoundariesTests.java", lock)
         self.assertNotIn(".claude/skills/add-module/SKILL.md", lock)
@@ -3012,7 +3063,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.run_script(root, "--observability", *FULL)
         agents = self.read(root, "AGENTS.md")
         self.assertIn("Run `./gradlew build` (`gradlew.bat build` on Windows)", agents)
-        self.assertIn("Run `./gradlew spotlessApply`", agents)
+        self.assertIn("Run `./gradlew spotlessApply`", project_skill(root))
         self.assertNotIn("mvnw", agents)
         workflow = self.read(root, ".github/workflows/verify.yml")
         self.assertIn("cache: gradle", workflow)
@@ -3072,7 +3123,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertNotIn("SpotlessPlugin", script)
         self.assertNotIn("spotless {", script)
         self.assertIn("adds no formatter", script)
-        self.assertNotIn("Code isn't formatted", self.read(root, "AGENTS.md"))
+        self.assertNotIn("Code isn't formatted", project_skill(root))
         self.assertIn("Next: ./gradlew build", result.stdout)
 
         self.run_script(root)
@@ -3087,7 +3138,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         root = self.project(build)
         result = self.run_script(root)
         self.assertNotIn("spotless", self.read(root, "gradle/harness.gradle").lower())
-        self.assertIn("Run `./gradlew format`", self.read(root, "AGENTS.md"))
+        self.assertIn("Run `./gradlew format`", project_skill(root))
         self.assertIn("Next: ./gradlew format", result.stdout)
 
     def test_parallel_tests_stop_when_a_gradle_task_sets_parallel_keys(self):
@@ -3198,7 +3249,7 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertNotIn("SpotlessPlugin", script)
         self.assertNotIn("palantirJavaFormat", script)
         self.assertIn("target(harnessFiles.split", script)
-        self.assertIn("Run `./gradlew spotlessApply`", self.read(root, "AGENTS.md"))
+        self.assertIn("Run `./gradlew spotlessApply`", project_skill(root))
 
     def test_stops_when_both_build_files_exist(self):
         root = self.project(GROOVY_BUILD, extra={"pom.xml": STANDARD})
