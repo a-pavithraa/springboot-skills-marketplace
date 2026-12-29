@@ -2018,7 +2018,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                              lambda found: f"{found[1]}{nullaway_checked(nullaway, base_package)} ", updated, flags=re.M)
             null_checks = next(line for line in agents_template.splitlines() if line.startswith("Null checks: "))
             if not old_layout and "Null checks: " not in updated:
-                updated = updated.replace("\nLog ERROR when", f"\n{null_checks}\n\nLog ERROR when", 1)
+                # Before the paragraph on logging, which began with "Log ERROR when" up to 2.11.
+                updated = re.sub(r"^(?=Log (?:ERROR when|internal ids))", lambda _: f"{null_checks}\n\n", updated, count=1, flags=re.M)
         migrations = next((line for line in agents_template.splitlines() if line.startswith("- Never edit a migration")), "")
         if migrations and "- Never edit a migration" not in updated:
             # In a team's own file the harness's section ends before "How to work here".

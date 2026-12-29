@@ -1445,6 +1445,15 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertEqual(1, agents.count("Never edit a migration"))
         self.assertNotIn("remove its Modules section", result.stdout, "that section is the team's")
 
+    def test_an_agents_file_from_2_11_gets_the_line_on_null_checks_when_nullaway_comes_later(self):
+        root = self.project(STANDARD)
+        self.run_script(root)
+        agents = root / "AGENTS.md"
+        logging = "Log ERROR when someone must act, and DEBUG for the rest. Log internal ids, never"
+        agents.write_text(agents.read_text(encoding="utf-8").replace("Log internal ids, never", logging), encoding="utf-8", newline="\n")
+        self.run_script(root, "--nullaway", "all")
+        self.assertRegex(agents.read_text(encoding="utf-8"), r"\nNull checks: Code under .*\n\nLog ERROR when someone")
+
     def test_the_line_on_null_checks_goes_when_the_team_takes_nullaway_out(self):
         root = self.project(STANDARD)
         pom = root / "pom.xml"
@@ -1469,7 +1478,7 @@ class ApplyHarnessTests(unittest.TestCase):
 """))
         self.run_script(root, "--modules", "--observability", "--parallel-tests", *FULL)
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertLessEqual(len(agents.split()), 1100)
+        self.assertLessEqual(len(agents.split()), 950)
         for skill in (root / ".claude/skills").iterdir():
             self.assertIn(f"`{skill.name}`", agents, "nothing tells the agent when to load it")
 
@@ -1487,7 +1496,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("Our own process.", agents)
         self.assertIn("## Done means verify passes", agents)
         self.assertIn("load `test-conventions`", agents)
-        for habit in ("## How to work here", "agree a plan with the user", "Never commit on `main`"):
+        for habit in ("## How to work here", "search the repository", "Never commit on `main`"):
             self.assertNotIn(habit, agents)
 
     def test_generic_skills_stay_in_the_plugin(self):
