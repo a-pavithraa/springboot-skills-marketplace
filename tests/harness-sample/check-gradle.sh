@@ -119,7 +119,9 @@ expect_failure() {
 }
 
 if grep -q 'gradle/harness.gradle' "$BUILD"; then pass "$BUILD applies gradle/harness.gradle"; else fail "$BUILD does not apply the script"; fi
-if ./gradlew build > out.log 2>&1; then pass "clean project: build passes"; else fail "clean project: build failed"; tail -60 out.log; fi
+# A syntax the next Gradle drops is a warning today, in a build that had none.
+if ./gradlew build --warning-mode fail > out.log 2>&1; then pass "clean project: build passes, with no Gradle deprecation"
+else fail "clean project: build failed"; tail -60 out.log; fi
 reset
 
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1 && ! grep -Eq "Not (recorded|checked)" baseline.log; then

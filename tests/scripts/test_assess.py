@@ -3330,6 +3330,15 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("http", page.split("<body>")[1])
         json.dumps(report)
 
+    def test_a_boundary_finding_reads_as_text_not_as_its_key(self):
+        for key, said in (("cycle|catalog|orders", "catalog -> orders"), ("unused-allowance|orders|billing", "orders -> billing"),
+                          ("wide-allowance|orders|billing", "orders -> billing"), ("wildcard-allowance|orders|*", "orders -> *"),
+                          ("layer-interface|orders|service", "orders :: service"),
+                          ("open|orders|depends|billing", "orders depends billing"),
+                          ("other|Module 'orders' is odd", "Module 'orders' is odd")):
+            kind, _, rest = key.partition("|")
+            self.assertEqual(said, assess.boundary_text(kind, rest))
+
     def test_a_package_that_holds_only_tests_is_not_counted_as_a_module(self):
         findings = [finding("CodeRulesTests.x", module, 1) for module in ("orders", "integration", "(root)")]
         lines = {"lines": 10, "comments": 1, "decisions": 0}

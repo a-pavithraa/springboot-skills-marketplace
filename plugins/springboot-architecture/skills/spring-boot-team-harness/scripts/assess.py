@@ -572,6 +572,13 @@ def first_class(text: str, base: str, bare: bool = False) -> str | None:
     return ".".join(parts[:end + 1]).split("$")[0]
 
 
+def boundary_text(kind: str, rest: str) -> str:
+    """A recorded boundary breach for a reader: its key joins its parts with |."""
+    joins = {"layer-interface": " :: ", "open": " ", **dict.fromkeys(
+        ("cycle", "dependency", "unused-allowance", "wide-allowance", "wildcard-allowance"), " -> ")}
+    return rest.replace("|", joins.get(kind, "|"))
+
+
 def modulith_module(rest: str, base: str) -> str:
     """The module a Spring Modulith violation is in, named as the rest of the report names it."""
     named = re.search(r"Module '([^']+)'", rest)
@@ -611,7 +618,7 @@ def gate_findings(clone: Path, base: str, baseline_output: str) -> list[dict]:
         module = modulith_module(rest, base)
         findings.append({"id": finding_id("modulith", key), "kind": "gate", "area": "modules", "module": module,
                          "rule": f"ModuleBoundariesTests.{kind}",
-                         "detail": rest.replace("|", " -> ") if kind in ("cycle", "dependency") else rest})
+                         "detail": boundary_text(kind, rest)})
     # "  CodeRulesTests.rule: violation" per violation of a rule baseline.py never records.
     unrecorded = re.search(r"Not recorded \(fix these\):[^\n]*\n((?:  .+\n?)*)", baseline_output)
     for line in (unrecorded.group(1).splitlines() if unrecorded else []):
