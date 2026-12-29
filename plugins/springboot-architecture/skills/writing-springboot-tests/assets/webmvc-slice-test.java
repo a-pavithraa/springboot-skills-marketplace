@@ -83,7 +83,7 @@ class OrderControllerTest {
                         {"productCode": "P-1", "quantity": 3}
                         """);
 
-        assertThat(result).hasStatus(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(result).hasStatus(HttpStatus.UNPROCESSABLE_CONTENT);
         assertThat(result).bodyJson().extractingPath("$.detail").asString().contains("P-1");
     }
 

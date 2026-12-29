@@ -46,7 +46,7 @@ class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         LOG.info("Domain exception: {}", e.getMessage());
 
         ProblemDetail problemDetail = ProblemDetail
-            .forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
+            .forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, e.getMessage());
         problemDetail.setTitle("Bad Request");
         problemDetail.setProperty("errors", List.of(e.getMessage()));
 

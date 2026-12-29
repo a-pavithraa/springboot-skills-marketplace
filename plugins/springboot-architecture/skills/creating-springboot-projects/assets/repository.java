@@ -38,7 +38,7 @@ interface {{NAME}}Repository extends JpaRepository<{{NAME}}Entity, {{NAME}}Id> {
 
     // ==================== CONVENIENCE METHODS ====================
 
-    default {{NAME}}Entity getById({{NAME}}Id id) {
+    default {{NAME}}Entity getRequiredById({{NAME}}Id id) {
         return findById(id)
             .orElseThrow(() -> new ResourceNotFoundException(
                 "{{NAME}} not found with id: " + id.id()));
