@@ -3824,8 +3824,26 @@ echo 'spring.aplication.group=shop' >> src/main/resources/application.properties
 printf '# ours\r\n\r\nCodeRulesTests.codeLogsInsteadOfPrinting=warn\r\nCodeRulesTests.noSuchRule=error\r\n' > $rules
 printf 'ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent=warn goes with the rename\nModuleBoundariesTests.modulesRespectTheirBoundaries=warn\n' >> $rules
 warned=target/harness-warnings
-if GITHUB_STEP_SUMMARY=$WORK/summary.md "$MVN" -B test $three -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
-  pass "choices: at warn new violations don't fail"
+# A team's own rule against printing that reads the test classes too, the harness's among them.
+cat > src/test/java/com/acme/shop/TeamRulesTests.java <<'JAVA'
+package com.acme.shop;
+
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.library.GeneralCodingRules;
+import org.junit.jupiter.api.Test;
+
+class TeamRulesTests {
+    @Test
+    void nothingPrints() {
+        GeneralCodingRules.NO_CLASSES_SHOULD_ACCESS_STANDARD_STREAMS.check(new ClassFileImporter()
+                .withImportOption(new ImportOption.OnlyIncludeTests())
+                .importPackages("com.acme.shop"));
+    }
+}
+JAVA
+if GITHUB_STEP_SUMMARY=$WORK/summary.md "$MVN" -B test $three,TeamRulesTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
+  pass "choices: at warn new violations don't fail, nor does printing them break a team's own rule against it"
   if grep -qF '  Method <com.acme.shop.orders.Orders.total(' $warned/CodeRulesTests.codeLogsInsteadOfPrinting.txt \
     && [ "$(cat $warned/ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent.txt)" = \
       "ConfigurationKeysTests.everyBootKeyIsDefinedAndCurrent: 2 accepted: goes with the rename" ]; then

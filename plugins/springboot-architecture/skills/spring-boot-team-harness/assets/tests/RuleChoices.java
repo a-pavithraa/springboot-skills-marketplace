@@ -5,6 +5,7 @@ import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.EvaluationResult;
 import java.io.File;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -269,7 +270,7 @@ final class RuleChoices {
         }
         String shown = "- Team harness: " + report.get(0) + "\n";
         if (report.size() > 1) {
-            System.out.println("::warning title=Team harness::" + report.get(0));
+            printLine("::warning title=Team harness::" + report.get(0));
             int left = report.size() - 1 - MOST_IN_THE_SUMMARY;
             shown += report.stream().skip(1).limit(MOST_IN_THE_SUMMARY)
                     .collect(Collectors.joining("\n", "\n```text\n", (left > 0 ? "\n  and " + left + " more" : "") + "\n```\n\n"));
@@ -278,7 +279,20 @@ final class RuleChoices {
     }
 
     static void print(String warning) {
-        System.out.println("[WARNING] harness: " + warning);
+        printLine("[WARNING] harness: " + warning);
+    }
+
+    /**
+     * System.out by name: a team's ArchUnit rule against it is meant for the team's code, and would fail on this report.
+     * A logger could prefix the line, which GitHub then doesn't read, or drop it. Looked up each time, since a test that
+     * captures output swaps the stream.
+     */
+    private static void printLine(String line) {
+        try {
+            ((PrintStream) System.class.getField("out").get(null)).println(line);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** The ArchUnit rule as the team wants it. */

@@ -31,6 +31,11 @@ class RuleIdTests(unittest.TestCase):
             self.assertEqual([], re.findall(r"\b(?:class|record|interface|enum) (\w*(?:Config|Configuration|Controller|"
                                             r"Service|Repository|Entity|Dto|Exception|Impl|Interface))\b", text), name)
 
+    def test_no_class_uses_the_standard_streams_a_teams_own_rule_may_ban(self):
+        for source in (HARNESS / "assets").rglob("*.java"):
+            code = re.sub(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*.*?\*/', "", source.read_text(encoding="utf-8"), flags=re.S)
+            self.assertEqual([], re.findall(r"System\.(?:out|err)\b|\.printStackTrace\(", code), source.name)
+
     def test_no_name_a_team_may_have_chosen_disappears(self):
         known = KNOWN.read_text(encoding="utf-8").splitlines()
         self.assertEqual(sorted({name for text in TESTS.values() for name in NAMED.findall(text)}), known,
