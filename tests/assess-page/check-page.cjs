@@ -179,6 +179,13 @@ function playwright() {
   for (const box of await page.locator('input.area').all()) await box.uncheck();
   check(await page.locator('#apply-copy').isDisabled(), 'Copy is disabled with no part ticked');
 
+  // The plain file says it can be served; once served, or on paper, there is nothing to say.
+  await go(page, '');
+  check(await page.locator('#serve-hint').isVisible() === !served, 'the note on serving the page shows only in the plain file');
+  await page.emulateMedia({ media: 'print' });
+  check(!await page.locator('#serve-hint').isVisible(), 'and not in print');
+  await page.emulateMedia({ media: null });
+
   // The Agent panel, when served: the lead can be explained, and the panel opens as it was left.
   if (served) {
     await go(page, '');

@@ -86,7 +86,7 @@ The page opens on Fix first; its other tabs are Findings, Tests, Modules, Set up
 
 Ticking cause cards builds a `/springboot-architecture:fix-audit <report.json> <ids>` command to paste into an agent, with a count of the ticked causes and how many the filters hide, and a Clear button; the `fix-audit` skill takes them one branch at a time and proves each with `assess.py --check <ids> --against <report.json>`, which reruns the assessment on the last commit and exits 1 unless each has no finding left, no new finding appeared under its rule or in its modules, and its modules kept all their test methods. `--check` also takes the work items in `report.json`, one per rule and module. Keep the report folder until the causes are done, since the check compares against it.
 
-To talk the report through with the team instead of pasting commands, serve it. Run each of these as a background command:
+When you hand over the report, offer to serve it: nothing else tells the user they can ask about a finding from the page. If they want it, run each of these as a background command:
 
 ```bash
 python3 ${CLAUDE_SKILL_DIR}/scripts/serve.py start <out>/report.html   # give the user the URL it prints

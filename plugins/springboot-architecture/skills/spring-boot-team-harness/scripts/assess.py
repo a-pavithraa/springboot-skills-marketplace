@@ -2898,15 +2898,16 @@ button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
 button.primary:hover{background:#2737A8;border-color:#2737A8}
 @media(max-width:1000px){body.agent-on{margin-right:auto}#agent-panel{top:auto;width:100%;height:65vh;
 border-left:0;border-top:1px solid var(--line)}}
-@media print{#agent-panel,#agent-toggle,#ask-pop,#annotate,.agent-acts,.ask-why{display:none}}
+@media print{#serve-hint,#agent-panel,#agent-toggle,#ask-pop,#annotate,.agent-acts,.ask-why{display:none}}
 """
 
 # Served by serve.py: an Agent panel. Items are added to a message, the reader sends it, and the agent answers into the
-# panel. Without serve.py none of this shows. Ported from aws-account-review's render.py; the server is serve.py.
+# panel. Without serve.py only a note that it can be served shows. Ported from aws-account-review's render.py; the server is serve.py.
 AGENT_JS = r"""
 const agent = window.REVIEW_AGENT;
 if (agent) {
   const $ = id => document.getElementById(id);
+  $('serve-hint').remove();
   const panel = $('agent-panel'), toggle = $('agent-toggle'), log = panel.querySelector('.ap-log');
   const chips = panel.querySelector('.chips'), text = $('ap-text'), sendButton = $('ap-send');
   const preview = panel.querySelector('.ap-preview pre'), pop = $('ask-pop'), note = $('ask-note');
@@ -5340,7 +5341,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                      'behind, in its words. Open one for what it read, what a run proved, and the command that hands it to '
                      f'an agent.</p>{checked_html}' if checked_html else ""))
     beside = sum(1 for entry in found.values() if not entry.get("cause"))
-    panels = (panel("start", "Fix first", picked_by + paste, start_body)
+    serve_hint = ('<p class="small" id="serve-hint">Questions about a finding? Ask the agent that made this report to serve it. '
+                  'You can then click <b>Explain</b> or <b>Prove it</b> on a card, and it answers on this page.</p>')
+    panels = (panel("start", "Fix first", picked_by + paste, serve_hint + start_body)
               + panel("causes", "Findings", ("" if built else unchecked + " ")
                       + (f"{total} findings in {len(grouped)} causes, worst harm first. " if built or grouped else "")
                       + "Filter, search, "
@@ -5449,7 +5452,9 @@ def main():
         if problems:
             sys.exit("ERROR: conclusions.json was not used:\n  " + "\n  ".join(problems))
         (folder / "report.html").write_text(render(report, conclusions), encoding="utf-8")
-        print(f"Report: {(folder / 'report.html').resolve()}")
+        page = (folder / "report.html").resolve()
+        print(f"Report: {page}\nOffer the user to serve it: they can then ask about any finding from the page, and you answer "
+              f'there.\n  python3 "{SCRIPTS / "serve.py"}" start "{page}"')
         for item in only_a_file(report, conclusions):
             print(f"WARN: first item {item} is only a file, so the page can't count it as a bug. Add it to found, with a "
                   "verdict, and name its id in first.", file=sys.stderr)
