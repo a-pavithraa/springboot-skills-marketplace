@@ -26,3 +26,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python tests/run_script_tests.py
+      # macOS comes with Bash 3.2, which can't parse all that newer ones can.
+      - if: runner.os == 'Linux'
+        run: |
+          git ls-files 'plugins/*.sh' | while read -r script; do
+            docker run --rm -i bash:3.2 bash -n /dev/stdin < "$script" || { echo "$script doesn't parse on Bash 3.2"; exit 1; }
+          done

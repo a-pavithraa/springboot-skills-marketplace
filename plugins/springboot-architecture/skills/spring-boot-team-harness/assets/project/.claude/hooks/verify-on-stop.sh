@@ -153,15 +153,24 @@ names() {
 }
 owned=$(printf '%s\n' "$changed" | names)
 
-# warnings: what a rule at warn found in a file this session changed, under the rule's heading. A rule the team accepted
-# with a reason has only a heading, so it says nothing here.
+# file_sizes: the files this session took over the size limit. Not kept with the rules' warnings: another session that
+# started from other code can have passed on the same state.
+file_sizes() {
+  local check started
+  check="$(git rev-parse --show-toplevel)/.github/harness/check-file-size.sh"
+  started=$(cat "$START" 2> /dev/null)
+  [ ! -f "$check" ] || printf '%s\n' "$changed" | bash "$check" "${started:-HEAD}" -
+}
+
+# warnings: what a rule at warn found in a file this session changed, under the rule's heading, and its large files. A
+# rule the team accepted with a reason has only a heading, so it says nothing here.
 warnings() {
-  owned="$owned" awk '
+  { cat "$WARNINGS"; file_sizes; } | owned="$owned" awk '
     BEGIN { count = split(ENVIRON["owned"], names, "\n") }
     /^[^ ]/ { heading = $0; next }
     { for (i = 1; i <= count; i++) if (names[i] != "" && index($0, names[i])) {
         if (heading != "") print heading
-        heading = ""; print; next } }' "$WARNINGS"
+        heading = ""; print; next } }'
 }
 
 # to_answer: of those warnings, the first 20 this session wasn't told, plus the ones told last time that are still there
@@ -317,11 +326,6 @@ elif [ -n "$to_format" ] && sed '/<pluginManagement>/,/<\/pluginManagement>/d' p
   }
 fi
 state=$(manifest | git hash-object --stdin)
-size_check="$(git rev-parse --show-toplevel)/.github/harness/check-file-size.sh"
-started=$(cat "$START" 2> /dev/null)
-if [ -f "$size_check" ] && ! output=$(printf '%s\n' "$changed" | bash "$size_check" "${started:-HEAD}" -); then
-  block "The file-size check failed on files you changed. Fix them as it says, then finish:" "$output" file-size
-fi
 if $GRADLE; then
   run_gates() { ./gradlew -q harnessCheck ${scope:+-Pharness.productionOnly=true}; }
 else
