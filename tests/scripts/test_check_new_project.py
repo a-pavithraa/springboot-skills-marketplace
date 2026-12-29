@@ -182,6 +182,16 @@ class PlaceholderSet(unittest.TestCase):
         for path in (SKILL / "SKILL.md", SKILL / "assets/pom-additions.xml"):
             self.assertIn("spring.modulith.events.completion-mode=delete", path.read_text(encoding="utf-8"), path.name)
 
+    def test_whoever_adds_a_listener_reads_that_nothing_reruns_a_failed_event(self):
+        """assess.py reports failed-events-never-retried, so what it asks for is said before the code is written."""
+        skills = SKILL.parent
+        for path in ("spring-boot-team-harness/assets/project-skills/add-module/SKILL.md",
+                     "code-reviewer/references/architecture-patterns.md"):
+            text = (skills / path).read_text(encoding="utf-8")
+            for asked in ("FailedEventPublications", "spring.modulith.events.staleness", "one instance at a time"):
+                self.assertIn(asked, text, path)
+        self.assertIn('"Event publication in production"', (SKILL / "SKILL.md").read_text(encoding="utf-8").split("### Step 5")[1])
+
 
 if __name__ == "__main__":
     unittest.main()

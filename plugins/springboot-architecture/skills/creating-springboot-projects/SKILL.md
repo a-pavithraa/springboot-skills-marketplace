@@ -153,7 +153,7 @@ Read `references/architecture-guide.md` for package structure and apply the matc
 
 - `layered`: keep modules simple and avoid premature DDD abstractions
 - `package-by-module`: group by feature and keep shared code minimal
-- `modular-monolith`: add Modulith verification and explicit module APIs. If an event must survive a crash, add `spring-modulith-starter-jdbc` and create the `event_publication` table in a Flyway migration: the starter doesn't create it unless `spring.modulith.events.jdbc.schema-initialization.enabled=true`. Set `spring.modulith.events.completion-mode=delete` too, or the table keeps every completed event
+- `modular-monolith`: add Modulith verification and explicit module APIs. If an event must survive a crash, add `spring-modulith-starter-jdbc` and create the `event_publication` table in a Flyway migration: the starter doesn't create it unless `spring.modulith.events.jdbc.schema-initialization.enabled=true`. Set `spring.modulith.events.completion-mode=delete` too, or the table keeps every completed event, and have failed events run again: by default nothing does. "Event publication in production" in `../code-reviewer/references/architecture-patterns.md` says how
 - `tomato`: add value objects and rich domain entities where they protect important invariants
 - `ddd-hexagonal`: separate application, domain, and infrastructure explicitly
 
