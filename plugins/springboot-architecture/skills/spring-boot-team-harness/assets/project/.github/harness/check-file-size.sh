@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# Fails when a change leaves a source file larger than LIMIT bytes, about LIMIT/4 tokens. A file passes that size mostly
-# when one class does several jobs, and agents add to the file that is already there, so the check makes the split
-# happen when the file grows. Smaller files also cost fewer tokens to read and give an edit fewer similar blocks to hit.
-# It also fails a new numbered copy, such as OrderService2 next to OrderService: the name a split takes when it moves
-# code without grouping it.
+# Advises on a production file a change takes over LIMIT bytes, or adds GROWTH bytes to when it was over already. A file
+# passes that size mostly when one class does several jobs, and agents add to the file that is already there. Tools'
+# defaults go from 750 lines to 2,000, no study gives a limit, and only someone who has read the code can say whether it
+# belongs together. So nothing fails: the Stop hook gives this to the agent, which splits the file or says why not, and a
+# pull request shows it as a warning, for the reviewer to decide. It also points out a new numbered copy, such as
+# OrderService2 next to OrderService.
 #
-# Usage: check-file-size.sh <base-commit>       checks the files a pull request adds or changes since <base-commit>
-#        check-file-size.sh <commit> - < files   checks the files listed on stdin, one per line, against <commit>
+# Tests and small additions are left out: in the history of three public projects they were 515 of 522 warnings, in one of
+# four commits that changed Java. Advice that comes that often is ignored.
 #
-# A file already over the limit at the base passes unless the change makes it larger, so old code needs no baseline.
+# Usage: check-file-size.sh <base-commit>       the files a pull request adds or changes, as GitHub warnings
+#        check-file-size.sh <commit> - < files   the files listed on stdin, one per line, in the form of the rules' advice
+#
 # Generated code, build output, dependencies and Flyway migrations are skipped: nobody splits those by hand. So is
 # everything outside src/ of the projects .claude/harness.lock names: a frontend beside the backend has its own limits.
 
 set -u
-LIMIT=20000
+# About 600 lines of Java.
+LIMIT=30000
+GROWTH=5000
 base=${1:?usage: check-file-size.sh <base-commit> [-]}
 
 checked() {
@@ -26,13 +31,15 @@ checked() {
 }
 
 if [ "${2:-}" = - ]; then
+  for_agent=true
   files=$(cat)
 else
+  for_agent=false
   base=$(git merge-base "$base" HEAD)
   sources=$(grep -oE '"options(:[^"]+)?"' .claude/harness.lock 2> /dev/null | tr -d '"' | sed 's/^options:\{0,1\}//; s#\(.\)$#\1/#; s#$#src/#')
   files=$(git diff --name-only --diff-filter=AMR "$base" HEAD | while IFS= read -r file; do
     # A lock from before it named the projects says nothing of where they are.
-    [ -n "$sources" ] || case "$file" in src/* | */src/*) printf '%s\n' "$file" ;; esac
+    [ -n "$sources" ] || { [[ "/$file" == */src/* ]] && printf '%s\n' "$file"; }
     while IFS= read -r source; do
       [ -n "$source" ] && [ "${file#"$source"}" != "$file" ] && printf '%s\n' "$file" && break
     done <<< "$sources"
@@ -44,46 +51,48 @@ numbered_copy() {
   [[ ${name%.*} =~ ^(.*[^0-9])[0-9]+$ ]] && [ -f "$(dirname "$1")/${BASH_REMATCH[1]}.${name##*.}" ]
 }
 
-over=()
-named=()
+# In a source set for tests (src/test, src/integrationTest, src/it), or named as JavaScript and Python name theirs.
+is_test() {
+  local tests='/src/(test[^/]*|[^/]*Test[^/]*|it)/|/__tests__/|\.(test|spec)\.[a-z]+$|/test_[^/]*\.py$'
+  [[ "/$1" =~ $tests ]]
+}
+
+# Without carriage returns: Git can check a file out with CRLF and store it with LF.
+bytes() { tr -d '\r' | wc -c | tr -d ' '; }
+
+SIZE="File size: over $((LIMIT / 1000)) KB a file mostly does several jobs. Put new code that stands on its own in a new class named for its job (OrderReports, not OrderHelper). Leave the code that was there before where it is, unless splitting it is the task"
+NAME="Numbered copy: the name doesn't say what the class does. Name it for its job (OrderReports, OrderCancellation)"
+sized=""
+named=""
+# One line per file, without its size: the hook knows advice it gave before by its text.
+found() {
+  if $for_agent; then printf '  %s: %s\n' "$2" "$3"; else printf '::warning file=%s::%s %s.\n' "$2" "$3" "$1"; fi
+}
 while IFS= read -r file; do
   file=${file%$'\r'}
   [ -n "$file" ] && [ -f "$file" ] && checked "$file" || continue
   # The harness's own files, which the team doesn't split.
   grep -qF "\"$(git rev-parse --show-prefix)$file\":" "$(git rev-parse --show-toplevel)/.claude/harness.lock" 2> /dev/null && continue
-  size=$(wc -c < "$file" | tr -d ' ')
-  before=$(git cat-file -s "$base:./$file" 2> /dev/null)
-  if [ -z "$before" ] && numbered_copy "$file"; then
-    named+=("$file is a new numbered copy of a class next to it.")
+  size=$(bytes < "$file")
+  before=0
+  if git cat-file -e "$base:./$file" 2> /dev/null; then
+    before=$(git cat-file blob "$base:./$file" | bytes)
+  elif numbered_copy "$file"; then
+    named+=$(found "$NAME" "$file" "This is a new numbered copy of the class next to it.")$'\n'
   fi
-  if [ "$size" -gt "$LIMIT" ] && [ "$size" -gt "${before:-0}" ]; then
-    over+=("$file is $((size / 1000)) KB, about $((size / 4)) tokens.")
-  fi
+  is_test "$file" && continue
+  what=""
+  if [ "$size" -le "$LIMIT" ]; then :
+  elif [ "$before" -eq 0 ]; then what="This new or moved file is over the limit."
+  elif [ "$before" -le "$LIMIT" ]; then what="This change takes the file over the limit."
+  elif [ $((size - before)) -ge "$GROWTH" ]; then what="This file was over the limit already and grew by $((GROWTH / 1000)) KB or more."; fi
+  [ -z "$what" ] || sized+=$(found "$SIZE" "$file" "$what")$'\n'
 done <<< "$files"
 
-[ ${#over[@]} -eq 0 ] && [ ${#named[@]} -eq 0 ] && exit 0
-if [ ${#named[@]} -gt 0 ]; then
-  printf '%s\n' "${named[@]}"
-  cat << EOF
-
-A numbered copy collects code that has nothing in common but where it came from. Name the class for what it does
-(OrderReports, OrderCancellation). If its methods do different jobs, group them by job into classes named that way.
-EOF
+if $for_agent; then
+  [ -z "$sized" ] || printf '%s:\n%s' "$SIZE" "$sized"
+  [ -z "$named" ] || printf '%s:\n%s' "$NAME" "$named"
+else
+  printf '%s' "$sized$named"
 fi
-[ ${#over[@]} -eq 0 ] && exit 1
-[ ${#named[@]} -gt 0 ] && echo
-printf '%s\n' "${over[@]}"
-cat << EOF
-
-The limit is $((LIMIT / 1000)) KB, about $((LIMIT / 4)) tokens. Split by what changes together, not by line count:
-- Code: group the methods by the fields and dependencies they use. Move whole groups, starting with the largest one
-  that has its own dependencies (often the read-only queries), until the file is well under the limit. Each goes in
-  a new class named for what it does (OrderReports, not OrderHelper, Util or a numbered copy), in the module's
-  internal package unless another module calls it. Keep the methods other modules call on this class, and have them
-  delegate. If two new classes need each other, the split is wrong: merge them back.
-- Tests: first move repeated setup into a test-data builder, near-identical cases into a @ParameterizedTest, and large
-  payloads into src/test/resources. Then split by behaviour. Give split Spring tests one shared base class and the
-  same configuration (the same @MockitoBean fields, properties and annotations), so they reuse one cached context.
-- To add code to a file that was already over the limit, put the new code in a new class.
-EOF
-exit 1
+exit 0

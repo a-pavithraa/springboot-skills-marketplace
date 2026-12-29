@@ -682,7 +682,7 @@ LARGE = "class Big {}\n" + "// x\n" * 6400
 
 @unittest.skipUnless(BASH, "bash not found")
 class FileSizeCheckTests(unittest.TestCase):
-    """Source files stay small enough for an agent to read whole; old oversized files pass until a change grows them."""
+    """Source files a change takes over the limit, or grows past it, are pointed out; nothing fails."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
@@ -700,74 +700,95 @@ class FileSizeCheckTests(unittest.TestCase):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text, encoding="utf-8", newline="\n")
 
-    def check(self, files: dict[str, str]) -> subprocess.CompletedProcess:
+    def run_check(self, *args: str, listed: str | None = None) -> str:
+        result = subprocess.run([BASH, str(SIZE_CHECK), *args], input=listed, cwd=self.root, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return result.stdout
+
+    def check(self, files: dict[str, str]) -> str:
+        """What a pull request with these files shows."""
         self.write(files)
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "change", "--allow-empty")
-        return subprocess.run([BASH, str(SIZE_CHECK), self.base], cwd=self.root, capture_output=True, text=True)
+        return self.run_check(self.base)
 
-    def test_a_new_file_over_the_limit_fails_and_says_how_to_split_it(self):
-        result = self.check({"src/main/java/com/acme/New.java": LARGE})
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("src/main/java/com/acme/New.java is 32 KB", result.stdout)
-        self.assertIn("not OrderHelper", result.stdout)
-        self.assertNotIn("Old.java", result.stdout)
+    def test_a_pull_request_warns_on_the_file_it_takes_over_the_limit(self):
+        output = self.check({"src/main/java/com/acme/New.java": LARGE, "src/main/java/com/acme/A.java": LARGE})
+        self.assertIn("::warning file=src/main/java/com/acme/New.java::This new or moved file is over the limit.", output)
+        self.assertIn("::warning file=src/main/java/com/acme/A.java::This change takes the file over the limit.", output)
+        self.assertIn("not OrderHelper", output)
+        self.assertNotIn("Old.java", output)
 
     def test_the_harnesss_own_files_and_projects_an_old_lock_doesnt_name(self):
-        rule_test = "backend/src/test/java/com/acme/CodeRulesTests.java"
-        lock = {".claude/harness.lock": '{\n  "%s": "abc"\n}\n' % rule_test}
-        self.assertEqual(self.check({**lock, rule_test: LARGE}).returncode, 0)
-        result = self.check({"backend/src/main/java/com/acme/New.java": LARGE, "scripts/tool.py": LARGE})
-        self.assertIn("backend/src/main/java/com/acme/New.java is 32 KB", result.stdout)
-        self.assertNotIn("tool.py", result.stdout)
+        own = "backend/src/main/java/com/acme/HandledFailureFilter.java"
+        lock = {".claude/harness.lock": '{\n  "%s": "abc"\n}\n' % own}
+        self.assertEqual(self.check({**lock, own: LARGE}), "")
+        output = self.check({"backend/src/main/java/com/acme/New.java": LARGE, "scripts/tool.py": LARGE})
+        self.assertIn("backend/src/main/java/com/acme/New.java", output)
+        self.assertNotIn("tool.py", output)
 
-    def test_an_old_file_over_the_limit_passes_until_a_change_grows_it(self):
-        self.assertEqual(self.check({"src/main/java/com/acme/Old.java": LARGE.replace("Big", "Bag")}).returncode, 0)
-        result = self.check({"src/main/java/com/acme/Old.java": LARGE + "// more\n"})
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("Old.java", result.stdout)
+    def test_an_old_file_over_the_limit_is_named_only_when_it_grows_a_lot(self):
+        for text in (LARGE.replace("Big", "Bag"), LARGE + "// more\n", LARGE + "// x\n" * 990):
+            self.assertEqual(self.check({"src/main/java/com/acme/Old.java": text}), "")
+        output = self.check({"src/main/java/com/acme/Old.java": LARGE + "// x\n" * 1000})
+        self.assertIn("Old.java::This file was over the limit already and grew by 5 KB or more.", output)
+        self.assertIn("Leave the code that was there before where it is", output)
 
-    def test_small_files_generated_code_migrations_and_other_formats_pass(self):
-        result = self.check({"src/main/java/com/acme/A.java": "class A { int x; }\n",
-                             "target/generated-sources/Q.java": LARGE,
-                             "src/main/resources/db/migration/V2__data.sql": LARGE,
-                             "src/main/resources/db/migration/V3__seed.java": LARGE,
-                             "frontend/package-lock.json": LARGE})
-        self.assertEqual(result.returncode, 0, result.stdout)
+    def test_windows_line_endings_do_not_count_as_growth(self):
+        under = "// x\n" * 5900
+        self.assertEqual(self.check({"src/main/java/com/acme/Edge.java": under}), "")
+        for name, text in (("Old", LARGE.replace("// x\n", "", 1)), ("Edge", under)):
+            (self.root / f"src/main/java/com/acme/{name}.java").write_text(text, encoding="utf-8", newline="\r\n")
+        listed = "src/main/java/com/acme/Old.java\nsrc/main/java/com/acme/Edge.java\n"
+        self.assertEqual(self.run_check("HEAD", "-", listed=listed), "")
 
-    def test_a_new_numbered_copy_fails_and_an_old_one_or_another_name_passes(self):
-        result = self.check({"src/main/java/com/acme/A2.java": "class A2 {}\n",
+    def test_the_size_of_a_test_is_left_out_but_not_its_numbered_name(self):
+        tests = ("src/test/java/com/acme/BigTests.java", "src/integrationTest/java/com/acme/BigIT.java",
+                 "src/testFixtures/kotlin/com/acme/Data.kt", "src/main/frontend/src/__tests__/Big.tsx",
+                 "src/main/frontend/src/Big.spec.ts", "src/app/test_models.py")
+        self.assertEqual(self.check(dict.fromkeys(tests, LARGE)), "")
+        output = self.check({"src/test/java/com/acme/BigTests2.java": LARGE})
+        self.assertEqual(output.count("::warning"), 1, output)
+        self.assertIn("BigTests2.java::This is a new numbered copy", output)
+
+    def test_a_production_package_or_folder_that_sounds_like_a_test_is_not_one(self):
+        output = self.check({"src/main/java/com/acme/test/New.java": LARGE, "src/contest/src/main/java/Rank.java": LARGE})
+        self.assertIn("New.java::", output)
+        self.assertIn("Rank.java::", output)
+
+    def test_small_files_generated_code_migrations_and_other_formats_are_left_out(self):
+        self.assertEqual(self.check({"src/main/java/com/acme/A.java": "class A { int x; }\n",
+                                     "target/generated-sources/Q.java": LARGE,
+                                     "src/main/resources/db/migration/V2__data.sql": LARGE,
+                                     "src/main/resources/db/migration/V3__seed.java": LARGE,
+                                     "frontend/package-lock.json": LARGE}), "")
+
+    def test_a_new_numbered_copy_is_named_and_an_old_one_or_another_name_is_not(self):
+        output = self.check({"src/main/java/com/acme/A2.java": "class A2 {}\n",
                              "src/main/java/com/acme/A3.java": "class A3 { int x; }\n",
                              "src/main/java/com/acme/Base64.java": "class Base64 {}\n",
                              "src/main/java/com/acme/OrderHelper.java": "class OrderHelper {}\n",
-                             "app/order_utils.py": "x = 1\n"})
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("com/acme/A2.java is a new numbered copy", result.stdout)
-        self.assertIn("(OrderReports, OrderCancellation)", result.stdout)
-        for name in ("A3", "Base64", "OrderHelper", "order_utils"):
-            self.assertNotIn(name, result.stdout)
-        self.assertNotIn("The limit is", result.stdout)
+                             "src/app/order_utils.py": "x = 1\n"})
+        self.assertEqual(output.count("::warning"), 1, output)
+        self.assertIn("com/acme/A2.java::This is a new numbered copy", output)
 
-    def test_a_pull_request_that_touches_only_other_projects_passes(self):
+    def test_a_pull_request_that_touches_only_other_projects_shows_nothing(self):
         frontend = {"frontend/src/Big.tsx": LARGE, "frontend/src/App.ts": "1\n", "tools/src/big.py": LARGE}
         for options, inside in (("options", "src/main/java/com/acme/Big.java"),
                                 ("options:backend", "backend/src/main/java/com/acme/Big.java")):
             self.write({".claude/harness.lock": json.dumps({options: {"modules": True}}, indent=2) + "\n"})
-            self.assertEqual(self.check(frontend).returncode, 0, options)
-            result = self.check({inside: LARGE})
-            self.assertEqual(result.returncode, 1, options)
-            self.assertIn(f"{inside} is", result.stdout)
-            self.assertNotIn("frontend", result.stdout)
+            self.assertEqual(self.check(frontend), "", options)
+            output = self.check({inside: LARGE})
+            self.assertIn(f"file={inside}::", output)
+            self.assertNotIn("frontend", output)
             (self.root / inside).unlink()
 
-    def test_files_on_stdin_are_checked_against_the_given_commit(self):
-        self.write({"src/main/java/com/acme/New.java": LARGE})
-        listed = "src/main/java/com/acme/New.java\nsrc/main/java/com/acme/Old.java\nsrc/main/java/Gone.java\n"
-        result = subprocess.run([BASH, str(SIZE_CHECK), "HEAD", "-"], input=listed, cwd=self.root,
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("New.java", result.stdout)
-        self.assertNotIn("Old.java", result.stdout)
+    def test_files_on_stdin_are_compared_with_the_given_commit_and_come_as_advice(self):
+        self.write({"src/main/java/com/acme/New.java": LARGE, "src/main/java/com/acme/A2.java": "class A2 {}\n"})
+        listed = "".join(f"src/main/java/com/acme/{name}.java\n" for name in ("New", "Old", "A2", "Gone"))
+        lines = self.run_check("HEAD", "-", listed=listed).splitlines()
+        self.assertEqual([line.split(":")[0] for line in lines],
+                         ["File size", "  src/main/java/com/acme/New.java", "Numbered copy", "  src/main/java/com/acme/A2.java"])
 
 
 SOURCES = {"A": "src/main/java/one/A.java", "B": "src/main/java/two/B.java", "A2": "src/main/java/two/A.java"}
@@ -1305,29 +1326,53 @@ class StopHookInSubfolderTests(StopHookFixture, unittest.TestCase):
         self.fail_with(self.error_in("A"))
         self.assertEqual(self.stop().blocked, True)
 
-    def test_blocks_on_a_file_it_grew_past_the_size_limit_before_running_the_gates(self):
+    def size_check(self, *old: str):
+        """Installs the file-size check, with these sources already over its limit."""
         (self.root / ".github/harness").mkdir(parents=True)
         shutil.copy(SIZE_CHECK, self.root / ".github/harness")
+        for source in old:
+            self.write_source(source, LARGE)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "size check")
+
+    def write_source(self, source: str, text: str):
+        (self.project / source).parent.mkdir(parents=True, exist_ok=True)
+        (self.project / source).write_text(text, newline="\n")
+
+    def test_a_large_file_is_advice_after_the_gates_pass_and_settles_with_an_answer(self):
+        kotlin = "src/main/kotlin/one/Old.kt"
+        self.size_check(kotlin)
         self.start_session()
-        (self.project / SOURCES["A"]).write_text(LARGE, newline="\n")
+        self.write_source(SOURCES["A"], LARGE)
+        self.write_source(kotlin, LARGE * 2)
         result = self.stop()
         self.assertEqual(result.blocked, True)
-        self.assertIn("The file-size check failed", result.reason)
-        self.assertIn(f"{SOURCES['A']} is 32 KB", result.reason)
-        self.assertEqual(self.checks_run(), 0)
-        self.assertEqual(self.events()[-1]["gates"], "file-size")
+        self.assertIn("This is advice", result.reason)
+        self.assertIn(f"{SOURCES['A']}: This change takes the file over the limit", result.reason)
+        self.assertIn(f"{kotlin}: This file was over the limit already and grew", result.reason)
+        self.assertEqual(self.results()[-2:], ["passed", "advised"])
+        self.message = "A and Old stay whole: the new lines belong to what is there."
+        self.write_source(kotlin, LARGE * 2 + "// more\n")
+        self.assertEqual(self.stop().blocked, False, "the same advice came back because the file changed size")
+
+    def test_a_pass_of_another_session_does_not_hide_a_large_file(self):
+        self.size_check()
+        self.start_session()
+        self.write_source(SOURCES["A"], LARGE)
+        self.assertEqual(self.hook("--session-start", session="s2").blocked, False)
+        self.edit("B")
+        self.assertEqual(self.stop(session="s2").blocked, False)
+        result = self.stop()
+        self.assertEqual(self.results()[-2:], ["already-passed", "advised"])
+        self.assertIn("A.java: This change takes the file over the limit", result.reason)
 
     def test_a_file_the_session_committed_is_still_new_to_the_size_check(self):
-        (self.root / ".github/harness").mkdir(parents=True)
-        shutil.copy(SIZE_CHECK, self.root / ".github/harness")
+        self.size_check()
         self.start_session()
-        (self.project / "src/main/java/one/A2.java").write_text("package one;\n\nclass A2 {}\n")
+        self.write_source("src/main/java/one/A2.java", "package one;\n\nclass A2 {}\n")
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "helper")
-        result = self.stop()
-        self.assertEqual(result.blocked, True)
-        self.assertIn("src/main/java/one/A2.java is a new numbered copy", result.reason)
-        self.assertEqual(self.checks_run(), 0)
+        self.assertIn("src/main/java/one/A2.java: This is a new numbered copy", self.stop().reason)
 
     def test_without_a_project_variable_a_session_started_in_the_subfolder_is_checked(self):
         env = {key: value for key, value in os.environ.items() if key != "CLAUDE_PROJECT_DIR"}

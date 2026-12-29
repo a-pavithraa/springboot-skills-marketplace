@@ -54,5 +54,6 @@ git log -i -E --grep='fix|bug|revert|regression' --format= --name-only | grep 's
 - Give every finding a file and line, the entry point, what happens, and the wrong result.
 - At most five findings, one per cause, most serious first.
 - Mark findings in code the change didn't touch as pre-existing. The author answers them, and doesn't fix them in this change.
+- Answer each file-size warning on the pull request in one line, apart from the findings: whether what the change added is a job of its own that belongs in another class, or why it belongs here. The author's "it belongs together" doesn't settle it.
 - End with the number of findings, or "No issues found", and name what you could not check.
 - On a later round, review only the new changes, and don't repeat a finding that already has an answer.
