@@ -3513,9 +3513,13 @@ printf 'server.port=${PORT}\nmanagement.server.port=9090\nmanagement.endpoints.w
 expect_failure "ConfigurationKeysTests: server port the file doesn't decide" 'exposes env' test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false
 
 printf 'payments.mode=${PAYMENTS_MODE:fake}\n' > src/main/resources/application-local.properties
+printf 'ledger.mode=${LEDGER_MODE:fake}\n' >> src/test/resources/application.properties
+printf 'mail:\n  mode: smtp\n---\nspring:\n  config:\n    activate:\n      on-profile: local\nmail:\n  mode: ${MAIL_MODE:fake}\n' > src/main/resources/application.yml
 printf 'management.server.port=9090\nmanagement.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties
 expect_passes test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false -- \
   "ConfigurationKeysTests: a stand-in default in a local profile is allowed" 'payments.mode falls back' \
+  "ConfigurationKeysTests: a stand-in default in the tests' own config is allowed" 'ledger.mode falls back' \
+  "ConfigurationKeysTests: a stand-in default in a document for a local profile is allowed" 'mail.mode falls back' \
   "ConfigurationKeysTests: a separate management port is allowed" 'exposes env'
 
 cat > src/test/java/com/acme/shop/LeakyTests.java <<'JAVA'
@@ -3772,6 +3776,12 @@ if "$MVN" -B test -Dtest=CodeRulesTests,BuildSetupTests -Dsurefire.failIfNoSpeci
   && git diff --quiet -- src/test/resources/archunit_store; then
   pass "advice: reports a new violation, not the recorded one, and fails nothing"
 else fail "advice: failed the build, or reported something else"; head -5 $printing; tail -40 out.log; fi
+git checkout -q -- . && git clean -qfd
+printf 'package com.acme.shop;\n\nclass SwitchedOffTests {\n    @org.junit.jupiter.api.Test\n    @org.junit.jupiter.api.Disabled\n    void charges() {}\n}\n' > src/test/java/com/acme/shop/SwitchedOffTests.java
+printf 'payments.mode=${PAYMENTS_MODE:fake}\n' >> src/main/resources/application.properties
+expect_failures test -Dtest=CodeRulesTests,ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "CodeRulesTests: a new disabled test fails the build with the default levels" 'SwitchedOffTests.charges' \
+  "ConfigurationKeysTests: a new stand-in default fails the build with the default levels" 'payments.mode falls back to fake'
 # From here on, as a team that wants this rule to fail the build.
 git checkout -q -- . && git clean -qfd
 echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' >> $rules

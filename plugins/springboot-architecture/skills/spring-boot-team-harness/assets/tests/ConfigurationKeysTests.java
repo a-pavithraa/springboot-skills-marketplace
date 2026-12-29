@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -118,11 +119,12 @@ class ConfigurationKeysTests {
     void shippedConfigHasNoStandInDefaults() throws IOException {
         List<Problem> problems = new ArrayList<>();
         for (Resource file : configFiles()) {
-            if (isLocalProfile(file)) {
+            Path source = sourceOf(file);
+            if (isLocalProfile(file) || source.startsWith("src/test")) {
                 continue;
             }
-            Path source = sourceOf(file);
-            valuesIn(file).forEach((key, value) -> PLACEHOLDER_DEFAULT.matcher(value).results()
+            Map<String, String> shipped = valuesIn(file, document -> !isForLocalProfiles(document));
+            shipped.forEach((key, value) -> PLACEHOLDER_DEFAULT.matcher(value).results()
                     .filter(placeholder -> STAND_IN_DEFAULTS.contains(placeholder.group(2).strip().toLowerCase()))
                     .forEach(placeholder -> problems.add(new Problem(source, key + "|stand-in",
                             source + ": " + key + " falls back to "
@@ -189,13 +191,24 @@ class ConfigurationKeysTests {
         return dash > 0 && dot > dash && LOCAL_PROFILES.contains(name.substring(dash + 1, dot));
     }
 
+    /** Whether a document of a file with several applies to local profiles only. */
+    private static boolean isForLocalProfiles(PropertySource<?> document) {
+        Object profiles = document.getProperty("spring.config.activate.on-profile");
+        return profiles != null
+                && Stream.of(profiles.toString().split("[,|]")).map(String::strip).allMatch(LOCAL_PROFILES::contains);
+    }
+
     private static Map<String, String> valuesIn(Resource file) throws IOException {
+        return valuesIn(file, document -> true);
+    }
+
+    private static Map<String, String> valuesIn(Resource file, Predicate<PropertySource<?>> counts) throws IOException {
         String name = file.getFilename() == null ? "" : file.getFilename();
         PropertySourceLoader loader =
                 name.endsWith(".properties") ? new PropertiesPropertySourceLoader() : new YamlPropertySourceLoader();
         Map<String, String> values = new HashMap<>();
         for (PropertySource<?> source : loader.load(name, file)) {
-            if (source instanceof EnumerablePropertySource<?> enumerable) {
+            if (counts.test(source) && source instanceof EnumerablePropertySource<?> enumerable) {
                 for (String key : enumerable.getPropertyNames()) {
                     values.put(key, String.valueOf(enumerable.getProperty(key)));
                 }

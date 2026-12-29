@@ -71,7 +71,7 @@ class RuleIdTests(unittest.TestCase):
         self.assertEqual([], [rule for rule in assess.ADVISED if java.count(f'"{rule}"') > 1], "in two of the sets")
         self.assertEqual({"advice"}, {assess.default_level(rule) for rule in assess.ADVISED})
 
-    def test_what_breaks_production_fails_the_build(self):
+    def test_what_breaks_production_or_switches_a_test_off_fails_the_build(self):
         """Moving a rule out of this list is a decision, not a side effect."""
         self.assertEqual({
             "asyncAndSchedulingAreSwitchedOn", "asyncListenersWaitForTheCommit", "controllersDontExposeEntities",
@@ -79,7 +79,8 @@ class RuleIdTests(unittest.TestCase):
             "httpClientsComeFromTheBuilder", "modulesRespectTheirBoundaries", "proxiedMethodsAreNotCalledFromTheirOwnClass",
             "proxiedMethodsCanBeIntercepted", "recordsKeepSecretsOutOfToString", "requestBodiesAreValidated",
             "resilienceAnnotationsAreSwitchedOn", "scheduledJobsRunOnOneInstanceAtATime", "schemaComesFromMigrations",
-            "shippedConfigKeepsActuatorPrivate", "transactionsDontWaitOnRemoteCalls",
+            "shippedConfigHasNoStandInDefaults", "shippedConfigKeepsActuatorPrivate", "testsAreNotDisabled",
+            "transactionsDontWaitOnRemoteCalls",
             "transactionsNameTheirManagerWithSeveralDataSources"},
             {rule.split(".")[1] for rule in KNOWN.read_text(encoding="utf-8").split() if assess.default_level(rule) == "new-only"})
 
