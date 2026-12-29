@@ -476,6 +476,19 @@ class IntegrityCheckTests(unittest.TestCase):
         self.setUp()
         self.assertIn("A.strict", self.check({rules: None}).stdout, "the file deleted")
         self.setUp()
+        git(self.root, "switch", "-q", "main")
+        self.write({"backend/src/test/java/com/acme/RuleChoices.java": "class RuleChoices {}\n",
+                    "src/test/java/com/acme/RuleChoices.java": 'class RuleChoices {\n    Set<String> ADVISED = Set.of(\n'
+                    '            "A.named",\n            "A.raised",\n            "A.lowered");\n}\n'})
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "rules that only advise")
+        self.base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True,
+                                   check=True).stdout.strip()
+        git(self.root, "switch", "-qC", "feature")
+        advised = self.check({rules: CHOICES + "A.named=advice\nA.raised=new-only\nA.lowered=warn why\nA.name=advice\n"
+                                               "LogLeakCheck.jwt=advice\n"}).stdout
+        self.assertIn("before, or can't be read: A.lowered, A.name, LogLeakCheck.jwt. Fix", advised)
+        self.setUp()
         self.assertEqual(self.check({f"backend/{rules}": "C.x=warn\n"}).returncode, 1, "a new file")
 
     def test_each_protected_change_fails(self):

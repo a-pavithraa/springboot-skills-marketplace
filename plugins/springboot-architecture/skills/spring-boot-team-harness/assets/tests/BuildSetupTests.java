@@ -276,8 +276,9 @@ class BuildSetupTests {
 
     private record Job(JavaMethod method, JavaAnnotation<?> scheduled) {
 
+        /** As ArchUnit writes it, which the Stop hook matches with the files a session changed. */
         String name() {
-            return method.getOwner().getSimpleName() + "." + method.getName() + "()";
+            return "<" + method.getFullName() + ">";
         }
 
         boolean fixedDelay() {

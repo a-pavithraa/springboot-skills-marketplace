@@ -92,24 +92,29 @@ harness_owned() {
 }
 
 # lowered_levels <choices-file>: each rule whose level is lower than on the base branch, and each line that isn't
-# <rule>=<level> <reason>. An unnamed rule tolerates what is recorded; one that has no record fails on everything, and
-# one that can't tell a mistake for sure only reports.
+# <rule>=<level> <reason>. An unnamed rule tolerates what is recorded, and fails on the rest unless RuleChoices only advises on
+# it; one that has no record fails on everything, and one that can't tell a mistake for sure only reports.
 lowered_levels() {
-  local mark
+  local mark choices advised
   mark=$(printf '\357\273\277')
+  # The one of this module: another can have an older harness.
+  choices=$(git ls-tree -r --name-only "$fork" | under="${1%resources/harness-rules.properties}java/" \
+    awk 'index($0, ENVIRON["under"]) == 1 && /\/RuleChoices\.java$/ { print; exit }')
+  advised=$([ -z "$choices" ] || git show "$fork:$choices" | sed -n '/ ADVISED = /,/);/p' | grep -oE '"[^"]+"' | tr -d '"' | tr '\n' ' ')
   { git show "$fork:$1" 2> /dev/null | tr -d '\r' | sed "1s/^$mark//; s/^/B/"
-    git show "HEAD:$1" 2> /dev/null | tr -d '\r' | sed "1s/^$mark//; s/^/H/"; } | awk '
+    git show "HEAD:$1" 2> /dev/null | tr -d '\r' | sed "1s/^$mark//; s/^/H/"; } | awk -v advised=" $advised" '
     function unnamed(rule) {
       if (rule == "CodeRulesTests.messagesWaitForTheCommit") return 1
       if (rule == "CodeRulesTests.transactionsDontReachRemoteCalls") return 1
-      return rule ~ /^LogLeakCheck\.|\.(springTestsHoldTheContextLock|testsThatChangeGlobalStateHoldItsLock|parallelSettingsLiveInOneFile)$/ ? 3 : 2
+      return rule ~ /^LogLeakCheck\.|\.(springTestsHoldTheContextLock|testsThatChangeGlobalStateHoldItsLock|parallelSettingsLiveInOneFile)$/ ? 4 \
+        : index(advised, " " rule " ") ? 2 : 3
     }
     {
       side = substr($0, 1, 1); line = substr($0, 2)
       if (line ~ /^[[:space:]]*$/ || line ~ /^#/) next
-      if (line !~ /^[A-Za-z0-9]+\.[A-Za-z0-9-]+=(error|new-only|warn)( .*)?$/) { if (side == "H") print line; next }
+      if (line !~ /^[A-Za-z0-9]+\.[A-Za-z0-9-]+=(error|new-only|advice|warn)( .*)?$/) { if (side == "H") print line; next }
       rule = substr(line, 1, index(line, "=") - 1); level = substr(line, index(line, "=") + 1); sub(/ .*/, "", level)
-      rank = level == "error" ? 3 : level == "new-only" ? 2 : 1
+      rank = level == "error" ? 4 : level == "new-only" ? 3 : level == "advice" ? 2 : 1
       rules[rule] = 1
       if (side == "B") before[rule] = rank
       else if (!(rule in after) || rank < after[rule]) after[rule] = rank

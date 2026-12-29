@@ -7,7 +7,7 @@ description: What each build gate of this project checks and how to fix it. Use 
 
 Each failure message says what is wrong and what to do instead. Start there; this table adds what the message can't say.
 
-| Gate | Fails when | Fix |
+| Gate | Reports, and for some rules fails, when | Fix |
 | --- | --- | --- |
 <!-- nullaway:begin -->
 | NullAway, at compile | {{NULLAWAY_CHECKED}} can pass or return `null` where the type doesn't allow it | Annotate with `org.jspecify.annotations.Nullable` and handle the null. Don't add `@SuppressWarnings("NullAway")`, and don't add `@NullUnmarked`: methods and classes that have it are legacy code waiting to be fixed. NullAway skips all of such a method or class, your changes included, so when you change one, remove the mark and fix what NullAway reports; if that grows past the change, put the mark back and say the code is still unchecked. The one exception: the no-arg constructor a JPA entity needs leaves its fields null until Hibernate fills them, so give that constructor `@SuppressWarnings("NullAway.Init")` |
@@ -27,5 +27,7 @@ Each failure message says what is wrong and what to do instead. Start there; thi
 | File size (at the end of a turn and in CI, not in `verify`) | A source file the change adds or grows is over 20 KB, about 5,000 tokens, or a new file is a numbered copy (`OrderService2` next to `OrderService`) | Split it by responsibility and name each class for its job, as the message says. A file already over the limit passes while the change doesn't make it larger |
 <!-- guardrails:end -->
 | {{FORMATTER}} | Code isn't formatted | Run `{{WRAPPER}} {{FORMAT_APPLY}}` |
+
+A finding printed as `[WARNING] harness:` is advice and fails nothing: `RuleChoices` lists those rules under `ADVISED`. Fix it when it is right for this code; otherwise say in one line why it isn't, with the class and the file and line your reason rests on.
 
 The `*_store` folders under `src/test/resources` hold violations older than the harness. Never edit one to get a new violation through, nor a rule test (a test named `*ArchRuleTests` or `*PropertyTests` too), `HarnessSupport`, `RuleChoices`, `archunit.properties` or `harness-rules.properties`, which holds what the team decided about its rules. When a gate reports code nobody changed, or a rule seems wrong, stop and ask the user.

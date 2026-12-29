@@ -494,6 +494,9 @@ def constant(source: str, name: str) -> str:
 REMOTE_CALLS = "CodeRulesTests.transactionsDontReachRemoteCalls"
 MESSAGES = "CodeRulesTests.messagesWaitForTheCommit"
 REPORTED = (REMOTE_CALLS, MESSAGES)
+# The harness rules that report a new violation and don't fail the build.
+ADVISED = frozenset(re.findall(r'"([\w.]+)"', re.search(r" ADVISED = Set\.of\((.+?)\);", (
+    SCRIPTS.parent / "assets" / "tests" / "RuleChoices.java").read_text(encoding="utf-8"), re.S)[1]))
 # Read from the code, and wrong at runtime, so the agent must check them like the correctness rules.
 # What only a reader can judge: on a real codebase 42 of 54 flagged tests were fine. The agent gets them as a list to
 # read, and puts the real problems in found; none is a finding of the report.
@@ -1062,11 +1065,17 @@ def gates_run(target: Path) -> list[str]:
     return sorted(tests | ({"NullAway", "ErrorProne"} if runs_nullaway(target, declared, tool == "gradle") else set()))
 
 
+# At these, a rule keeps a record of older violations.
+RECORDING_LEVELS = ("new-only", "advice")
+
+
 def default_level(rule: str) -> str:
     """The level of a rule the team's file doesn't name, as in RuleChoices.java."""
     if rule in REPORTED:
         return "warn"
-    return "error" if rule.startswith("LogLeakCheck.") or rule.partition(".")[2] in NEVER_RECORDED else "new-only"
+    if rule.startswith("LogLeakCheck.") or rule.partition(".")[2] in NEVER_RECORDED:
+        return "error"
+    return "advice" if rule in ADVISED else "new-only"
 
 
 def team_choices(project: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
@@ -1080,8 +1089,9 @@ def team_choices(project: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
             continue
         read = CHOICE.fullmatch(line)
         # Without the line itself: it can be anything, a pasted key included.
-        wrong = ("write <rule>=<level> <reason>, with the level error, new-only or warn" if not read else
-                 f"{read[1]} keeps no record, so new-only can't work" if read[2] == "new-only" != default_level(read[1]) else
+        wrong = ("write <rule>=<level> <reason>, with the level error, new-only, advice or warn" if not read else
+                 f"{read[1]} keeps no record, so {read[2]} can't work"
+                 if read[2] in RECORDING_LEVELS and default_level(read[1]) not in RECORDING_LEVELS else
                  f"{read[1]} is already set above" if read[1] in chosen else "")
         if wrong:
             mistakes.append(f"{Path(RULE_CHOICES).name}, line {number}: {wrong}")
@@ -1191,7 +1201,7 @@ def area_label(area: str) -> str:
     return area.replace("-", " ").capitalize()
 
 
-LEVEL_LABEL = {"error": "Error", "new-only": "New only", "warn": "Warn"}
+LEVEL_LABEL = {"error": "Error", "new-only": "New only", "advice": "Advice", "warn": "Warn"}
 
 
 def level_table(rows: list[dict], catalog: dict, area: str) -> str:
@@ -1200,7 +1210,7 @@ def level_table(rows: list[dict], catalog: dict, area: str) -> str:
     def attention(row: dict) -> tuple:
         if not row["found"]:
             return 4 if row["ran"] else 1, 0, row["rule"]
-        rank = {"error": 0, "new-only": 3, "warn": 4 if row["reason"] else 2}[row["level"]]
+        rank = {"error": 0, "new-only": 3, "advice": 3, "warn": 4 if row["reason"] else 2}[row["level"]]
         return rank, -row["found"], row["rule"]
 
     shown, reasons = "", any(row["reason"] for row in rows if rule_part(row["rule"]) == area)
@@ -1210,7 +1220,7 @@ def level_table(rows: list[dict], catalog: dict, area: str) -> str:
         entry = catalog.get(row["rule"], {"title": f"The logs hold no {kind}" if row["rule"].startswith("LogLeakCheck.")
                                           else "Modules respect their boundaries"})
         name = html.escape(entry["title"])
-        levels = [level for level in ("error", "new-only", "warn") if level != "new-only" or row["default"] == "new-only"]
+        levels = [level for level in LEVEL_LABEL if level not in RECORDING_LEVELS or row["default"] in RECORDING_LEVELS]
         choices = "".join(f'<option value="{level}"{" selected" if level == row["level"] else ""}>{LEVEL_LABEL[level]}</option>'
                           for level in levels)
         where = "part=modules" if row["rule"] == BOUNDARY_RULE else f"q={rule}"
@@ -1312,8 +1322,10 @@ def assess_gates(target: Path, base: str, log: Path, modules: bool | list[str] |
     if baselined.returncode != 0:
         return (gate_findings(target, base, output) + bugs + reported_calls(target, base),
                 "baseline.py failed, so the gate findings are incomplete:\n" + baseline_failure(output), warning)
-    # baseline.py set the trade-offs it found to warn, as for a team that adopts the harness.
-    (target / RULE_CHOICES).unlink(missing_ok=True)
+    # baseline.py set the trade-offs it found to warn, as for a team that adopts the harness, and the rules that only advise
+    # don't fail. What these two classes find is read from their failures.
+    (target / RULE_CHOICES).write_text("".join(f"{rule}=new-only\n" for rule in sorted(ADVISED)
+                                               if rule.partition(".")[0] in BUILD_TESTS), encoding="utf-8")
     before = test_reports(target)
     code, build_setup = run_build_setup(target)
     ran, skipped = rules_run(target, before)
@@ -2674,10 +2686,12 @@ def progress(report: dict, previous: dict, files: Iterable[str] = ()) -> dict:
             return row["level"]
         return None if "rules_in_build" not in of else row["level"] if row["rule"] in of["rules_in_build"] else NOT_IN_BUILD
 
-    order = ("error", "new-only", "warn", NOT_IN_BUILD)
+    order = (*LEVEL_LABEL, NOT_IN_BUILD)
     old_rows = {row["rule"]: row for row in previous.get("rules", [])}
     rows = [(old_rows[row["rule"]], row) for row in report.get("rules", []) if row["rule"] in old_rows]
-    levels = [(row, level(previous, old), level(report, row)) for old, row in rows]
+    # A default that a harness update changed is not the team's doing.
+    levels = [(row, before, after) for old, row in rows for before, after in [(level(previous, old), level(report, row))]
+              if (before, after) != (old.get("default"), row["default"])]
     recorded = [{"rule": row["rule"], "before": old["recorded"] or 0, "now": row["recorded"] or 0} for old, row in rows
                 if (row["recorded"] or 0) > (old["recorded"] or 0)]
     tests = {row["module"]: row["tests"] for row in report["modules"]}
@@ -3604,7 +3618,8 @@ document.documentElement.classList.add('js');
     if (level === 'error') return 'Fails until ' + (found === 1 ? 'it is' : 'all ' + found + ' are') + ' fixed';
     if (level === 'warn') return reason && level === LEVELS[rule].level ? 'Accepted: one line in the build' : 'Reported, for the team to decide';
     // Counts can't tell an old violation from a new one in its place, so this promises nothing.
-    return recorded === null ? 'Saves ' + found + ' in the baseline' : 'Fails on any that the baseline’s ' + recorded + ' don’t cover';
+    return recorded === null ? 'Saves ' + found + ' in the baseline'
+      : (level === 'advice' ? 'Reports' : 'Fails on') + ' any that the baseline’s ' + recorded + ' don’t cover';
   }
   const installs = rule => LEVELS[rule].always || boxes.some(box => box.checked && box.value === LEVELS[rule].part);
   const named = (select, level) => ([...select.options].find(option => option.value === level) || {text: level}).text;
@@ -3654,7 +3669,7 @@ document.documentElement.classList.add('js');
     });
     // The counts above are for the default levels: move what another level treats differently.
     let reported = 0, raised = 0, pending = 0;
-    const treats = {error: 'fix', warn: 'report', 'new-only': 'save'};
+    const treats = {error: 'fix', warn: 'report', 'new-only': 'save', advice: 'save'};
     selects.forEach((select, rule) => {
       const {part, found, ran} = LEVELS[rule];
       if (!installs(rule)) return;
@@ -3682,8 +3697,8 @@ document.documentElement.classList.add('js');
         + (fix ? fix + (fix === 1 ? ' finding' : ' findings') + ' can’t be saved in the baseline, so the build fails until '
                  + (fix === 1 ? 'it is' : 'they are') + ' fixed: '
                  + [fix > raised ? 'listed below' : '', raised ? 'in the rules set to error' : ''].filter(Boolean).join(', or ') + '.'
-               : APPLY.replace ? 'A violation the project’s baseline doesn’t hold fails the build.'
-               : 'The build still passes; only new violations fail it.')
+               : APPLY.replace ? 'Of the violations the project’s baseline doesn’t hold, those of a rule at error or new only fail the build.'
+               : 'The build still passes; only new violations of a rule at new only fail it.')
         + (reported ? ' ' + reported + (reported === 1 ? ' is' : ' are') + ' only reported.' : '')
         + (pending ? ' ' + pending + (pending === 1 ? ' check is' : ' checks are') + ' still open: ' + (pending === 1 ? 'it' : 'they') + ' didn’t run here.' : '')
         + (added().includes('--parallel-tests') ? ' Parallel tests bring checks this run didn’t make.' : ''))
@@ -4312,9 +4327,9 @@ def effect(area: str, found: int, rules: int, assessed: bool = True, fix: int = 
     if area == "comments":
         return "Nothing to install: these are heuristics. Hand them to fix-audit to prune or encode."
     recorded = found - fix
-    today = (f"Today's {violations(recorded)} saved as a baseline, so only a new one fails the build (the "
-             "baseline is archunit_store and harness_store)." if recorded
-             else "Nothing breaks them today; a new violation fails the build." if not fix else "")
+    today = (f"Today's {violations(recorded)} saved as a baseline, and new ones are reported; under some rules "
+             "a new one fails the build (the baseline is archunit_store and harness_store)." if recorded
+             else "Nothing breaks them today; new violations are reported, and under some rules fail the build." if not fix else "")
     must = (f" {fix} {'finding' if fix == 1 else 'findings'} can't be saved in the baseline, so the build fails "
             f"until {'it is' if fix == 1 else 'they are'} fixed." if fix else "")
     return (f"Adds {rules} rules. {today}".rstrip() + must
@@ -5132,7 +5147,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     levels_body = "".join(level_table(rule_levels, catalog, area) for area in AREAS)
     if levels_body:
         levels_body = ('<h3 class="group">How strict each rule is</h3><p class="lead"><b>Error</b> fails on everything it '
-                       'finds. <b>New only</b> saves today\'s violations and fails on new ones. <b>Warn</b> only reports. '
+                       'finds. <b>New only</b> saves today\'s violations and fails on new ones. <b>Advice</b> saves them too, and only reports new ones. <b>Warn</b> only reports. '
                        'A rule without <b>New only</b> can\'t save what it finds.</p>'
                        '<div class="filters still"><label>Show <select id="level-filter"><option value="">All rules</option>'
                        '<option value="found">Rules that found something</option><option value="set">Rules not at their '
@@ -5160,8 +5175,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         apply_lead = (recommended + " Change any tick you disagree with." if step_count else "Choose which checks the build enforces "
                       "from now on." + ("" if report.get("harnessed") else " Ticked is what this run could check, not advice."))
         apply_body = ('<p class="lead">Each part installs on its own; untick a part to leave it out of the command. '
-                      'Today\'s violations are saved as a baseline and only new ones fail the build, except the ones '
-                      'listed under the table, which must be fixed first.</p>'
+                      'Today\'s violations are saved as a baseline and new ones are reported; at the levels Error and New only '
+                      'they fail the build. The ones listed under the table must be fixed first.</p>'
                       f'{apply_body}{levels_body}{extras_body}<p class="impact" id="impact" aria-live="polite"></p>'
                       f'{fix_first}<div id="choices" hidden><p class="lead">Save these lines before you run the command, in '
                       f'<code>{RULE_CHOICES}</code>, in place of the lines there for the same rules. After '

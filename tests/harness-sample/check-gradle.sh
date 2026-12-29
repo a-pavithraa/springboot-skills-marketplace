@@ -134,6 +134,7 @@ printf 'package com.acme.shop.orders;\n\npublic class Broken {\n    public Strin
 expect_failure "NullAway: null return" '\.java:[0-9]+: error: \[NullAway\]' compileJava
 
 perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' > src/test/resources/harness-rules.properties
 expect_failure "CodeRulesTests: System.out" 'was violated' test --tests '*.CodeRulesTests'
 
 echo "spring.aplication.name=typo" >> src/main/resources/application.properties
@@ -154,6 +155,7 @@ else fail "BuildSetupTests: a test-only HTTP client the application doesn't use 
 dependency implementation org.springframework:spring-web
 printf 'package com.acme.shop.catalog;\n\nclass PriceFeed {\n    PriceFeed(org.springframework.web.client.RestClient.Builder builder) {}\n}\n' \
   > src/main/java/com/acme/shop/catalog/PriceFeed.java
+echo 'BuildSetupTests.bootDependenciesAreNotTestOnly=new-only' > src/test/resources/harness-rules.properties
 expect_failure "BuildSetupTests: a test-only HTTP client, read from the Gradle build" \
   "$BUILD: spring-boot-starter-restclient is on the test classpath only" test --tests '*.BuildSetupTests'
 
@@ -190,6 +192,7 @@ reset
 
 perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
 echo "spring.aplication.name=typo" >> src/main/resources/application.properties
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' > src/test/resources/harness-rules.properties
 if ./gradlew harnessCheck > out.log 2>&1; then fail "harnessCheck: passed two mistakes"
 elif grep -q 'was violated' out.log && grep -q 'spring\.aplication\.name' out.log; then
   pass "harnessCheck: finds both mistakes in a build that stops at the first failure"
@@ -331,6 +334,7 @@ if GITHUB_STEP_SUMMARY=$PWD/build/summary.md ./gradlew test --tests '*.CodeRules
 else fail "warnings: not shown"; tail -30 out.log; ls -R build/harness-warnings; fi
 reset
 perl -pi -e 's|return catalog|System.out.println(quantity);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' > src/test/resources/harness-rules.properties
 expect_failure "baseline: a new violation still fails" 'was violated' test --tests '*.CodeRulesTests'
 perl -pi -e 's|return catalog|int fresh = com.acme.shop.catalog.internal.Discounts.cap();\n        return catalog|' \
   src/main/java/com/acme/shop/orders/Orders.java

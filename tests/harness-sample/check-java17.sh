@@ -42,15 +42,19 @@ else fail "baseline.py failed"; tail -30 .git/baseline.log; fi
 git checkout -q -- . && git clean -qfd
 
 perl -pi -e 's|return catalog|System.out.println(sku);\n        return catalog|' src/main/java/com/acme/shop/orders/Orders.java
+mkdir -p src/test/resources
+echo 'CodeRulesTests.codeLogsInsteadOfPrinting=new-only' > src/test/resources/harness-rules.properties
 if "$MVN" -B test -Dtest=CodeRulesTests -Dsurefire.failIfNoSpecifiedTests=false > .git/out.log 2>&1; then
   fail "CodeRulesTests: System.out passed"
 elif grep -q "codeLogsInsteadOfPrinting" .git/out.log; then pass "CodeRulesTests: fails on System.out"
 else fail "CodeRulesTests: failed for another reason"; tail -40 .git/out.log; fi
-git checkout -q -- .
+git checkout -q -- . && git clean -qfd
 
 # Boot turns virtual threads on only from Java 21, so here its scheduler keeps one thread for every job.
 printf 'package com.acme.shop.orders;\n\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n\n@Component\nclass Jobs {\n    @Scheduled(fixedRate = 60000)\n    void prices() {}\n\n    @Scheduled(cron = "0 0 * * * *")\n    void stock() {}\n}\n' \
   > src/main/java/com/acme/shop/orders/Jobs.java
+mkdir -p src/test/resources
+echo 'BuildSetupTests.scheduledJobsDontShareOneThread=new-only' > src/test/resources/harness-rules.properties
 printf 'spring.threads.virtual.enabled=true\n' >> src/main/resources/application.properties
 if "$MVN" -B test -Dtest=BuildSetupTests -Dsurefire.failIfNoSpecifiedTests=false > .git/out.log 2>&1; then
   fail "BuildSetupTests: virtual threads passed for two jobs on Java 17"
