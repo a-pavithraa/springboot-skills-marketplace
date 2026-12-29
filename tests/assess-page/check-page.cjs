@@ -155,8 +155,12 @@ function playwright() {
     }
     await go(page, '#apply?parts=design&levels=LogLeakCheck.credential=new-only,CodeRulesTests.testsAreNotDisabled=nonsense');
     check(await page.locator('#choices').isHidden(), 'a level the rule does not offer is ignored in the address');
-    check((await page.locator('tr[data-rule="CodeRulesTests.testsAreNotDisabled"] .does').textContent()) === 'Left out with its part',
-      'a rule of an unticked part says it is left out');
+    check((await page.locator('tr[data-rule="CodeRulesTests.testsAreNotDisabled"] .does').textContent()) === 'Not installed',
+      'a rule of an unticked part says it is not installed');
+    check(await page.locator('tr[data-rule="CodeRulesTests.testsAreNotDisabled"] select').isDisabled(), 'and offers no level to choose');
+    const heading = part => page.locator(`details.levels[data-part="${part}"] .how`).innerText();
+    check((await heading('tests')).endsWith('not being installed: tick Tests above to include them')
+      && !(await heading('design')).includes('installed'), 'the heading of an unticked part says how to include it');
     await go(page, '#apply?parts=design&levels=CodeRulesTests.testsAreNotDisabled=warn');
     check(await page.locator('#choices').isHidden(), 'a changed rule of an unticked part gives no line to save');
     const leak = page.locator('tr[data-rule="LogLeakCheck.credential"]');

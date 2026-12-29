@@ -1135,6 +1135,24 @@ class SignalTests(unittest.TestCase):
             "src/test/java/com/acme/shop/GTests.java": '@SpringBootTest\n@ActiveProfiles({ "a" })\nclass GTests {}\n'})
         self.assertEqual(assess.test_contexts(self.root)["distinct_contexts"], 5)
 
+    def test_a_mock_is_known_by_the_type_it_replaces(self):
+        header = "@SpringBootTest\n"
+        write(self.root, {
+            "src/test/java/com/acme/shop/ATests.java":
+                f'{header}@MockitoBean(name = "orders", types = Orders.class)\nclass ATests {{}}\n',
+            "src/test/java/com/acme/shop/BTests.java":
+                f"{header}@MockitoBean(types = {{\n    Orders.class, com.acme.shop.Stock.class\n}})\nclass BTests {{}}\n",
+            "src/test/java/com/acme/shop/CTests.java":
+                f"{header}class CTests {{\n    @MockitoBean private Clock clock;\n    @Autowired\n    Orders orders;\n}}\n",
+            "src/test/java/com/acme/shop/DTests.java":
+                f'{header}class DTests {{\n    @MockitoSpyBean\n    @Qualifier("a")\n    protected Map<String, Stock> stock;\n}}\n'})
+        self.assertEqual({Path(shape["classes"][0]).stem: shape["settings"]
+                          for shape in assess.test_contexts(self.root)["shapes"]},
+                         {"ATests": ["@MockitoBean Orders", "@SpringBootTest"],
+                          "BTests": ["@MockitoBean Orders", "@MockitoBean Stock", "@SpringBootTest"],
+                          "CTests": ["@MockitoBean Clock", "@SpringBootTest"],
+                          "DTests": ["@MockitoSpyBean Map<String, Stock>", "@SpringBootTest"]})
+
     def test_a_class_with_its_own_dynamic_properties_is_a_context_of_its_own(self):
         # Spring keys a context on the @DynamicPropertySource methods and @ServiceConnection fields a class declares,
         # so equal annotations don't make two such classes share one; subclasses of one base do.
@@ -1888,6 +1906,13 @@ class ContextStatisticsTests(unittest.TestCase):
         self.assertIn("16.5 s starting them (slowest: OrderTests 13.5 s, PaymentWebTests 2.9 s)",
                       assess.measured_text(measured))
 
+    def test_the_build_tools_own_main_class_is_not_named_as_a_test(self):
+        # Boot names a start after the class whose main method is running, so an application a test starts itself is
+        # logged under Surefire's or Gradle's launcher.
+        for launcher in ("ForkedBooter", "GradleWorkerMain"):
+            measured = assess.context_statistics([("console", f"Started {launcher} in 6.4 seconds (process running for 9)")])
+            self.assertIn("(slowest: an application a test starts itself 6.4 s)", assess.measured_text(measured))
+
     def test_no_statistics_line_is_not_measured(self):
         self.assertIsNone(assess.context_statistics([("console", "BUILD SUCCESS")]))
 
@@ -2600,7 +2625,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('"determinism": {"findings": 1, "fix": 0, "kept": 0,', page)
             # Each part's count opens the causes applying it covers, and names where Findings files them.
             self.assertIn('<a href="#causes?part=determinism">1</a>', page)
-            self.assertIn("In Findings under Tests can&#x27;t be trusted", page)
+            self.assertIn("In Findings under Tests may miss a bug", page)
             self.assertIn('<select id="filter-part"><option value="">Any part</option><option value="determinism">', page)
             self.assertIn("&& (!part.value || card.dataset.part === part.value)", page)
             self.assertIn("const kept = left.filter(area => AREA_DATA[area].kept);", page)
@@ -2774,7 +2799,9 @@ class ApplyPanelTests(unittest.TestCase):
             # A guard nobody ran is a claim: it isn't ruled out, and its cause is still something to do.
             self.assertNotIn("ruled out</span>", page)
             self.assertIn(f'id="{cause}" data-order="0" data-harm="t4" data-action="fix" data-review="untested"', page)
-            self.assertIn('<option value="untested">Untested guard</option>', page)
+            self.assertIn('<option value="untested">Guard not proved by a run</option>', page)
+            self.assertIn("1 guard not proved by a run", page.split('<p class="status">')[1].split("</p>")[0])
+            self.assertNotIn("ntested guard", page, "a test may cover the guard; what is missing is a run that proves it")
             self.assertIn("No test run shows this guard holds yet.", page)
             self.assertIn('<h3 class="group" id="checked-untested">Guards awaiting proof <span class="c">1</span></h3>',
                           page)
@@ -3350,11 +3377,11 @@ class ReportTests(unittest.TestCase):
                                                                                   "decisions": 3}}))
         orders, catalog = module_row(page, "orders"), module_row(page, "catalog")
         self.assertIn('<span style="--w:75%;--c:var(--t2)" title="Blocks safe change: 3"></span>'
-                      '<span style="--w:25%;--c:var(--t4)" title="Tests can&#x27;t be trusted: 1"></span>', orders)
-        self.assertIn('<span style="--w:50%;--c:var(--t4)" title="Tests can&#x27;t be trusted: 2"></span>', catalog)
+                      '<span style="--w:25%;--c:var(--t4)" title="Tests may miss a bug: 1"></span>', orders)
+        self.assertIn('<span style="--w:50%;--c:var(--t4)" title="Tests may miss a bug: 2"></span>', catalog)
         self.assertIn("comment lines 12% · 3 why comments", orders)
         legend = page.split('<p class="legend">')[1].split("</p>")[0]
-        self.assertLess(legend.index("Blocks safe change"), legend.index("Tests can"))
+        self.assertLess(legend.index("Blocks safe change"), legend.index("Tests may"))
         self.assertNotIn("Can misbehave", legend)
         self.assertNotIn('class="heat', page)
 
@@ -3489,7 +3516,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn('Blocks safe change</button></th><td class="num">3</td>', page)
         self.assertIn(f'largest: <a href="#{breach["id"]}">A module reaches into another&#x27;s internals: uses Audit'
                       '</a> (3).', page)
-        self.assertIn('<tr class="t4"><th><button type="button" data-harm="t4">', page)
+        self.assertIn('<tr class="slow"><th><button type="button" data-harm="slow">', page)
+        self.assertNotIn('<tr class="t4">', page)
         self.assertNotIn('<tr class="t1">', page)
         self.assertNotIn('class="triage"', page)
         self.assertIn('id="tab-causes" data-panel="causes" aria-controls="causes">Findings<span class=c title="2 causes">2</span>', page)
@@ -3519,6 +3547,92 @@ class ReportTests(unittest.TestCase):
         self.assertIn('<details class="rule-group" data-rule="ModuleBoundariesTests.internal"><summary><b>A module '
                       'reaches into another&#x27;s internals</b><span class="how">2 causes · 4 findings'
                       '<span class="g-shown"></span></span></summary><details class="cause"', page)
+
+    def slow_tests(self, contexts: dict) -> str:
+        page = assess.render({"project": "shop", "commit": "abc", "base_package": BASE, "generated": "now", "days": 90,
+                              "build_note": "", "test_contexts": contexts, "modules": [], "findings": [], "work_items": []})
+        return page.split('<h3 id="tests-slow">')[1].split("<h3")[0]
+
+    def test_the_test_setups_say_what_is_shared_once_and_what_differs_per_class(self):
+        shared = ['@ActiveProfiles("test")', "@SpringBootTest"]
+        shapes = [{"classes": ["src/test/java/OrderTests.java", "src/test/java/StockTests.java"], "settings": shared}]
+        shapes += [{"classes": [f"src/test/java/Lone{number}Tests.java"],
+                    "settings": ['@ActiveProfiles("test")', f"@MockitoBean Clock{number}", f"@MockitoBean Port<{number}>",
+                                 f"@MockitoSpyBean Mail{number}", "@SpringBootTest"]} for number in range(11)]
+        shapes.append({"classes": ["src/test/java/WebTests.java"], "settings": ["@WebMvcTest(OrderController.class)"]})
+        section = self.slow_tests({"spring_test_classes": 14, "distinct_contexts": 13, "dirties_context": 0,
+                                   "full_contexts": 12, "shapes": shapes, "without_context_lock": ["a", "b"]})
+        self.assertNotIn("&lt;code", section)
+        self.assertIn('hold no <code>@ResourceLock(&quot;spring-context&quot;)</code>', section)
+        self.assertEqual(section.count("@ActiveProfiles"), 2, "said once for all, and where a setup lacks it")
+        self.assertIn("without <code>@ActiveProfiles(&quot;test&quot;)</code>", section)
+        self.assertIn("<td><code>OrderTests</code>, <code>StockTests</code></td>", section)
+        self.assertIn("mocks <code>Clock3</code>, <code>Port&lt;3&gt;</code>; spies on <code>Mail3</code>", section)
+        self.assertIn("<code>@WebMvcTest(OrderController.class)</code>", section)
+        # The first ten show; the rest open on a click.
+        shown, rest = section.split("<summary>Show 3 more setups</summary>")
+        self.assertEqual((shown.count("<tr><td>"), rest.split("</details>")[0].count("<tr><td>")), (10, 3))
+
+    def test_the_measured_time_is_a_table_not_a_paragraph(self):
+        contexts = {"spring_test_classes": 1, "distinct_contexts": 1, "dirties_context": 0, "full_contexts": 1,
+                    "shapes": [{"classes": ["src/test/java/OrderTests.java"], "settings": ["@SpringBootTest"]}]}
+        measured = {"status": "complete", "cache_misses": 3, "hits": 40, "load_seconds": 12.34, "note": "How it counts.",
+                    "contexts": [{"test": "OrderTests", "load_seconds": 9.0}, {"test": "ForkedBooter", "load_seconds": 3.34}],
+                    "containers_started": 2, "container_seconds": 5.5, "peak_size": 32, "max_size": 32, "tests": 1400,
+                    "test_seconds": 53.1, "slowest_classes": [{"class": "SlowTests", "seconds": 7.7}], "run_seconds": 90,
+                    "left_out": ["src/it/java/StockIT.java"]}
+        section = self.slow_tests({**contexts, "measured": measured})
+        for row in ('<th scope="row">The whole run</th><td class="num" data-label="Time">90.0 s</td>',
+                    '<th scope="row">Starting contexts</th><td class="num" data-label="Time">12.3 s</td>',
+                    '<th scope="row">Starting containers</th><td class="num" data-label="Time">5.5 s</td>',
+                    '<th scope="row">Test methods</th><td class="num" data-label="Time">53.1 s</td>'):
+            self.assertIn(row, section)
+        self.assertIn("3 built, reused 40 times", section)
+        self.assertIn("an application a test starts itself 3.3 s", section)
+        self.assertNotIn("Half of", section, "two starts are too few to say what a typical one costs")
+        # The first start is the slow one and stays whatever is shared, so the saving is a later start's time.
+        starts = [{"test": f"T{number}Tests", "load_seconds": seconds} for number, seconds in enumerate((37.0, 4.0, 3.0, 2.0))]
+        self.assertIn("Half of them took 3.0 s or less: one setup fewer saves about that or less, not the slowest start&#x27;s time.",
+                      self.slow_tests({**contexts, "measured": {**measured, "contexts": starts}}))
+        self.assertIn("held 32 of the 32", section)
+        self.assertIn("The run left out 1 test class (StockIT)", section)
+        self.assertIn("How it counts.", section.split("<summary>How this was counted</summary>")[1])
+        self.assertIn("a lower bound", self.slow_tests({**contexts, "measured": {**measured, "status": "partial"}}))
+        self.assertIn("Contexts were not measured: no Docker.",
+                      self.slow_tests({**contexts, "measured": {"not_run": "no Docker"}}))
+        self.assertIn("<code>--measure-contexts</code>", self.slow_tests(contexts))
+
+    def test_slow_tests_are_not_counted_as_tests_that_may_miss_a_bug(self):
+        rules = ["springBootTestsShareOneConfiguration"] * 3 + ["testsAreNotDisabled"]
+        findings = [{"id": f"t{number}", "kind": "gate", "area": "tests", "module": "orders",
+                     "rule": f"CodeRulesTests.{rule}", "detail": f"Class <{BASE}.orders.A{number}Tests> x"}
+                    for number, rule in enumerate(rules)]
+        page = assess.render(modules_report(findings, {"orders": 1}))
+        self.assertIn('Tests may miss a bug</button></th><td class="num">1</td>', page)
+        self.assertIn('Slow or flaky tests</button></th><td class="num">3</td>', page)
+        self.assertIn('title="Tests may miss a bug: 1"></span><span style="--w:75%;--c:var(--slow)" '
+                      'title="Slow or flaky tests: 3"></span>', module_row(page, "orders"))
+        self.assertRegex(page, r"--slow:#[0-9a-f]{6}")
+
+    def test_a_rule_that_reports_one_class_several_times_says_how_many_classes(self):
+        shares, waits = "CodeRulesTests.springBootTestsShareOneConfiguration", "test-depends-on-order"
+        details = [(shares, f"Class <{BASE}.orders.{name}> declares @{setting} itself") for name, setting in (
+            ("OrderTests", "Import"), ("OrderTests", "ActiveProfiles"), ("OrderTests", "MockitoBean"), ("StockTests", "Import"))]
+        details += [(waits, f"src/test/java/com/acme/shop/orders/AgeTests.java:{line}: ages()") for line in (4, 9)]
+        findings = [{"id": f"t{number}", "kind": "gate" if rule == shares else "signal", "area": "tests",
+                     "module": "orders", "rule": rule, "detail": detail} for number, (rule, detail) in enumerate(details)]
+        page = assess.render({"project": "shop", "commit": "abc", "base_package": BASE, "generated": "now", "days": 90,
+                              "build_note": "", "test_contexts": {}, "modules": assess.summarise(findings, {}, {}, {}),
+                              "findings": findings, "work_items": assess.work_items(findings)})
+        self.assertIn('data-label="Classes">2</td><td class="num" data-label="Findings">4</td>', page)
+        self.assertIn('data-label="Classes">1</td><td class="num" data-label="Findings">2</td>', page)
+
+    def test_rules_about_time_and_order_sit_with_the_slow_or_flaky_tests(self):
+        for rule in ("springBootTestsShareOneConfiguration", "springTestsTakeContainersFromTheContext",
+                     "webTestsLoadOnlyTheWebLayer", "testsLeaveTheContextClean", "springTestsHoldTheContextLock",
+                     "integrationTestsCleanUpInsteadOfRollingBack", "testsThatChangeGlobalStateHoldItsLock"):
+            self.assertEqual(assess.test_group(f"CodeRulesTests.{rule}"), "slow", rule)
+        self.assertEqual(assess.test_group("CodeRulesTests.testsAreNotDisabled"), "wrong")
 
     def test_no_build_reports_signals_without_touching_the_project(self):
         root = Path(tempfile.mkdtemp())

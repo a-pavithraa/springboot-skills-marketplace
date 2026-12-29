@@ -309,7 +309,10 @@ SPRING_TESTS = re.compile(r"^@(SpringBootTest|WebMvcTest|WebFluxTest|DataJpaTest
 CONTEXT_SHAPERS = re.compile(r"^\s*@(SpringBootTest|WebMvcTest|WebFluxTest|DataJpaTest|DataJdbcTest|JdbcTest|JsonTest|"
                              r"RestClientTest|GraphQlTest|ApplicationModuleTest|ActiveProfiles|TestPropertySource|Import|"
                              r"ContextConfiguration|AutoConfigureMockMvc|Testcontainers)\b|"
-                             r"^\s*@(MockitoBean|MockitoSpyBean)\b[^\n]*\n\s*(?:private\s+|final\s+)*([\w.<>]+)", re.M)
+                             r"^\s*@(MockitoBean|MockitoSpyBean)\b", re.M)
+# The type of the field an annotation sits on, past the annotations and modifiers between them.
+FIELD_TYPE = re.compile(r"\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:private|protected|public|final|static)\s+)*"
+                        r"([\w.]+(?:<[^;=(]*>)?)")
 # Spring keys a context on the methods and fields that declare these, so no other class shares it but a subclass.
 OWN_CONTEXT = re.compile(r"^\s*@(DynamicPropertySource|ServiceConnection)\b", re.M)
 CONSTRAINT = re.compile(r"do not (remove|change|delete|touch)|don't (remove|change|delete|touch)|keep in sync|"
@@ -871,9 +874,18 @@ def test_contexts(project: Path) -> dict:
     composed = {source for source, text in texts.items() if re.search(rf"@interface\s+{source.stem}\b", text)}
 
     def own(text: str) -> list[str]:
-        # Whitespace and line breaks inside an annotation don't change the configuration; its arguments do.
-        return [re.sub(r"\s+", "", annotation(text, match.start(), match.end())) if match.group(1)
-                else f"@MockitoBean {match.group(3)}" for match in CONTEXT_SHAPERS.finditer(text)]
+        found = []
+        for match in CONTEXT_SHAPERS.finditer(text):
+            note = annotation(text, match.start(), match.end())
+            if match.group(1):
+                # Whitespace and line breaks inside an annotation don't change the configuration; its arguments do.
+                found.append(re.sub(r"\s+", "", note))
+                continue
+            # On a class the annotation names the types itself; on a field it is the field's type.
+            field = FIELD_TYPE.match(text, match.start() + len(note))
+            types = re.findall(r"(\w+)\.class\b", note) or ([" ".join(field.group(1).split())] if field else [])
+            found += [f"@{match.group(2)} {mocked}" for mocked in types]
+        return found
 
     def settings(source: Path | None, seen: frozenset = frozenset(), read=own) -> set[str]:
         # shortcut: a class is found by its file name and an annotation by a line starting with it; nested classes are
@@ -2298,6 +2310,27 @@ def modules_of(item: dict) -> set[str]:
     return set(item["modules"]) if "modules" in item else {item["module"]}
 
 
+def slowest_starts(measured: dict) -> str:
+    """The three slowest context starts by name. Boot names a start after the class whose main method is running, which
+    is the build tool's launcher when a test starts an application itself."""
+    launchers = {"ForkedBooter", "GradleWorkerMain"}
+    return ", ".join(
+        f"{'an application a test starts itself' if context['test'] in launchers else context['test']} "
+        f"{context['load_seconds']:.1f} s" for context in measured.get("contexts", [])[:3])
+
+
+def slowest_tests(measured: dict) -> str:
+    return ", ".join(f"{timed['class']} {timed['seconds']:.1f} s" for timed in measured.get("slowest_classes", [])[:3])
+
+
+def shortfall(measured: dict) -> str:
+    """The test classes a measured run left out, whose time its numbers don't hold."""
+    missing = [Path(path).stem for path in measured.get("left_out", [])]
+    return (f"The run left out {len(missing)} test class{'es' if len(missing) != 1 else ''} ({', '.join(missing[:3])}"
+            f"{', …' if len(missing) > 3 else ''}), so {'their' if len(missing) != 1 else 'its'} contexts and time are "
+            "not in these numbers." if missing else "")
+
+
 def measured_text(measured: dict | None) -> str:
     """The measured count beside the estimate; a measurement that didn't run says why instead of showing 0."""
     if not measured:
@@ -2305,8 +2338,7 @@ def measured_text(measured: dict | None) -> str:
     if "not_run" in measured:
         return f" Contexts were not measured: {measured['not_run']}."
     started = f"{measured.get('load_seconds', 0):.1f} s starting them" + (
-        " (slowest: " + ", ".join(f"{context['test']} {context['load_seconds']:.1f} s"
-                                  for context in measured["contexts"][:3]) + ")" if measured.get("contexts") else "")
+        f" (slowest: {slowest_starts(measured)})" if measured.get("contexts") else "")
     if measured.get("containers_started"):
         count = measured["containers_started"]
         started += f", and {measured['container_seconds']:.1f} s starting {count} container{'s' if count != 1 else ''}"
@@ -2316,20 +2348,17 @@ def measured_text(measured: dict | None) -> str:
         clauses.append(f"the cache held at most {measured['peak_size']} of its {measured['max_size']}, and Spring "
                        "closes the least used past that")
     if measured.get("slowest_classes"):
-        clauses.append(f"{measured.get('tests', 'the')} test methods took {measured['test_seconds']:.1f} s (slowest classes: "
-                       + ", ".join(f"{timed['class']} {timed['seconds']:.1f} s" for timed in measured["slowest_classes"][:3])
-                       + ")")
+        clauses.append(f"{measured.get('tests', 'the')} test methods took {measured['test_seconds']:.1f} s "
+                       f"(slowest classes: {slowest_tests(measured)})")
     if measured.get("harness_seconds"):
         clauses.append(f"the harness's own rule tests are {measured['harness_seconds']:.1f} s of that")
     if measured.get("run_seconds"):
         clauses.append(f"the whole run took {measured['run_seconds']:.0f} s with the compile")
     failed = (f", from a run in which {measured.get('failed_part') or 'the build'} failed, so a lower bound"
               if measured["status"] == "partial" else "")
-    missing = [Path(path).stem for path in measured.get("left_out", [])]
-    short = (f" The run left out {len(missing)} test class{'es' if len(missing) != 1 else ''} ({', '.join(missing[:3])}"
-             f"{', …' if len(missing) > 3 else ''}), so {'their' if len(missing) != 1 else 'its'} contexts and time are "
-             "not in these numbers." if missing else "")
-    return f" Measured with --measure-contexts: {'; '.join(clauses)}{failed}.{short} {measured['note']}"
+    short = shortfall(measured)
+    return (f" Measured with --measure-contexts: {'; '.join(clauses)}{failed}.{' ' + short if short else ''} "
+            f"{measured['note']}")
 
 
 def order_text(ordered: dict | None) -> str:
@@ -3234,7 +3263,7 @@ PAGE_CSS = """
 :root{--ink:#111827;--muted:#5B6472;--line:#E5E7EB;--line-strong:#D1D5DB;--surface:#F9FAFB;--paper:#FFFFFF;
 --hot:#B91C1C;--hot-soft:#FEF2F2;--cool:#FFF4EC;--accent:#2563EB;--accent-soft:#EFF6FF;--accent-line:#BFDBFE;
 --good:#15803D;--signal:#B45309;--warn-soft:#FFFBEB;--warn-line:#FDE68A;--page:#F3F4F6;--act:#111827;
---bug:#7a0f1c;--t1:#c21f32;--t2:#d9622b;--t3:#b7871a;--t4:#44718f;--t5:#6e8b57;--t6:#8a7aa8;--t0:#6b777d;
+--bug:#7a0f1c;--t1:#c21f32;--t2:#d9622b;--t3:#b7871a;--t4:#44718f;--slow:#3f8f8a;--t5:#6e8b57;--t6:#8a7aa8;--t0:#6b777d;
 --head:"Inter","Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,sans-serif;
 --sans:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
 --mono:ui-monospace,"Cascadia Code","SF Mono",Consolas,monospace}
@@ -3304,6 +3333,8 @@ details.output pre{max-height:360px;overflow:auto;padding:10px 12px;font:12px/1.
 background:var(--paper);border:1px solid var(--line)}
 h2{font:600 24px/1.2 var(--head);margin:38px 0 6px}
 h3{font-size:16px;line-height:1.35;font-weight:650;margin:0 0 10px;text-wrap:balance}#tests h3{margin-top:32px}
+#tests h4{font-size:14px;font-weight:650;margin:24px 0 8px}#tests details{margin:0 0 14px}#tests details>summary{cursor:pointer}
+.setups td:first-child{width:38%}#tests td.num{white-space:nowrap}
 p{max-width:72ch;margin:0 0 12px}
 .meta{font-size:13px;color:var(--muted);margin:0}
 .deck{font-size:16px;color:var(--muted);max-width:68ch}
@@ -3351,7 +3382,7 @@ td.num{text-align:right} td.rule{white-space:normal;min-width:240px} td.rule cod
 .impact{font-weight:550;max-width:none}
 details.levels{border:1px solid var(--line);border-radius:8px;background:var(--paper);margin:0 0 8px;padding:8px 12px}
 details.levels>summary{cursor:pointer} details.levels .how{font-size:13px;color:var(--muted);margin-left:10px}
-.filters.still{position:static;margin:0 0 10px} .whose{display:block;color:var(--muted);margin-top:2px} .extras{list-style:none;padding:0;margin:0 0 18px;max-width:72em}
+select.level:disabled{opacity:.5;cursor:not-allowed} .filters.still{position:static;margin:0 0 10px} .whose{display:block;color:var(--muted);margin-top:2px} .extras{list-style:none;padding:0;margin:0 0 18px;max-width:72em}
 .extras li{margin:6px 0;color:var(--muted)} .extras b{color:var(--ink)} #choice-lines{white-space:pre-wrap}
 .grid td{text-align:center;min-width:46px} .grid td.num{text-align:right}
 .grid td.harms,.grid td.start-with{text-align:left} .grid td.start-with{white-space:normal;min-width:220px}
@@ -3544,7 +3575,7 @@ table.stack tr{padding:10px 0;border-bottom:1px solid var(--line)}
 table.stack td,table.stack th,.areas td.part,.areas td.where,.areas td.effect,.grid td{border:0;padding:2px 0;
 text-align:left;min-width:0;max-width:none;white-space:normal;background:none}
 table.stack td[data-label]::before{content:attr(data-label) ": ";color:var(--muted)}
-table.stack td,#blind td{overflow-wrap:anywhere} .levels td:empty{display:none}
+.setups td:first-child{width:auto}table.stack td,#blind td{overflow-wrap:anywhere} .levels td:empty{display:none}
 table.grid.stack tr{display:flex;flex-wrap:wrap;gap:2px 14px}table.grid.stack th{flex-basis:100%}
 table.grid.stack td:empty{display:none}table.grid.stack td.harms{flex-basis:100%}
 .conclusion dl{grid-template-columns:1fr;gap:2px} .conclusion dd{margin-bottom:8px}
@@ -3629,7 +3660,8 @@ document.documentElement.classList.add('js');
     let hidden = 0;
     selects.forEach((select, rule) => {
       const row = select.closest('tr'), data = LEVELS[rule], edited = select.value !== data.level;
-      row.querySelector('.does').textContent = installs(rule) ? does(rule, select.value) : 'Left out with its part';
+      select.disabled = !installs(rule);
+      row.querySelector('.does').textContent = select.disabled ? 'Not installed' : does(rule, select.value);
       row.querySelector('.whose').textContent = edited ? 'Changed here, was ' + named(select, data.level)
         : data.asked ? 'The first run starts it here, for the team to decide' : data.level !== data.default ? 'The team’s choice; default ' + named(select, data.default) : data.reason ? 'The team’s choice' : '';
       row.hidden = show === 'found' ? !data.found : show === 'open' ? data.ran || data.found > 0
@@ -3639,9 +3671,11 @@ document.documentElement.classList.add('js');
     document.querySelectorAll('details.levels').forEach(group => {
       const mine = [...group.querySelectorAll('tr[data-rule]')], shown = mine.filter(row => !row.hidden).length;
       const waiting = mine.filter(row => row.querySelector('.does').textContent.startsWith('Reported')).length;
+      const off = mine.filter(row => row.querySelector('select').disabled).length, box = boxes.find(box => box.value === group.dataset.part);
       group.hidden = !shown;
       group.querySelector('.how').textContent = (shown < mine.length ? shown + ' of ' : '') + mine.length + (mine.length === 1 ? ' rule' : ' rules')
-        + (waiting ? ', ' + waiting + ' to decide' : '');
+        + (waiting ? ', ' + waiting + ' to decide' : '')
+        + (off && box ? ' · ' + (off < mine.length ? off + ' ' : '') + 'not being installed: tick ' + label(box.value) + ' above to include ' + (mine.length === 1 ? 'it' : 'them') : '');
     });
     const changed = edits().length;
     if ($('level-edits')) $('level-edits').textContent = changed ? changed + (changed === 1 ? ' change' : ' changes')
@@ -3915,7 +3949,10 @@ HARM = {"bug": ("Confirmed bugs", "Causes the agent read the code behind and fou
         "t2": ("Blocks safe change", "Modules use each other's internals, so changing one breaks another."),
         "t3": ("NullAway can't prove null-safe", "NullAway can't prove these classes never dereference null: a "
                                                 "missing @Nullable as often as a real null bug."),
-        "t4": ("Tests can't be trusted", "Tests that pass while the code is wrong, sleep, or read the wall clock."),
+        "t4": ("Tests may miss a bug", "Tests that never run or test something other than what production runs, and "
+                                       "code that reads the wall clock or starts threads, which a test can't control."),
+        "slow": ("Slow or flaky tests", "Tests that wait, depend on order or start more of Spring than they need: they "
+                                        "cost time or fail at random."),
         "t5": ("Shape", "Design and observability rules: harder to change or to watch; not urgent."),
         "t6": ("Comments and suppressed warnings", "Comments to prune, rules written in prose to encode as tests, "
                                                   "and @SuppressWarnings that hide a compiler or checker warning.")}
@@ -3928,13 +3965,15 @@ TEST_GROUPS = {
               "one loses the bug it could catch."),
     "slow": ("Slow or flaky tests", "in tests that slow CI or fail at random",
              "A test that sleeps is slow when the wait is long and flaky when it is short: wait for the condition. "
-             "A test of repositories alone that starts a whole-application context of its own pays for what it "
-             "doesn't use: put it on the persistence annotation."),
+             "Each different test setup starts its own Spring context, so give tests that need the same thing the same "
+             "setup, and a test of one layer that layer's annotation."),
     "control": ("Code a test can't control", "in production code a test can't control",
                 "Production code that reads the wall clock or starts its own threads, so a test can't fix the time or "
                 "wait for the work. Inject a Clock or an executor.")}
 SLOW_TEST_RULES = {"testsWaitForWhatTheyNeed", "testsWaitWithADeadline", "whole-application-repository-test",
-                   "test-depends-on-order"}
+                   "test-depends-on-order", "springBootTestsShareOneConfiguration", "webTestsLoadOnlyTheWebLayer",
+                   "springTestsTakeContainersFromTheContext", "testsLeaveTheContextClean", "springTestsHoldTheContextLock",
+                   "integrationTestsCleanUpInsteadOfRollingBack", "testsThatChangeGlobalStateHoldItsLock"}
 
 
 def test_group(key: str) -> str:
@@ -3943,6 +3982,12 @@ def test_group(key: str) -> str:
     if name in SLOW_TEST_RULES:
         return "slow"
     return "control" if "." in key and rule_area(key.split(".")[0], name) == "determinism" else "wrong"
+
+
+def harm_tier(found: dict) -> str:
+    """The harm a finding or a cause lands in. A slow test isn't one that misses bugs, though the same part finds both."""
+    tier = HARM_OF[found["area"]]
+    return "slow" if tier == "t4" and test_group(rule_key(found)) == "slow" else tier
 
 
 STARTERS = ["Which of these findings point at a real bug, not style?",
@@ -3955,6 +4000,99 @@ FRACTIONS = ((0.9, "almost all of them"), (0.6, "most of them"), (0.45, "about h
 def inline(text: str) -> str:
     """Escaped text with `code` spans: all the formatting the agent's conclusions need."""
     return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text))
+
+
+def measured_html(measured: dict | None) -> str:
+    """Where a measured test run spent its time, one row each; without one, how to get it."""
+    if not measured:
+        return f"<p>{inline('Run the assessment with `--measure-contexts` to see where the time goes.')}</p>"
+    if "not_run" in measured:
+        return f"<p>Contexts were not measured: {html.escape(measured['not_run'])}.</p>"
+    built, containers = measured["cache_misses"], measured.get("containers_started", 0)
+    slowest = slowest_starts(measured)
+    starts = sorted(context["load_seconds"] for context in measured.get("contexts", []))
+    # The first start loads the framework and is made whatever the tests share, so a later one's time is what sharing saves.
+    typical = (f" Half of them took {starts[(len(starts) - 1) // 2]:.1f} s or less: one setup fewer saves about that or less, "
+               "not the slowest start's time." if len(starts) > 2 else "")
+    rows = [("The whole run", measured.get("run_seconds"), "With the compile."),
+            ("Starting contexts", measured.get("load_seconds", 0),
+             (f"{built} built, reused {measured['hits']:,} times." if built is not None
+              else f"{len(measured['contexts'])} starts logged.") + (f" Slowest: {slowest}." if slowest else "") + typical),
+            ("Starting containers", measured.get("container_seconds"), f"{containers} started."),
+            ("Test methods", measured.get("test_seconds"),
+             (f"{measured['tests']:,} tests. " if measured.get("tests") else "")
+             + (f"Slowest classes: {slowest_tests(measured)}." if measured.get("slowest_classes") else "")),
+            ("The harness's rule tests", measured.get("harness_seconds"), "Part of the test methods' time.")]
+    notes = [f"At its fullest, Spring's context cache held {measured['peak_size']} of the {measured['max_size']} it has room "
+             "for. Past that it closes the least used one, and builds it again if a test asks." if measured.get("max_size") else "",
+             f"{measured.get('failed_part') or 'The build'} failed in this run, so these numbers are a lower bound."
+             if measured["status"] == "partial" else "", shortfall(measured)]
+    return ('<div class="scroll"><table class="stack"><thead><tr><th>Where the time goes</th><th class="num">Time</th><th></th>'
+            "</tr></thead>" + "".join(
+                f'<tr><th scope="row">{html.escape(what)}</th><td class="num" data-label="Time">{seconds:.1f} s</td>'
+                f"<td>{html.escape(detail)}</td></tr>" for what, seconds, detail in rows if seconds)
+            + "</table></div>" + "".join(f"<p>{html.escape(note[0].upper() + note[1:])}</p>" for note in notes if note))
+
+
+def setups_html(shapes: list[dict]) -> str:
+    """Each different test setup, by the classes that use it and what sets it apart. A setting most setups have is said
+    once above the table, and in a row only where it is missing: repeated on each, it hides the difference."""
+    counts = Counter(setting for shape in shapes for setting in set(shape["settings"]))
+    # What a setup starts stays in its row: "without @SpringBootTest" says less than the slice it starts instead.
+    shared = [setting for setting, count in counts.most_common()
+              if len(shapes) > 2 and count >= 0.75 * len(shapes) and not SPRING_TESTS.match(setting)]
+
+    def code(names: list[str]) -> str:
+        return ", ".join(f"<code>{html.escape(name)}</code>" for name in names)
+
+    def row(shape: dict) -> str:
+        own = [setting for setting in shape["settings"] if setting not in shared]
+        kinds = {label: [setting.split(" ", 1)[1] for setting in own if setting.startswith(f"@{kind} ")]
+                 for kind, label in (("MockitoBean", "mocks"), ("MockitoSpyBean", "spies on"))}
+        plain = [setting for setting in own if not setting.startswith(("@MockitoBean ", "@MockitoSpyBean "))]
+        # What it starts comes first: the whole application, or a slice of it.
+        plain.sort(key=lambda setting: not SPRING_TESTS.match(setting))
+        parts = [code(plain)] if plain else []
+        parts += [f"{label} {code(names)}" for label, names in kinds.items() if names]
+        lacks = [setting for setting in shared if setting not in shape["settings"]]
+        parts += [f"without {code(lacks)}"] if lacks else []
+        names = [Path(name).stem for name in shape["classes"]]
+        return (f'<tr><td>{code(names[:5])}{f" and {len(names) - 5} more" if len(names) > 5 else ""}</td>'
+                f'<td>{"; ".join(parts) or "nothing more"}</td></tr>')
+
+    def table(some: list[dict]) -> str:
+        return ('<div class="scroll"><table class="stack setups"><thead><tr><th>Test classes</th><th>What sets it apart'
+                f'</th></tr></thead>{"".join(map(row, some))}</table></div>')
+
+    rest = shapes[10:]
+    return ((f"<p>Unless a row says otherwise, every setup has {code(shared)}.</p>" if shared else "") + table(shapes[:10])
+            + (f"<details><summary>Show {len(rest)} more setup{'s' if len(rest) != 1 else ''}</summary>{table(rest)}</details>"
+               if rest else ""))
+
+
+def contexts_html(contexts: dict) -> str:
+    """The Spring contexts the tests start: on most Spring suites those, not the number of tests, make CI slow, and
+    fewer of them loses no test."""
+    classes, setups = contexts.get("spring_test_classes", 0), contexts.get("distinct_contexts", 0)
+    if not classes:
+        return "<p>No test file starts a Spring context.</p>"
+    dirties, unlocked = contexts.get("dirties_context", 0), len(contexts.get("without_context_lock", []))
+    measured = contexts.get("measured")
+    ordered = order_text(contexts.get("random_order")).strip()
+    return (f'<h4>Spring contexts the tests start</h4><p><b>{classes} test class{"es" if classes != 1 else ""} '
+            f'start{"s" if classes == 1 else ""} Spring with {setups} different setup{"s" if setups != 1 else ""}.</b> '
+            "Each different setup starts a context of its own; classes with the same setup share one."
+            + (f" <code>@DirtiesContext</code> throws a context away in {dirties} place{'s' if dirties != 1 else ''}."
+               if dirties else "") + "</p>"
+            + measured_html(measured) + (f"<p>{html.escape(ordered)}</p>" if ordered else "")
+            + "<h4>The setups, most shared first</h4>" + setups_html(contexts.get("shapes", []))
+            + (f"<p>{unlocked} of the {classes} hold no " + '<code>@ResourceLock(&quot;spring-context&quot;)</code> or '
+               "<code>@Isolated</code>. Add it before running tests side by side (<code>--parallel-tests</code>).</p>"
+               if unlocked else "")
+            + "<details><summary>How this was counted</summary><p>The setups are read from the test classes' annotations and "
+              "mocked types, not measured, and Spring may share or split contexts differently. Its cache log, "
+              "<code>org.springframework.test.context.cache</code> at DEBUG on a run of all tests, gives the real count."
+            + (f" {html.escape(measured['note'])}" if measured and measured.get("note") else "") + "</p></details>")
 
 
 def excerpt(report: dict, where: str, around: int = 3) -> str:
@@ -4074,7 +4212,7 @@ KIND_LABEL = {"gate": "build rule", "signal": "potential issue"}
 ACTION_LABEL = {"fix": "Fix", "encode": "Enforce with a test", "prune": "Remove comments",
                 "record": "Record as known"}
 # What the Findings tab's review filter and the overview's counts group the verdicts into.
-REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "untested": "Untested guard", "ruled-out": "Ruled out",
+REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "untested": "Guard not proved by a run", "ruled-out": "Ruled out",
           "open": "Awaiting review"}
 
 
@@ -4374,7 +4512,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 
     def harm_of(entry: dict) -> str:
         """A cause's row: Confirmed bugs once the agent found one behind it, else its rule's area."""
-        return "bug" if checks.get(entry["id"], {}).get("verdict") == "bug" else HARM_OF[entry["area"]]
+        return "bug" if checks.get(entry["id"], {}).get("verdict") == "bug" else harm_tier(entry)
 
     # Worst harm first, and largest first within it: the order of the cards and of the first steps.
     grouped = sorted(causes(report["findings"]), key=lambda entry: list(HARM).index(harm_of(entry)))
@@ -4416,7 +4554,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         if not check:
             return ""
         key = verdict_key(check)
-        label = "Untested guard" if key == "untested" else VERDICTS[check["verdict"]]
+        label = REVIEW["untested"] if key == "untested" else VERDICTS[check["verdict"]]
         sure = {True: "Proven", False: "Confirmed"}[bool(check.get("proved"))] if key == "bug" else ""
         return (f'<span class="verdict-tag v-{key}">{label}</span>'
                 + (f' <span class="verdict-tag v-sure">{sure}</span>' if sure else ""))
@@ -4694,29 +4832,6 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         f'<span class="track"><span class="fill" style="width:{100 * good / max(total, 1):.1f}%"></span></span></div>'
         if built else f'<div class="bar"><span>{label}</span><b>not run</b><span class="track"></span></div>'
         for label, good, total in bars)
-    shapes = report.get("test_contexts", {})
-    # Each distinct test configuration starts its own Spring context: on most Spring suites that, not the number of
-    # tests, is what makes CI slow, and it is fixed without losing a test.
-    contexts = (f'{shapes["spring_test_classes"]} test files start a Spring context, with '
-                f'{shapes["distinct_contexts"]} distinct source configurations detected'
-                + (f' and {shapes["dirties_context"]} @DirtiesContext' if shapes["dirties_context"] else "")
-                + '. That is read from their annotations and @MockitoBean types, not measured: Spring may share or split '
-                'contexts differently. Its cache log, org.springframework.test.context.cache at DEBUG on a suite run, '
-                'gives the real count; fewer configurations start fewer contexts without losing a test.'
-                + measured_text(shapes.get("measured"))
-                + html.escape(order_text(shapes.get("random_order")))
-                + (f' {len(shapes["without_context_lock"])} of them hold no <code>@ResourceLock("spring-context")</code> '
-                   'or <code>@Isolated</code>, which running tests side by side (<code>--parallel-tests</code>) needs '
-                   'first.' if shapes.get("without_context_lock") else "")
-                if shapes.get("spring_test_classes")
-                else "No test file starts a Spring context.")
-    # Shared configurations first: a lone one is where a class's own settings cost a whole context.
-    shape_list = "".join(
-        f'<details><summary>{len(shape["classes"])} {"class" if len(shape["classes"]) == 1 else "classes"}: '
-        f'<code>{html.escape(" ".join(shape["settings"]))}</code></summary><p>'
-        + ", ".join(f"<code>{html.escape(Path(name).stem)}</code>" for name in shape["classes"][:5])
-        + (f' and {len(shape["classes"]) - 5} more' if len(shape["classes"]) > 5 else "") + '</p></details>'
-        for shape in shapes.get("shapes", []))
     read = (f'<dl><dt>Code</dt><dd>Commit <code>{html.escape(report["commit"])}</code> under '
             f'<code>{html.escape(report["base_package"])}</code>: {classes} main classes in {len(code_rows)} modules. '
             'Uncommitted changes are not included.</dd>'
@@ -4793,17 +4908,15 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     # One scale for every bar, so a module's length says how much it holds next to the others.
     largest_total = max([sum(row["areas"].values()) for row in rows] + [1])
 
-    def by_harm(row: dict) -> Counter:
-        harms = Counter()
-        for area, count in row["areas"].items():
-            harms[HARM_OF[area]] += count
-        return harms
+    harms_in = defaultdict(Counter)
+    for finding in report["findings"]:
+        harms_in[finding["module"]][harm_tier(finding)] += 1
 
     def module_row(row: dict, rank: int | None = None) -> str:
         module, total = row["module"], sum(row["areas"].values())
         gate_count = row.get("gate_findings", 0)
         density = "–" if row.get("comment_density") is None else format(row["comment_density"], ".0%")
-        harms = by_harm(row)
+        harms = harms_in[module]
         segments = "".join(f'<span style="--w:{100 * harms[key] / largest_total:.3g}%;--c:var(--{key})" '
                            f'title="{html.escape(HARM[key][0])}: {harms[key]}"></span>' for key in HARM if harms[key])
         rank_cell = (f'<td class="num" title="Ranked by (changes + 1) × (build-rule findings + 1), then by name" '
@@ -4830,7 +4943,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 '<th scope="col">By harm</th><th scope="col">Start with</th><th scope="col"></th></tr></thead>'
                 f'{body}</table></div>')
 
-    present = {key for row in rows for key, count in by_harm(row).items() if count}
+    present = {key for row in rows for key in harms_in[row["module"]]}
     legend = ('<p class="legend">' + "".join(f'<span><span class="sw" style="background:var(--{key})"></span>'
                                              f'{html.escape(HARM[key][0])}</span>' for key in HARM if key in present)
               + "</p>" if present else "")
@@ -4908,7 +5021,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         found_here = sum(entry["count"] for _, entry in entries)
         said = Counter(verdict_key(checks[entry["id"]]) for _, entry in entries if entry["id"] in checks)
         words = {"bug": ("bug", "bugs"), "real": ("worth fixing", "worth fixing"),
-                 "untested": ("untested guard", "untested guards"), "guarded": ("guarded", "guarded"),
+                 "untested": ("guard not proved", "guards not proved"), "guarded": ("guarded", "guarded"),
                  "false-positive": ("not a problem", "not a problem"), "unknown": ("needs a look", "need a look")}
         verdicts = " · ".join(f'{count} {words[key][count != 1]}' for key, count in said.items())
         return (f'<details class="rule-group" data-rule="{html.escape(rule_key(first))}"><summary>'
@@ -5021,7 +5134,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         if key == "bug":
             return f'{len(mine)} {"bug" if len(mine) == 1 else "bugs"}'
         if key in ("untested", "guarded"):
-            return f'{len(mine)} {"untested" if key == "untested" else "proven"} {"guard" if len(mine) == 1 else "guards"}'
+            guards = "guard" if len(mine) == 1 else "guards"
+            return f"{len(mine)} {guards} not proved by a run" if key == "untested" else f"{len(mine)} proven {guards}"
         return f"{len(mine)} {label.lower()}"
 
     signals = len(report["findings"]) - len(gates)
@@ -5065,16 +5179,25 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     in_group = {group: sum(entry["count"] for mine in rules.values() for entry in mine)
                 for group, rules in test_rules.items()}
 
+    details = {finding["id"]: finding["detail"] for finding in report["findings"]}
+
+    def classes_in(mine: list[dict]) -> int:
+        """How many classes the findings are in: a rule can report one class once per annotation it should drop."""
+        named = (first_class(details[name], report["base_package"]) or details[name].split(".java:")[0]
+                 for entry in mine for name in entry["findings"])
+        return len(set(named))
+
     def test_table(rules: dict) -> str:
         rows = "".join(
             f'<tr><td>{html.escape(catalog.get(key, {}).get("title", key))}<br><code>{html.escape(key)}</code></td>'
+            f'<td class="num" data-label="Classes">{classes_in(mine)}</td>'
             f'<td class="num" data-label="Findings">{sum(entry["count"] for entry in mine)}</td>'
             f'<td class="num" data-label="Causes">{len(mine)}</td>'
             f'<td><button type="button" class="btn" data-harm="" data-search="{html.escape(key.lower())}">'
             'Show causes</button></td></tr>'
             for key, mine in sorted(rules.items(), key=lambda pair: -sum(entry["count"] for entry in pair[1])))
-        return ('<div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th class="num">Findings</th>'
-                f'<th class="num">Causes</th><th></th></tr></thead>{rows}</table></div>' if rows else "")
+        return ('<div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th class="num">Classes</th>'
+                f'<th class="num">Findings</th><th class="num">Causes</th><th></th></tr></thead>{rows}</table></div>' if rows else "")
 
     tests_lead = ", ".join(f'<a href="#tests-{group}">{in_group[group]} {html.escape(TEST_GROUPS[group][1])}</a>'
                            for group in TEST_GROUPS if in_group[group])
@@ -5083,10 +5206,10 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     if not built:
         tests_panel += f'<p class="lead">{unchecked}</p>'
     for group, (heading, _, advice) in TEST_GROUPS.items():
-        extra = f"<p>{html.escape(contexts)}</p>{shape_list}" if group == "slow" else ""
+        extra = contexts_html(report.get("test_contexts", {})) if group == "slow" else ""
         if in_group[group] or extra:
-            tests_panel += (f'<h3 id="tests-{group}">{heading}</h3><p class="lead">{html.escape(advice)}</p>{extra}'
-                            f'{test_table(test_rules[group])}')
+            tests_panel += (f'<h3 id="tests-{group}">{heading}</h3><p class="lead">{html.escape(advice)}</p>'
+                            f'{test_table(test_rules[group])}{extra}')
 
     blind = [(f"Part not assessed: {area}", reason) for area, reason in unassessed]
     if report["build_note"]:
