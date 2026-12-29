@@ -3263,7 +3263,7 @@ PAGE_CSS = """
 :root{--ink:#111827;--muted:#5B6472;--line:#E5E7EB;--line-strong:#D1D5DB;--surface:#F9FAFB;--paper:#FFFFFF;
 --hot:#B91C1C;--hot-soft:#FEF2F2;--cool:#FFF4EC;--accent:#2563EB;--accent-soft:#EFF6FF;--accent-line:#BFDBFE;
 --good:#15803D;--signal:#B45309;--warn-soft:#FFFBEB;--warn-line:#FDE68A;--page:#F3F4F6;--act:#111827;
---bug:#7a0f1c;--t1:#c21f32;--t2:#d9622b;--t3:#b7871a;--t4:#44718f;--t5:#6e8b57;--t6:#8a7aa8;--t0:#6b777d;
+--bug:#7a0f1c;--t1:#c21f32;--t2:#d9622b;--t3:#b7871a;--t4:#44718f;--slow:#3f8f8a;--t5:#6e8b57;--t6:#8a7aa8;--t0:#6b777d;
 --head:"Inter","Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,sans-serif;
 --sans:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
 --mono:ui-monospace,"Cascadia Code","SF Mono",Consolas,monospace}
@@ -3946,7 +3946,10 @@ HARM = {"bug": ("Confirmed bugs", "Causes the agent read the code behind and fou
         "t2": ("Blocks safe change", "Modules use each other's internals, so changing one breaks another."),
         "t3": ("NullAway can't prove null-safe", "NullAway can't prove these classes never dereference null: a "
                                                 "missing @Nullable as often as a real null bug."),
-        "t4": ("Tests can't be trusted", "Tests that pass while the code is wrong, sleep, or read the wall clock."),
+        "t4": ("Tests may miss a bug", "Tests that never run or test something other than what production runs, and "
+                                       "code that reads the wall clock or starts threads, which a test can't control."),
+        "slow": ("Slow or flaky tests", "Tests that wait, depend on order or start more of Spring than they need: they "
+                                        "cost time or fail at random."),
         "t5": ("Shape", "Design and observability rules: harder to change or to watch; not urgent."),
         "t6": ("Comments and suppressed warnings", "Comments to prune, rules written in prose to encode as tests, "
                                                   "and @SuppressWarnings that hide a compiler or checker warning.")}
@@ -3976,6 +3979,12 @@ def test_group(key: str) -> str:
     if name in SLOW_TEST_RULES:
         return "slow"
     return "control" if "." in key and rule_area(key.split(".")[0], name) == "determinism" else "wrong"
+
+
+def harm_tier(found: dict) -> str:
+    """The harm a finding or a cause lands in. A slow test isn't one that misses bugs, though the same part finds both."""
+    tier = HARM_OF[found["area"]]
+    return "slow" if tier == "t4" and test_group(rule_key(found)) == "slow" else tier
 
 
 STARTERS = ["Which of these findings point at a real bug, not style?",
@@ -4200,7 +4209,7 @@ KIND_LABEL = {"gate": "build rule", "signal": "potential issue"}
 ACTION_LABEL = {"fix": "Fix", "encode": "Enforce with a test", "prune": "Remove comments",
                 "record": "Record as known"}
 # What the Findings tab's review filter and the overview's counts group the verdicts into.
-REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "untested": "Untested guard", "ruled-out": "Ruled out",
+REVIEW = {"bug": "Confirmed bug", "real": "Improvement", "untested": "Guard not proved by a run", "ruled-out": "Ruled out",
           "open": "Awaiting review"}
 
 
@@ -4500,7 +4509,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 
     def harm_of(entry: dict) -> str:
         """A cause's row: Confirmed bugs once the agent found one behind it, else its rule's area."""
-        return "bug" if checks.get(entry["id"], {}).get("verdict") == "bug" else HARM_OF[entry["area"]]
+        return "bug" if checks.get(entry["id"], {}).get("verdict") == "bug" else harm_tier(entry)
 
     # Worst harm first, and largest first within it: the order of the cards and of the first steps.
     grouped = sorted(causes(report["findings"]), key=lambda entry: list(HARM).index(harm_of(entry)))
@@ -4542,7 +4551,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         if not check:
             return ""
         key = verdict_key(check)
-        label = "Untested guard" if key == "untested" else VERDICTS[check["verdict"]]
+        label = REVIEW["untested"] if key == "untested" else VERDICTS[check["verdict"]]
         sure = {True: "Proven", False: "Confirmed"}[bool(check.get("proved"))] if key == "bug" else ""
         return (f'<span class="verdict-tag v-{key}">{label}</span>'
                 + (f' <span class="verdict-tag v-sure">{sure}</span>' if sure else ""))
@@ -4896,17 +4905,15 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     # One scale for every bar, so a module's length says how much it holds next to the others.
     largest_total = max([sum(row["areas"].values()) for row in rows] + [1])
 
-    def by_harm(row: dict) -> Counter:
-        harms = Counter()
-        for area, count in row["areas"].items():
-            harms[HARM_OF[area]] += count
-        return harms
+    harms_in = defaultdict(Counter)
+    for finding in report["findings"]:
+        harms_in[finding["module"]][harm_tier(finding)] += 1
 
     def module_row(row: dict, rank: int | None = None) -> str:
         module, total = row["module"], sum(row["areas"].values())
         gate_count = row.get("gate_findings", 0)
         density = "–" if row.get("comment_density") is None else format(row["comment_density"], ".0%")
-        harms = by_harm(row)
+        harms = harms_in[module]
         segments = "".join(f'<span style="--w:{100 * harms[key] / largest_total:.3g}%;--c:var(--{key})" '
                            f'title="{html.escape(HARM[key][0])}: {harms[key]}"></span>' for key in HARM if harms[key])
         rank_cell = (f'<td class="num" title="Ranked by (changes + 1) × (build-rule findings + 1), then by name" '
@@ -4933,7 +4940,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                 '<th scope="col">By harm</th><th scope="col">Start with</th><th scope="col"></th></tr></thead>'
                 f'{body}</table></div>')
 
-    present = {key for row in rows for key, count in by_harm(row).items() if count}
+    present = {key for row in rows for key in harms_in[row["module"]]}
     legend = ('<p class="legend">' + "".join(f'<span><span class="sw" style="background:var(--{key})"></span>'
                                              f'{html.escape(HARM[key][0])}</span>' for key in HARM if key in present)
               + "</p>" if present else "")
@@ -5011,7 +5018,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         found_here = sum(entry["count"] for _, entry in entries)
         said = Counter(verdict_key(checks[entry["id"]]) for _, entry in entries if entry["id"] in checks)
         words = {"bug": ("bug", "bugs"), "real": ("worth fixing", "worth fixing"),
-                 "untested": ("untested guard", "untested guards"), "guarded": ("guarded", "guarded"),
+                 "untested": ("guard not proved", "guards not proved"), "guarded": ("guarded", "guarded"),
                  "false-positive": ("not a problem", "not a problem"), "unknown": ("needs a look", "need a look")}
         verdicts = " · ".join(f'{count} {words[key][count != 1]}' for key, count in said.items())
         return (f'<details class="rule-group" data-rule="{html.escape(rule_key(first))}"><summary>'
@@ -5124,7 +5131,8 @@ def render(report: dict, conclusions: dict | None = None) -> str:
         if key == "bug":
             return f'{len(mine)} {"bug" if len(mine) == 1 else "bugs"}'
         if key in ("untested", "guarded"):
-            return f'{len(mine)} {"untested" if key == "untested" else "proven"} {"guard" if len(mine) == 1 else "guards"}'
+            guards = "guard" if len(mine) == 1 else "guards"
+            return f"{len(mine)} {guards} not proved by a run" if key == "untested" else f"{len(mine)} proven {guards}"
         return f"{len(mine)} {label.lower()}"
 
     signals = len(report["findings"]) - len(gates)

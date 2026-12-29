@@ -2625,7 +2625,7 @@ class ApplyPanelTests(unittest.TestCase):
             self.assertIn('"determinism": {"findings": 1, "fix": 0, "kept": 0,', page)
             # Each part's count opens the causes applying it covers, and names where Findings files them.
             self.assertIn('<a href="#causes?part=determinism">1</a>', page)
-            self.assertIn("In Findings under Tests can&#x27;t be trusted", page)
+            self.assertIn("In Findings under Tests may miss a bug", page)
             self.assertIn('<select id="filter-part"><option value="">Any part</option><option value="determinism">', page)
             self.assertIn("&& (!part.value || card.dataset.part === part.value)", page)
             self.assertIn("const kept = left.filter(area => AREA_DATA[area].kept);", page)
@@ -2799,7 +2799,9 @@ class ApplyPanelTests(unittest.TestCase):
             # A guard nobody ran is a claim: it isn't ruled out, and its cause is still something to do.
             self.assertNotIn("ruled out</span>", page)
             self.assertIn(f'id="{cause}" data-order="0" data-harm="t4" data-action="fix" data-review="untested"', page)
-            self.assertIn('<option value="untested">Untested guard</option>', page)
+            self.assertIn('<option value="untested">Guard not proved by a run</option>', page)
+            self.assertIn("1 guard not proved by a run", page.split('<p class="status">')[1].split("</p>")[0])
+            self.assertNotIn("ntested guard", page, "a test may cover the guard; what is missing is a run that proves it")
             self.assertIn("No test run shows this guard holds yet.", page)
             self.assertIn('<h3 class="group" id="checked-untested">Guards awaiting proof <span class="c">1</span></h3>',
                           page)
@@ -3375,11 +3377,11 @@ class ReportTests(unittest.TestCase):
                                                                                   "decisions": 3}}))
         orders, catalog = module_row(page, "orders"), module_row(page, "catalog")
         self.assertIn('<span style="--w:75%;--c:var(--t2)" title="Blocks safe change: 3"></span>'
-                      '<span style="--w:25%;--c:var(--t4)" title="Tests can&#x27;t be trusted: 1"></span>', orders)
-        self.assertIn('<span style="--w:50%;--c:var(--t4)" title="Tests can&#x27;t be trusted: 2"></span>', catalog)
+                      '<span style="--w:25%;--c:var(--t4)" title="Tests may miss a bug: 1"></span>', orders)
+        self.assertIn('<span style="--w:50%;--c:var(--t4)" title="Tests may miss a bug: 2"></span>', catalog)
         self.assertIn("comment lines 12% · 3 why comments", orders)
         legend = page.split('<p class="legend">')[1].split("</p>")[0]
-        self.assertLess(legend.index("Blocks safe change"), legend.index("Tests can"))
+        self.assertLess(legend.index("Blocks safe change"), legend.index("Tests may"))
         self.assertNotIn("Can misbehave", legend)
         self.assertNotIn('class="heat', page)
 
@@ -3514,7 +3516,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn('Blocks safe change</button></th><td class="num">3</td>', page)
         self.assertIn(f'largest: <a href="#{breach["id"]}">A module reaches into another&#x27;s internals: uses Audit'
                       '</a> (3).', page)
-        self.assertIn('<tr class="t4"><th><button type="button" data-harm="t4">', page)
+        self.assertIn('<tr class="slow"><th><button type="button" data-harm="slow">', page)
+        self.assertNotIn('<tr class="t4">', page)
         self.assertNotIn('<tr class="t1">', page)
         self.assertNotIn('class="triage"', page)
         self.assertIn('id="tab-causes" data-panel="causes" aria-controls="causes">Findings<span class=c title="2 causes">2</span>', page)
@@ -3598,6 +3601,18 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Contexts were not measured: no Docker.",
                       self.slow_tests({**contexts, "measured": {"not_run": "no Docker"}}))
         self.assertIn("<code>--measure-contexts</code>", self.slow_tests(contexts))
+
+    def test_slow_tests_are_not_counted_as_tests_that_may_miss_a_bug(self):
+        rules = ["springBootTestsShareOneConfiguration"] * 3 + ["testsAreNotDisabled"]
+        findings = [{"id": f"t{number}", "kind": "gate", "area": "tests", "module": "orders",
+                     "rule": f"CodeRulesTests.{rule}", "detail": f"Class <{BASE}.orders.A{number}Tests> x"}
+                    for number, rule in enumerate(rules)]
+        page = assess.render(modules_report(findings, {"orders": 1}))
+        self.assertIn('Tests may miss a bug</button></th><td class="num">1</td>', page)
+        self.assertIn('Slow or flaky tests</button></th><td class="num">3</td>', page)
+        self.assertIn('title="Tests may miss a bug: 1"></span><span style="--w:75%;--c:var(--slow)" '
+                      'title="Slow or flaky tests: 3"></span>', module_row(page, "orders"))
+        self.assertRegex(page, r"--slow:#[0-9a-f]{6}")
 
     def test_a_rule_that_reports_one_class_several_times_says_how_many_classes(self):
         shares, waits = "CodeRulesTests.springBootTestsShareOneConfiguration", "test-depends-on-order"
