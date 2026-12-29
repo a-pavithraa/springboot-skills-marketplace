@@ -88,7 +88,7 @@ flowchart LR
 
 ### What `./mvnw verify` checks
 
-About 20 rules whose mistakes break production fail the build. The rest advise: they report a new violation, and the build passes. A team can move any rule either way. Every message says how to fix it.
+About 20 rules whose mistakes break production fail the build, and so does a new `@Disabled` test. The rest advise: they report a new violation, and the build passes. A team can move any rule either way. Every message says how to fix it.
 
 | Gate | Checked by | For example |
 | --- | --- | --- |
@@ -140,7 +140,7 @@ The rules come last: a rule added on top of an unfixed bug only records the bug.
 
 - **Prove it before you adopt.** Doubt a finding? `serve.py` opens the report with an Agent panel: click **Prove it** on a card and the agent runs the relevant test in a throwaway worktree and replies with what it printed, for example `retryPending tasks registered = 0` when `@EnableScheduling` is missing.
 - **Green build on day one.** `baseline.py` records existing NullAway, ArchUnit, Spring Modulith, build and configuration violations, and fixed ones drop out. The trade-offs it finds, such as H2 in the tests or email addresses in the logs, become questions for the team instead of failures. Two things still block, because recording them would be unsafe: a credential in the logs, and tests that run in parallel without the locks they need.
-- **The team decides what blocks.** One line in `harness-rules.properties` sets a rule to `error`, `new-only`, `advice` or `warn`, with the reason beside it. By default about 20 rules whose mistakes break production fail the build, and the rest advise. Advice and warnings show in the build output, on the GitHub run's summary page and, with `--guardrails`, go to the agent whose turn changed the file. With `--guardrails`, a pull request that lowers a level needs a maintainer's label.
+- **The team decides what blocks.** One line in `harness-rules.properties` sets a rule to `error`, `new-only`, `advice` or `warn`, with the reason beside it. By default about 20 rules whose mistakes break production and the one on `@Disabled` tests fail the build, and the rest advise. Advice and warnings show in the build output, on the GitHub run's summary page and, with `--guardrails`, go to the agent whose turn changed the file. With `--guardrails`, a pull request that lowers a level needs a maintainer's label.
 
 The page it draws has these tabs:
 
