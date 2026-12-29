@@ -1141,6 +1141,54 @@ class ApplyHarnessTests(unittest.TestCase):
     def installed_files(self, root: Path) -> set[str]:
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
 
+    def test_a_pull_request_collapses_the_harness_tests_and_shows_what_the_team_writes(self):
+        folder = "src/test/java/com/acme/orders/"
+        root = self.project(STANDARD, {".gitattributes": "*.png binary\n"})
+        self.assertIn("patched  .gitattributes", self.run_script(root).stdout)
+        attributes = root / ".gitattributes"
+
+        def collapsed() -> list[str]:
+            return [line.split(" ")[0].removeprefix(folder) for line in attributes.read_text(encoding="utf-8").splitlines()
+                    if line.endswith(" linguist-generated")]
+        self.assertTrue(attributes.read_text(encoding="utf-8").startswith("*.png binary\n"))
+        self.assertEqual({"BuildSetupTests.java", "CodeRulesTests.java", "ConfigurationKeysTests.java", "DesignRulesTests.java",
+                          "HarnessSupport.java", "LogLeakCheck.java", "RuleChoices.java", "UnusedCodeTests.java"}, set(collapsed()))
+        self.assertNotIn("harness-rules.properties", attributes.read_text(encoding="utf-8"))
+        # A file the team edits is its own from then on: the next run shows it again.
+        rules = root / folder / "CodeRulesTests.java"
+        rules.write_text(rules.read_text(encoding="utf-8").replace("void timeComesFromAClock", "void ours"), encoding="utf-8")
+        self.run_script(root)
+        self.assertNotIn("CodeRulesTests.java", collapsed())
+        self.assertIn("RuleChoices.java", collapsed())
+
+    def test_a_rerun_leaves_the_collapsed_files_as_they_are(self):
+        repo = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        backend = repo / "my backend"
+        shutil.copytree(self.project(STANDARD), backend)
+        self.run_script(backend, "--guardrails")
+        first = (repo / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn('"my backend/src/test/java/com/acme/orders/RuleChoices.java" linguist-generated\n', first)
+        self.assertIn("*.sh text eol=lf\n", first)
+        self.run_script(backend, "--guardrails")
+        self.assertEqual(first, (repo / ".gitattributes").read_text(encoding="utf-8"))
+
+    def test_marks_the_team_wrote_stay_and_two_projects_leave_each_others_lines_in_place(self):
+        repo = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        tests = "one/src/test/java/com/acme/orders/"
+        team = f"{tests}generated/Example.java linguist-generated\n{tests}fixtures/*.java linguist-generated\n"
+        attributes = repo / ".gitattributes"
+        attributes.write_text(team, encoding="utf-8")
+        for name in ("one", "two"):
+            shutil.copytree(self.project(STANDARD), repo / name)
+            self.run_script(repo / name)
+        first = attributes.read_text(encoding="utf-8")
+        self.assertTrue(first.startswith(team), first)
+        for name in ("one", "two"):
+            self.run_script(repo / name)
+            self.assertEqual(first, attributes.read_text(encoding="utf-8"), name)
+
     def test_a_first_install_adds_rules_and_no_agent_or_null_checks(self):
         root = self.project(STANDARD)
         before = self.installed_files(root)
@@ -1151,7 +1199,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("src/test/java/com/acme/orders/LogLeakCheck.java", added)
         for unasked in (".claude/settings.json", ".claude/hooks/guard.sh", ".claude/hooks/verify-on-stop.sh",
                         ".codex/hooks.json", ".github/workflows/harness-integrity.yml", ".mvn/jvm.config",
-                        ".github/harness/check-protected.sh", ".github/harness/check-file-size.sh", ".gitattributes"):
+                        ".github/harness/check-protected.sh", ".github/harness/check-file-size.sh"):
             self.assertNotIn(unasked, added)
         self.assertNotIn("NullAway", (root / "pom.xml").read_text(encoding="utf-8"))
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
@@ -2113,7 +2161,7 @@ class ApplyHarnessTests(unittest.TestCase):
             self.assertIn(f".claude/hooks/{hook}", settings)
             self.assertIn(f'$(git rev-parse --show-toplevel)/.claude/hooks/{hook}', codex)
         self.assertEqual(json.loads(codex)["hooks"]["PreToolUse"][0]["matcher"], "Bash|apply_patch")
-        self.assertEqual((root / ".gitattributes").read_text(encoding="utf-8"), "*.sh text eol=lf\n")
+        self.assertIn("*.sh text eol=lf\n", (root / ".gitattributes").read_text(encoding="utf-8"))
 
         root = self.project(STANDARD, {".github/workflows/ci.yml": "on: [push, pull_request]\nsteps:\n  - run: ./mvnw -ntp verify\n"})
         result = self.run_script(root)

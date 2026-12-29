@@ -1088,6 +1088,18 @@ def old_jdks(workflow: str) -> list[str]:
     return sorted({major for major in majors if int(major) < 21}, key=int)
 
 
+def collapse_installed(attributes: str, current: set[str], locked: set[str], folder: str) -> str:
+    """.gitattributes with the harness's own test files in this folder marked as generated, which GitHub collapses in a
+    pull request: thousands of lines nobody wrote there hide the few to review. A file the team edited stays open.
+    Only lines naming a file the harness wrote change, and the rest keep their place."""
+    def marks(keys: set[str]) -> list[str]:
+        return [(f'"{key}"' if " " in key else key) + " linguist-generated" for key in sorted(keys)
+                if key.startswith(folder) and key.endswith(".java")]
+    stale = marks(locked - current)
+    kept = [line for line in attributes.splitlines() if line not in stale]
+    return "".join(line + "\n" for line in kept + [mark for mark in marks(current) if mark not in kept])
+
+
 class Changes:
     def __init__(self, project: Path, root: Path, dry_run: bool):
         self.project, self.root, self.dry_run, self.lines = project, root, dry_run, []
@@ -1098,6 +1110,7 @@ class Changes:
         except json.JSONDecodeError:
             self.lock = {}
         self.locked = dict(self.lock)
+        self.current = set()  # The keys of files that now read as the harness ships them, so not the ones a team edited.
 
     def left_out(self, relative: str) -> bool:
         """Whether the team deleted this file of the harness and this run doesn't ask for it."""
@@ -1138,6 +1151,7 @@ class Changes:
                 self.keep(relative, f"not written by this harness; to take {source}, delete it and rerun{older}")
                 return
         self.locked[key] = fingerprint(relative, text)
+        self.current.add(key)
 
     def disown(self, relative: str, text: str, reason: str):
         """Remove a file the harness wrote and no longer wants, unless someone has edited it."""
@@ -2090,16 +2104,6 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             changes.lines.append(f"{'note':8} .claude/settings.json still allows the wrapper and lists this plugin; remove "
                                  "those entries by hand if the team doesn't want them")
 
-    attributes = root / ".gitattributes"
-    present = attributes.read_text(encoding="utf-8") if attributes.exists() else ""
-    if not guardrails:
-        pass
-    elif re.search(r"^\*\.sh\s.*eol=lf", present, re.M):
-        changes.keep(at_root(".gitattributes"), "keeps shell scripts LF")
-    else:
-        lead = "" if not present or present.endswith("\n") else "\n"
-        changes.write(at_root(".gitattributes"), present + lead + "*.sh text eol=lf\n", "patched" if present else "added")
-
     if (root / "REVIEW.md").exists():
         changes.keep(at_root("REVIEW.md"), "the team's review guide")
     else:
@@ -2240,6 +2244,16 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         if asked_for_pack:
             changes.asked |= set(changes.lock)  # Only the pack's files are written from here on.
         apply_observability(project, changes, render, declared)
+    attributes = root / ".gitattributes"
+    present = attributes.read_text(encoding="utf-8") if attributes.exists() else ""
+    lead = "" if not present or present.endswith("\n") else "\n"
+    shell = "" if not guardrails or re.search(r"^\*\.sh\s.*eol=lf", present, re.M) else lead + "*.sh text eol=lf\n"
+    folder = Path(os.path.relpath(project / test_dir, root)).as_posix() + "/"
+    wanted = collapse_installed(present + shell, changes.current, set(changes.lock), folder)
+    if wanted == present:
+        changes.keep(at_root(".gitattributes"), "up to date")
+    else:
+        changes.write(at_root(".gitattributes"), wanted, "patched" if present else "added")
     changes.save_lock()
     if subprocess.run(["git", "-C", str(root), "check-ignore", "-q", LOCK], capture_output=True).returncode == 0:
         changes.lines.append(f"{'note':8} .gitignore leaves out {LOCK}, which says which files are the harness's: without "

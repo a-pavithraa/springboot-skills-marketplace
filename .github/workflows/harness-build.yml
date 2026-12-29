@@ -48,9 +48,11 @@ jobs:
       - name: Install mvnd
         run: |
           mvnd=maven-mvnd-1.0.6-linux-amd64
-          url=https://archive.apache.org/dist/maven/mvnd/1.0.6/$mvnd.tar.gz
-          curl -fsSL --connect-timeout 20 --retry 5 -o "$RUNNER_TEMP/mvnd.tar.gz" "$url"
-          echo "$(curl -fsSL --connect-timeout 20 --retry 5 "$url.sha512" | cut -d' ' -f1)  $RUNNER_TEMP/mvnd.tar.gz" | sha512sum -c --quiet -
+          # From GitHub, as archive.apache.org goes down; the checksum is the one downloads.apache.org publishes.
+          url=https://github.com/apache/maven-mvnd/releases/download/1.0.6/$mvnd.tar.gz
+          sha512=a758f66fff0d099f1e6b03d5d60cf133af26a2144f70b08ce1a1d816a667ae56eb4138bf10e1e78482f93db26519004bc7a7dfd9082cbf85d8089bf6fedda132
+          curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors -o "$RUNNER_TEMP/mvnd.tar.gz" "$url"
+          echo "$sha512  $RUNNER_TEMP/mvnd.tar.gz" | sha512sum -c --quiet -
           tar xzf "$RUNNER_TEMP/mvnd.tar.gz" -C "$RUNNER_TEMP"
           echo "MVN=$RUNNER_TEMP/$mvnd/bin/mvnd" >> "$GITHUB_ENV"
       - run: tests/harness-sample/check.sh ${{ matrix.nullaway }}
