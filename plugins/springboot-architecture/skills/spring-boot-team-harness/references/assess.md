@@ -19,7 +19,6 @@ It writes `report.json` to a temp folder (`--out` to choose) and no page. When t
 | `--packages` | For that list alone, in a second and without a build |
 | `--no-build` | For the signals alone, when the project can't build here. Leave out `--measure-contexts` too, or the tests still run |
 | `--days N` | To count each module's commits over other than the last 90 days |
-| `--judge jev` | To judge one-line comments with a model. Sends them and the code beside them to api.typesafe.ai, so only where the code may leave the machine. Needs `TYPESAFE_API_KEY` |
 
 `references/assess-details.md` says how each signal is found and what each part of the page shows. Open it when a finding or a reader's question calls for it.
 

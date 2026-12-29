@@ -63,7 +63,6 @@ from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_
                            RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of, checks_modules, find_application,
                            formatter, gradle_declared, gradle_formatter, gradle_nullaway_mode, GRADLE_SCRIPT, installed_rule_areas, last_install_options, maven_boot_version, module_list, named_modules, no_application,
                            nullaway_mode, nullaway_stays_out, repository_root, rule_area, runs_nullaway)
-import jev  # noqa: E402
 from baseline import (ARCHUNIT_STORE, BOUNDARY_RULE, CHOICE, EMAIL_IN_LOGS, NEVER_RECORDED, RULE_CHOICES, RULES_RAN,  # noqa: E402
                       TRADE_OFFS, build_folder, declared_rules, java_code, masked, nullaway_only, rule_names, rules_run, test_reports)
 
@@ -133,8 +132,6 @@ FIXED_RULES = {
     "constraint-comment": ("A comment that states a rule", "'Do not', 'must' and 'never' in a comment are a rule an "
                            "agent can break without noticing. Encode it as a test or a type with the add-rule skill, "
                            "then delete the comment."),
-    "tautology-comment": ("A comment that repeats the code", "It says what the line under it already says, so it "
-                          "costs reading and goes stale when the line changes. Delete it."),
     "stale-comment": ("A comment that names code that is gone", "It points at a class, file or method no source "
                       "declares any more, so a reader or an agent follows it to nothing. Check the name is really "
                       "gone, then rewrite or delete the comment."),
@@ -330,8 +327,6 @@ DECISION = re.compile(r"\bbecause\b|\bso that\b|\botherwise\b|\binstead of\b|\bd
 # Names a comment points at that a reader would look up: {@link X}, X.java and X#y. Bare type-like names were tried and
 # dropped: in a real codebase all three they flagged were AWS API names or an e.g. example, not code that was gone.
 CODE_NAMES = re.compile(r"\{@link(?:plain)?\s+([\w.#]+)|\b(\w+)\.java\b|\b([A-Z]\w*)#\w+")
-STOP_WORDS = set("the a an of to for in on at by with and or is are be this that it its from as we our if then "
-                 "here".split())
 SUPPRESSION = re.compile(r"@SuppressWarnings|//\s*noinspection|NOPMD|NOSONAR")
 TEST_METHOD = re.compile(r"^[ \t]*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property)\b", re.M)
 # Java syntax, not punctuation: prose with a semicolon or a leading "for" or "@Annotation" is not code.
@@ -704,29 +699,6 @@ def build_setup_note(log: str, code: int, findings: list[dict], missing: set[str
             + masked(log)[-2000:])
 
 
-def words(text: str) -> list[str]:
-    """Lower-case words of prose or code, camelCase split and plurals folded: userRepository.save -> user, repository,
-    save."""
-    split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
-    return [word[:-1] if len(word) > 3 and word.endswith("s") else word
-            for word in re.findall(r"[a-z][a-z0-9]+", split.lower())]
-
-
-TAUTOLOGY_PHRASE = re.compile(r"^(getters?|setters?|getters and setters|(default )?constructors?|fields?|imports?)\.?$",
-                              re.I)
-
-
-def repeats(comment: str, code: str) -> bool:
-    """Whether a comment says no more than the code it sits on: a fixed phrase, or most of its words are names there."""
-    if TAUTOLOGY_PHRASE.match(comment):
-        return True
-    if re.match(r"[-=*#]{3}", comment):
-        return False  # a section banner such as "---- Routing profile ----" heads a group, it doesn't restate a line
-    said = [word for word in words(comment) if word not in STOP_WORDS]
-    shown = set(words(code))
-    return 2 <= len(said) <= 8 and sum(word in shown for word in said) / len(said) >= 0.75
-
-
 def declared_names(project: Path) -> set[str]:
     """Every name the project's code uses, comments left out: what a comment may point at and still be right."""
     names = set()
@@ -750,16 +722,11 @@ def missing_name(comment: str, names: set[str], base: str) -> str | None:
     return None
 
 
-CONFIGURATION = re.compile(r"\$\{|@Value\b|@ConfigurationProperties\b")
-STRING_LITERAL = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"')
-
-
-def comment_signals(project: Path, base: str, candidates: list | None = None) -> tuple[list[dict], dict[str, dict]]:
+def comment_signals(project: Path, base: str) -> tuple[list[dict], dict[str, dict]]:
     """Comment lines per module of main code, and a finding for each commented-out line, constraint, excuse, comment
-    that names code that is gone or repeats the code it sits on, and suppression. Comments that record a decision are
-    counted per module, as the ones worth keeping. A comment block at the top of a file, before the package line, is a
-    licence header and isn't counted. With a candidates list, each one-line comment and the code it sits on is added to
-    it, for a model to judge."""
+    that names code that is gone, and suppression. Comments that record a decision are counted per module, as the ones
+    worth keeping. A comment block at the top of a file, before the package line, is a licence header and isn't
+    counted."""
     findings, density = [], defaultdict(lambda: {"lines": 0, "comments": 0, "decisions": 0})
     names = declared_names(project)
     for source in sorted((project / "src" / "main" / "java").rglob("*.java")):
@@ -772,17 +739,15 @@ def comment_signals(project: Path, base: str, candidates: list | None = None) ->
         for number, line in enumerate(lines, 1):
             stripped = line.strip()
             past_package = past_package or stripped.startswith("package ")
-            comment, beside, one_line = None, "", False
+            comment = None
             if in_block:
                 comment = stripped.lstrip("*").strip()
                 in_block = "*/" not in stripped
             elif stripped.startswith("/*"):
                 comment = stripped.lstrip("/*").removesuffix("*/").strip()
                 in_block = "*/" not in stripped
-                one_line = not in_block
             elif "//" in stripped and not re.search(r'"[^"]*//', stripped):
-                beside, comment = (part.strip() for part in stripped.split("//", 1))
-                one_line = True
+                comment = stripped.split("//", 1)[1].strip()
             if stripped:
                 density[module]["lines"] += 1
             if SUPPRESSION.search(line):
@@ -790,18 +755,7 @@ def comment_signals(project: Path, base: str, candidates: list | None = None) ->
             if comment is None or not past_package:
                 continue
             density[module]["comments"] += 1
-            decision = bool(DECISION.search(comment))
-            density[module]["decisions"] += decision
-            if one_line and not beside:
-                # A comment on a line of its own describes the next line of code.
-                beside = next((later.strip() for later in lines[number:number + 3] if later.strip()
-                               and not later.strip().startswith(("//", "/*", "*"))), "")
-            # Sent to a model outside the machine: never a configuration default, and never a string literal, which
-            # is where a hard-coded key or password would sit.
-            if (candidates is not None and one_line and beside and len(comment) > 3
-                    and not CONFIGURATION.search(beside + comment)):
-                candidates.append({"module": module, "path": relative, "line": number, "comment": comment,
-                                   "code": STRING_LITERAL.sub('"…"', beside)})
+            density[module]["decisions"] += bool(DECISION.search(comment))
             gone = missing_name(comment, names, base)
             if stripped.startswith("//") and CODE_LIKE.search(comment):
                 findings.append(signal("commented-out-code", module, relative, number, comment))
@@ -811,10 +765,6 @@ def comment_signals(project: Path, base: str, candidates: list | None = None) ->
                 findings.append(signal("workaround-comment", module, relative, number, comment))
             elif gone:
                 findings.append(signal("stale-comment", module, relative, number, f"{comment} ({gone} is not in the code)"))
-            # Only // comments: a one-line Javadoc over a member is its API documentation, and in a real codebase most
-            # that matched still said something the name didn't ("for the export job").
-            elif one_line and not stripped.startswith("/*") and not decision and beside and repeats(comment, beside):
-                findings.append(signal("tautology-comment", module, relative, number, comment))
     # The same line twice in a file, like @SuppressWarnings("unchecked"), would share an id; the line number would
     # change it whenever code above moves, so the nth repeat gets its own instead.
     seen = Counter()
@@ -1853,26 +1803,6 @@ def test_signals(project: Path, base: str) -> list[dict]:
     return findings
 
 
-def judged_signals(candidates: list[dict], answers: dict[str, dict[str, float]], found: list[dict]) -> list[dict]:
-    """Jev's findings: each category it gives THRESHOLD or more, on a comment the patterns didn't already flag. A comment
-    it judges a decision isn't called a tautology."""
-    flagged = {finding["detail"].split(": ", 1)[0] for finding in found if finding["area"] == "comments"}
-    judged = []
-    for candidate in candidates:
-        if f"{candidate['path']}:{candidate['line']}" in flagged:
-            continue
-        odds = answers[jev.key_of(candidate)]
-        for rule in ("workaround-comment", "stale-comment", "tautology-comment"):
-            if odds[rule] >= jev.THRESHOLD and not (rule == "tautology-comment" and odds["decision"] >= jev.THRESHOLD):
-                finding = signal(rule, candidate["module"], candidate["path"], candidate["line"],
-                                 f"{candidate['comment']} (Jev {odds[rule]:.2f})")
-                # Keyed by the comment, not the probability, so a rerun that scores it a little differently keeps it.
-                finding.update(id=finding_id(rule, candidate["path"], candidate["comment"]), by="jev")
-                judged.append(finding)
-                break
-    return judged
-
-
 ASYNC_WORK = re.compile(r"^[ \t]*@(Async|EventListener|TransactionalEventListener|ApplicationModuleListener|Scheduled|"
                         r"KafkaListener|RabbitListener|JmsListener|SqsListener)\b", re.M)
 
@@ -2401,17 +2331,9 @@ def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[s
     lines, passed = [], not report["build_note"]
     if report["build_note"]:
         lines.append("FAIL the build didn't finish, so the gate findings are incomplete")
-    found_by = {finding["id"]: finding.get("by") for finding in previous["findings"]}
-    ran, present = set(report.get("detectors", [])), {finding["id"] for finding in report["findings"]}
+    present = {finding["id"] for finding in report["findings"]}
     for item_id in wanted:
         item = items[item_id]
-        # A finding only a detector found can't be confirmed fixed by a run that left that detector out.
-        missing = sorted({found_by.get(name) for name in item["findings"]} - {None} - ran)
-        if missing:
-            passed = False
-            lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: found by {', '.join(missing)}, which this run didn't "
-                         f"use; check again with {' '.join('--judge ' + name for name in missing)}")
-            continue
         if any(finding["id"] in item["findings"] and finding["rule"] in TO_READ for finding in previous["findings"]):
             passed = False
             lines.append(f"INCONCLUSIVE {item_id} {item['rule']}: the assessment lists these for a reader now and can't tell "
@@ -2453,7 +2375,7 @@ def check(report: dict, previous: dict, wanted: list[str]) -> tuple[bool, list[s
         passed &= not silenced
         lines += [f"FAIL {item_id} {item['rule']}: switched off in the code, not fixed: {finding['detail']}" for finding in silenced]
         kept = [finding for finding in gone if finding["id"] in (report.get("unchanged_lines") or []) and finding not in silenced]
-        hidden = kept if item["rule"] in LINE_IS_THE_MISTAKE else []
+        hidden = [finding for finding in kept if finding["rule"] in LINE_IS_THE_MISTAKE]
         left = now.get(item_id, {}).get("count", 0)
         passed &= left == 0 and not hidden
         lines += [f"FAIL {item_id} {item['rule']}: gone, but the flagged line is unchanged: {finding['detail']}" for finding in hidden]
@@ -2594,7 +2516,8 @@ LINE_IS_THE_MISTAKE = {
     "CodeRulesTests.codeLogsInsteadOfPrinting", "CodeRulesTests.controllerTestsGoThroughSpringMvc",
     "CodeRulesTests.exceptionsGoToTheLogger", "CodeRulesTests.timeComesFromAClock",
     "DesignRulesTests.threadsComeFromTheExecutor", "commented-out-code",
-    "constraint-comment", "suppression", "tautology-comment", "workaround-comment"}
+    "constraint-comment", "suppression", "workaround-comment",
+    "tautology-comment"}  # In reports up to 2.11: nothing looks for it any more, so only its line can tell.
 
 
 def null_marked(project: Path) -> list[str] | None:
@@ -2639,7 +2562,7 @@ def was_checked(report: dict, finding: dict) -> bool:
     """Whether this report could have held the finding. A report from before a list existed vouches only for the rules
     it has findings under."""
     rule, known = finding["rule"], {found["rule"] for found in report["findings"]}
-    if finding.get("by") and finding["by"] not in report.get("detectors", []):
+    if finding.get("by"):  # Found by a model that versions up to 2.11 could ask.
         return False
     gate = rule.split(".")[0]
     if gate == "NullAway" and report.get("null_marked") is not None and not (
@@ -4177,8 +4100,7 @@ def flagged_for(finding: dict) -> str:
                 if hidden else "Listed because it hides a checker's warning here: fix the cause, or say why it is safe.")
     if hit:
         return f"Listed because it says “{hit.group(0)}”."
-    return {"tautology-comment": "Listed because it says what the line under it already says.",
-            "stale-comment": "Listed because it names code no source declares any more.",
+    return {"stale-comment": "Listed because it names code no source declares any more.",
             "commented-out-code": "Listed because it reads as code, not prose."}.get(rule, "")
 
 
@@ -5424,10 +5346,6 @@ def main():
     parser.add_argument("--against", metavar="REPORT",
                         help="An earlier report.json: also say what was fixed, accepted, loosened, new or not checked "
                              "since. The --check items come from it")
-    parser.add_argument("--judge", choices=["jev"],
-                        help="Also judge each one-line comment with TypeSafe's Jev: sends the comment and its line of "
-                             "code, string literals masked and never a configuration value, to api.typesafe.ai, so "
-                             "use it only where that is allowed. Needs TYPESAFE_API_KEY")
     parser.add_argument("--brief", metavar="FOLDER",
                         help="Print FOLDER/report.json as causes, one line and one example each: where an agent starts")
     parser.add_argument("--show", nargs=2, metavar=("FOLDER", "ID"),
@@ -5463,8 +5381,6 @@ def main():
         parser.error("the project is required, unless --render")
     if args.check and not args.against:
         parser.error("--check needs --against, the report its items come from")
-    if args.judge and not os.environ.get("TYPESAFE_API_KEY"):
-        parser.error("--judge jev needs TYPESAFE_API_KEY in the environment")
     if args.check and args.no_build:
         parser.error("--check needs the build: a gate item can't be confirmed fixed without it")
     # Read before the build: --out can be the same folder, and a wrong file should not cost a whole run.
@@ -5485,12 +5401,10 @@ def main():
         sys.exit("ERROR: the project must be in a git repository with at least one commit.")
     rev = rev.stdout.strip()
     out = Path(args.out).resolve() if args.out else Path(tempfile.mkdtemp(prefix="springboot-assess-"))
-    detectors = ["patterns"] + ([] if args.no_build else ["gates"])
     with snapshot(project, rev) as source:
         dual_build = prefer_maven(source)
         base = base_package(source)
-        candidates = [] if args.judge else None
-        comments, density = comment_signals(source, base, candidates)
+        comments, density = comment_signals(source, base)
         read = test_signals(source, base) + async_signals(source, base)
         to_read = [entry for entry in read if entry["rule"] in TO_READ]
         signals = (comments + [entry for entry in read if entry["rule"] not in TO_READ]
@@ -5554,20 +5468,10 @@ def main():
             facts["test_contexts"]["measured"] = measure_contexts(untouched)
     findings += signals
     churned = churn(project, base, args.days, rev)
-    if args.judge:
-        try:
-            answers = jev.judge(candidates, os.environ["TYPESAFE_API_KEY"], out / "jev-judgments.json")
-            findings += judged_signals(candidates, answers, findings)
-            detectors.append("jev")
-            sent = (f"{len(candidates)} one-line comments, each with the line of code it sits on, were sent to "
-                    f"TypeSafe's Jev to judge; a category it gives {jev.THRESHOLD} or more is a finding.")
-        except (OSError, KeyError, ValueError) as error:
-            sent = f"Judging the comments with Jev failed ({error}); the comment findings are the patterns' alone."
-        warning = " ".join(filter(None, (warning, sent)))
     report = {"gates_run": ran, "project": project.name, "project_path": str(project), "assess_script": str(Path(__file__).resolve()),
               "report_path": str(out / "report.json"), "commit": rev[:7], "revision": rev,
               "base_package": base, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-              "days": args.days, "build_note": note, "build_warning": warning, "detectors": detectors,
+              "days": args.days, "build_note": note, "build_warning": warning,
               "boot_version": facts["boot_version"], "dual_build": dual_build, "test_contexts": facts["test_contexts"],
               "main_classes": facts["main_classes"], "module_api_declared": facts["module_api_declared"],
               "harnessed": facts["harnessed"], "observability_installed": facts["observability_installed"],

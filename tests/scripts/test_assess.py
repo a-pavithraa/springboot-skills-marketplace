@@ -284,7 +284,7 @@ class SignalTests(unittest.TestCase):
                           ("suppression", "12"), ("suppression", "14")])
         self.assertEqual(len({finding["id"] for finding in findings}), len(findings))
 
-    def test_comments_that_repeat_the_code_or_name_code_that_is_gone_and_decisions_are_counted(self):
+    def test_a_comment_that_names_code_that_is_gone_is_a_signal_and_decisions_are_counted(self):
         write(self.root, {"src/main/java/com/acme/shop/orders/Ledger.java": """            package com.acme.shop.orders;
 
             class Ledger {
@@ -305,9 +305,8 @@ class SignalTests(unittest.TestCase):
             """})
         findings, density = assess.comment_signals(self.root, BASE)
         self.assertEqual([(finding["rule"], finding["detail"].split(":")[1]) for finding in findings],
-                         [("tautology-comment", "4"), ("tautology-comment", "6"), ("tautology-comment", "11"),
-                          ("stale-comment", "13"), ("workaround-comment", "15")])
-        self.assertIn("(OldLedger is not in the code)", findings[3]["detail"])
+                         [("stale-comment", "13"), ("workaround-comment", "15")], "whether one repeats the code is for a reader")
+        self.assertIn("(OldLedger is not in the code)", findings[0]["detail"])
         self.assertEqual(density["orders"]["decisions"], 1)
 
     LISTENER = {"src/main/java/com/acme/shop/orders/StockListener.java": """            package com.acme.shop.orders;
@@ -2057,18 +2056,6 @@ class CheckTests(unittest.TestCase):
         self.assertIn("FAIL new CodeRulesTests.w in billing", "\n".join(lines))
         self.assertIn("FAIL billing has 1 test methods, 2 before", lines)
 
-    def test_a_finding_only_a_detector_found_is_inconclusive_when_that_detector_did_not_run(self):
-        judged = {**finding("stale-comment", "orders", 1), "by": "jev"}
-        previous = report_of([judged], {"orders": 5})
-        item = previous["work_items"][0]["id"]
-        passed, lines = assess.check(report_of([], {"orders": 5}), previous, [item])
-        self.assertFalse(passed)
-        self.assertEqual(lines[0], f"INCONCLUSIVE {item} stale-comment: found by jev, which this run didn't use; "
-                                   "check again with --judge jev")
-        passed, lines = assess.check({**report_of([], {"orders": 5}), "detectors": ["patterns", "jev"]}, previous,
-                                     [item])
-        self.assertTrue(passed, lines)
-
     def test_an_item_the_previous_report_lacks_fails(self):
         passed, lines = assess.check(report_of([], {}), self.previous, ["W-nothere"])
         self.assertFalse(passed)
@@ -2110,6 +2097,23 @@ class HiddenFindingTests(unittest.TestCase):
             with self.subTest(rule):
                 self.assertTrue(self.compared(rule)[0], fix + " fixes it and leaves the line")
         self.assertTrue(self.compared(self.CLOCK, kept=False)[0])
+
+    def test_a_comment_finding_only_an_older_version_makes_is_never_called_fixed(self):
+        repeated = {**finding("tautology-comment", "orders", 1), "area": "comments", "detail": f"{self.PATH}:4: the time"}
+        judged = {**finding("stale-comment", "orders", 2), "area": "comments", "detail": f"{self.PATH}:5: now", "by": "jev"}
+        before = {**report_of([repeated, judged], {"orders": 1}), "commit": "abc1234"}
+        now = {**report_of([], {"orders": 1}), "commit": "def5678",
+               "signals": sorted(rule for rule in assess.FIXED_RULES if rule.endswith("-comment"))}
+        since = assess.progress({**now, "unchanged_lines": []}, before)
+        self.assertEqual(([], ["stale-comment", "tautology-comment"]),
+                         (since["fixed"], sorted(row["rule"] for row in since["unchecked"])))
+        cause = next(entry["id"] for entry in assess.causes(before["findings"]) if entry["rule"] == "tautology-comment")
+        for item in (cause, before["work_items"][0]["id"]):
+            with self.subTest(item):
+                self.assertFalse(assess.check({**now, "unchanged_lines": [repeated["id"]]}, before, [item])[0])
+                self.assertTrue(assess.check({**now, "unchanged_lines": []}, before, [item])[0])
+        self.assertIn("tautology-comment", assess.render(modules_report([repeated], {})))
+        self.assertIn("tautology-comment", assess.brief(modules_report([repeated], {})))
 
     def test_ways_to_hide_a_line_without_fixing_it(self):
         call = {"id": "x", "rule": self.CLOCK, "detail": "Method <com.acme.shop.orders.Old.at()> calls method "
@@ -3200,90 +3204,6 @@ class UndeclaredModulesTests(unittest.TestCase):
         shown = assess.brief(report).splitlines()
         self.assertIn("Module boundaries weren't checked", shown[1])
         self.assertTrue(any("web: classes 1 (controller 1)" in line for line in shown))
-
-
-class JevTests(unittest.TestCase):
-
-    def setUp(self):
-        self.candidates = [{"module": "orders", "path": "src/A.java", "line": 3, "comment": "save the order",
-                            "code": "repo.save(order);"},
-                           {"module": "orders", "path": "src/A.java", "line": 7, "comment": "cents, because floats round",
-                            "code": "long total;"},
-                           {"module": "orders", "path": "src/A.java", "line": 9, "comment": "TODO tidy",
-                            "code": "int x;"}]
-
-    def test_no_configuration_value_or_string_literal_is_collected_for_jev(self):
-        root = Path(tempfile.mkdtemp())
-        try:
-            write(root, {"src/main/java/com/acme/shop/orders/A.java":
-                         "package com.acme.shop.orders;\nclass A {\n"
-                         "    @Value(\"${payment.key:sk-default}\") // the provider's key\n    String key;\n"
-                         "    // the sandbox account\n    String account = \"acct-4242\";\n}\n"})
-            candidates = []
-            assess.comment_signals(root, BASE, candidates)
-            self.assertEqual([("the sandbox account", 'String account = "…";')],
-                             [(candidate["comment"], candidate["code"]) for candidate in candidates])
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
-
-    def test_each_question_goes_to_jev_with_the_comment_and_its_code_and_answers_are_cached(self):
-        sent = []
-
-        class Response:
-            def __init__(self, body):
-                self.body = body
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_):
-                return False
-
-            def read(self):
-                return self.body
-
-        def urlopen(request, timeout):
-            sent.append((request.full_url, request.headers, json.loads(request.data)))
-            answers = {name: {"type": "noul", "noul": 0.9 if name == "tautology-comment" else 0.1}
-                       for name in assess.jev.QUESTIONS}
-            return Response(json.dumps({"model": "jev-1", "answers": answers}).encode("utf-8"))
-
-        cache = Path(tempfile.mkdtemp()) / "jev-judgments.json"
-        try:
-            with mock.patch.object(assess.jev.urllib.request, "urlopen", urlopen):
-                first = assess.jev.judge(self.candidates[:1], "k", cache)
-                again = assess.jev.judge(self.candidates[:1], "k", cache)
-            self.assertEqual(len(sent), 1)
-            url, headers, body = sent[0]
-            self.assertEqual(url, "https://api.typesafe.ai/v1/systemone")
-            self.assertEqual(headers["Authorization"], "Bearer k")
-            self.assertEqual(body["state"], {"comment": "save the order", "code": "repo.save(order);",
-                                             "file": "src/A.java"})
-            self.assertEqual({question["type"] for question in body["questions"].values()}, {"noul"})
-            self.assertEqual(first, again)
-            self.assertEqual(list(first.values())[0]["tautology-comment"], 0.9)
-        finally:
-            shutil.rmtree(cache.parent, ignore_errors=True)
-
-    def test_a_confident_answer_is_a_finding_unless_the_patterns_found_it_or_it_records_a_decision(self):
-        odds = {"tautology-comment": 0.95, "workaround-comment": 0.1, "stale-comment": 0.1, "decision": 0.1}
-        answers = {assess.jev.key_of(self.candidates[0]): odds,
-                   assess.jev.key_of(self.candidates[1]): {**odds, "decision": 0.9},
-                   assess.jev.key_of(self.candidates[2]): {**odds, "workaround-comment": 0.99}}
-        found = [assess.signal("workaround-comment", "orders", "src/A.java", 9, "TODO tidy")]
-        judged = assess.judged_signals(self.candidates, answers, found)
-        self.assertEqual([(finding["rule"], finding["detail"]) for finding in judged],
-                         [("tautology-comment", "src/A.java:3: save the order (Jev 0.95)")])
-        self.assertEqual("jev", judged[0]["by"])
-        rescored = assess.judged_signals(self.candidates, {key: {**value, "tautology-comment": 0.91}
-                                                            for key, value in answers.items()}, found)
-        self.assertEqual(judged[0]["id"], rescored[0]["id"])
-
-    def test_without_a_key_judging_is_refused(self):
-        refused = subprocess.run([sys.executable, str(SCRIPT), ".", "--judge", "jev", "--no-build"],
-                                 capture_output=True, text=True, env={"PATH": "", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")})
-        self.assertEqual(2, refused.returncode)
-        self.assertIn("--judge jev needs TYPESAFE_API_KEY", refused.stderr)
 
 
 class BootVersionTests(unittest.TestCase):
