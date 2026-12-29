@@ -2170,12 +2170,17 @@ def module_api_declared(source: Path) -> bool:
                for path in (source / "src" / "main" / "java").rglob("package-info.java"))
 
 
+def code_modules(report: dict) -> list[dict]:
+    """The rows of modules that hold main code: not the project's root and build, nor a package only tests are in."""
+    return [row for row in report["modules"] if row["module"] not in PROJECT_ROWS and not row.get("test_only")]
+
+
 def count_line(report: dict) -> str:
     """The counts a reader starts from. A cause is one fix, so the causes, not the findings, say how much work there is:
     a type every module uses can be a thousand findings."""
     gates = sum(1 for finding in report["findings"] if finding["kind"] == "gate")
     gate_causes = sum(1 for entry in report.get("causes") or causes(report["findings"]) if entry["kind"] == "gate")
-    read = f"{len(report['findings']) - gates} signals, {len(report['modules'])} modules."
+    read = f"{len(report['findings']) - gates} signals, {len(code_modules(report))} modules."
     if report["build_note"] and not gates:
         return f"Couldn't check the build's rules. {read}"
     return (("Couldn't check every build rule. So far: " if report["build_note"] else "")
@@ -2778,6 +2783,8 @@ def summarise(findings: list[dict], churned: dict[str, int], density: dict[str, 
         mine = [finding for finding in findings if finding["module"] == module]
         lines = density.get(module, {}).get("lines", 0)
         rows.append({"module": module, "churn": churned.get(module, 0), "tests": tests.get(module, 0),
+                     # The density counts main code, so a module it doesn't know holds none.
+                     "test_only": bool(density) and module not in density and module not in PROJECT_ROWS,
                      "areas": {area: sum(1 for finding in mine if finding["area"] == area) for area in AREAS},
                      "gate_findings": sum(1 for finding in mine if finding["kind"] == "gate"),
                      "comment_density": round(density.get(module, {}).get("comments", 0) / lines, 3) if lines else None,
@@ -4680,7 +4687,7 @@ def render(report: dict, conclusions: dict | None = None) -> str:
 
     classes = report.get("main_classes", 0)
     rejected = sum(1 for finding in gates if finding["area"] == "null-safety")
-    code_rows = [row for row in rows if row["module"] not in PROJECT_ROWS]
+    code_rows = code_modules(report)
     clean_modules = sum(1 for row in code_rows if not row["gate_findings"])
     archunit = [key for key in catalog if key not in FIXED_RULES]
     broken = {rule_key(finding) for finding in gates} & set(archunit)
@@ -4787,9 +4794,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
                       "pack": bool(report.get("observability_installed")), "nullaway": not without_nullaway(report)}
 
     churned = {row["module"]: row["churn"] for row in rows}
-    ranked_rows = [row for row in rows if row["module"] not in PROJECT_ROWS and any(row["areas"].values())]
-    quiet = [row for row in rows if row["module"] not in PROJECT_ROWS and not any(row["areas"].values())]
-    project = [row for row in rows if row["module"] in PROJECT_ROWS]
+    ranked_rows = [row for row in code_rows if any(row["areas"].values())]
+    quiet = [row for row in code_rows if not any(row["areas"].values())]
+    project = [row for row in rows if row not in code_rows]
     # One scale for every bar, so a module's length says how much it holds next to the others.
     largest_total = max([sum(row["areas"].values()) for row in rows] + [1])
 
@@ -4842,7 +4849,9 @@ def render(report: dict, conclusions: dict | None = None) -> str:
     if project:
         held = sum(sum(row["areas"].values()) for row in project)
         counted = f' · {held} {"finding" if held == 1 else "findings"}' if built or held else ""
-        grid += (f'<details class="project"><summary>Project root and build{counted}</summary>'
+        held_apart = ("Project root, build and test-only packages" if any(row.get("test_only") for row in project)
+                      else "Project root and build")
+        grid += (f'<details class="project"><summary>{held_apart}{counted}</summary>'
                  f'{module_table("".join(module_row(row) for row in project))}</details>')
     totals = sorted((sum(row["areas"].values()) for row in ranked_rows), reverse=True)
     insight = ""

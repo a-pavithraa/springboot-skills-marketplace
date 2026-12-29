@@ -1292,6 +1292,8 @@ class CarrierLogins {
     record GeneratedLogin(String url, Generated credentials) {}
 
     record NextPage(String query, String nextPageToken) {}
+
+    record LoginLimits(java.time.Duration activationTokenTtl, java.time.Instant passwordChanged) {}
 }
 JAVA
 cat > src/main/java/com/acme/shop/orders/Throttle.java <<'JAVA'
@@ -1389,8 +1391,8 @@ for login in PrintedLogin GeneratedLogin OpaqueLogin RevealedLogin PrinterLogin 
 done
 if grep -qF 'CarrierLogins$PagedLogin> has a generated toString that prints accessToken, nextPageToken' out.log; then pass "CodeRulesTests: a record that prints a secret keeps the text a baseline recorded for it"
 else fail "CodeRulesTests: PagedLogin's text changed, so a recorded violation would read as a new one"; fi
-if grep -qE 'CarrierLogins\$(MaskedLogin|StarredLogin|BuiltLogin|NextPage)>' out.log; then fail "CodeRulesTests: a type that masks itself or a page token was rejected"
-else pass "CodeRulesTests: a component whose own toString leaves the secret out, and a page token, pass"; fi
+if grep -qE 'CarrierLogins\$(MaskedLogin|StarredLogin|BuiltLogin|NextPage|LoginLimits)>' out.log; then fail "CodeRulesTests: a type that masks itself, a page token or a time was rejected"
+else pass "CodeRulesTests: a component whose own toString leaves the secret out, a page token and a time pass"; fi
 if grep -qF "Ledger.named()" out.log; then fail "CodeRulesTests: a @Transactional that names its manager was rejected"
 else pass "CodeRulesTests: a @Transactional that names its manager passes"; fi
 if grep -qF "Ledger.jakarta()> uses jakarta.transaction.Transactional, which can't name a manager" out.log; then pass "CodeRulesTests: jakarta.transaction.Transactional beside two DataSources"

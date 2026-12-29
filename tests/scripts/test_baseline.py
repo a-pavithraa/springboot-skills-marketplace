@@ -564,6 +564,15 @@ class AdoptionTests(unittest.TestCase):
         names = baseline.rule_names(sources)
         self.assertEqual(written, len(names))
         self.assertEqual(2, sum(rule == "controllersDontStartTransactions" for _, rule, _ in names))
+        # A project's formatter indents its copy its own way: Google Java Format by two, Spring Java Format with tabs.
+        for step in ("  ", "\t"):
+            with self.subTest(step=step):
+                copies = []
+                for source in sources:
+                    copies.append(self.project / source.name)
+                    copies[-1].write_text(re.sub(r"(?m)^(?: {4})+", lambda indent: step * (len(indent[0]) // 4),
+                                                 source.read_text(encoding="utf-8")), encoding="utf-8")
+                self.assertEqual(names, baseline.rule_names(copies))
 
     def test_a_rerun_marks_no_new_code_null_unmarked(self):
         pom = "<project><nullaway.version>0.14.3</nullaway.version><arg>-XepOpt:NullAway:AnnotatedPackages=com.acme</arg></project>\n"

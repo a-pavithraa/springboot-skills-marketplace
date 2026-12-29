@@ -614,7 +614,8 @@ def rule_names(test_sources: list[Path]) -> list[tuple[str, str, str]]:
     found = []
     for source in test_sources:
         text = source.read_text(encoding="utf-8", errors="replace")
-        for method in re.finditer(r"void (\w+)\(\) \{(.*?)\n    \}", text, re.S):
+        # Up to the next test, not to a closing brace at some depth: the project's formatter chose the indentation.
+        for method in re.finditer(r"@Test\s+void (\w+)\(\)(.*?)(?=@Test\b|\Z)", text, re.S):
             for because in re.findall(r'\.because\(\s*"([^"]{1,60})', method.group(2)):
                 found.append((source.stem, method.group(1), because))
     return found

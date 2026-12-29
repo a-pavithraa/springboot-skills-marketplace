@@ -3330,6 +3330,20 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("http", page.split("<body>")[1])
         json.dumps(report)
 
+    def test_a_package_that_holds_only_tests_is_not_counted_as_a_module(self):
+        findings = [finding("CodeRulesTests.x", module, 1) for module in ("orders", "integration", "(root)")]
+        lines = {"lines": 10, "comments": 1, "decisions": 0}
+        report = {**modules_report(findings, {"orders": 1}, {"orders": lines, "catalog": lines, "(root)": lines}),
+                  "main_classes": 9}
+        self.assertIn(", 2 modules.", assess.count_line(report))
+        page = assess.render(report)
+        self.assertIn('Modules<span class=c title="2 modules">2</span>', page)
+        self.assertIn("9 main\nclasses in 2 modules", page)
+        self.assertIn("<b>1 of 2</b>", page.split("Modules with no rule violations")[1][:60])
+        # Its findings stay in reach, apart from the modules.
+        apart = page.split("<summary>Project root, build and test-only packages · 2 findings</summary>")[1]
+        self.assertIn('data-module="integration"', apart.split("</details>")[0])
+
     def test_modules_are_ranked_and_count_gates_before_signals(self):
         findings = [finding("CodeRulesTests.x", "orders", 1), finding("CodeRulesTests.x", "orders", 2),
                     finding("todo", "orders", 1, "signal"), finding("CodeRulesTests.x", "catalog", 1),
@@ -3799,7 +3813,7 @@ class UncheckedBuildTests(unittest.TestCase):
     def test_a_failed_build_exits_1_and_shows_no_zero_counts(self):
         code, shown, report = self.assess([], "baseline.py failed, so the gate findings are incomplete:\nBOOM")
         self.assertEqual(1, code)
-        self.assertIn("Couldn't check the build's rules. 0 signals, 1 modules.", shown)
+        self.assertIn("Couldn't check the build's rules. 0 signals, 0 modules.", shown)
         self.assertIn("BOOM", shown)
         self.assertNotIn("0 causes", shown)
         self.assertIn("Couldn't check the build's rules", assess.brief(report))
