@@ -41,6 +41,8 @@ public class TSIDUtil {
     <groupId>org.springframework.modulith</groupId>
     <artifactId>spring-modulith-starter-core</artifactId>
 </dependency>
+<!-- With an event registry (starter-jpa or starter-jdbc), set spring.modulith.events.completion-mode=delete:
+     by default the event_publication table keeps every completed event. -->
 <dependency>
     <groupId>org.springframework.modulith</groupId>
     <artifactId>spring-modulith-starter-jpa</artifactId>

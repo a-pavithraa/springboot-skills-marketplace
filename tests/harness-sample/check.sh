@@ -3734,6 +3734,37 @@ if (
 ) > out.log 2>&1; then pass "a build that fails on warnings still compiles with the harness"
 else fail "a build that fails on warnings doesn't compile with the harness"; tail -40 out.log; fi
 rm -rf "$strict" out.log
+# A new project made from the templates of creating-springboot-projects, which compiles without a warning.
+fresh=$(mktemp -d)
+git archive "$(git rev-list --max-parents=0 HEAD)" | tar -x -C "$fresh"
+if (
+  cd "$fresh" && git init -q
+  templates="$HARNESS/../../creating-springboot-projects/assets"
+  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>|; s|(<plugins>\n)|$1      <plugin>\n        <groupId>org.apache.maven.plugins</groupId>\n        <artifactId>maven-compiler-plugin</artifactId>\n        <configuration>\n          <showDeprecation>true</showDeprecation>\n          <failOnWarning>true</failOnWarning>\n        </configuration>\n      </plugin>\n|' pom.xml
+  grep -q showDeprecation pom.xml || exit 1  # set -e is off inside an if
+  j=src/main/java/com/acme/shop && mkdir -p $j/config $j/shared $j/products/domain/vo
+  from_template() {  # <template> <type name> <type> <field> <target>
+    sed "s/{{PACKAGE}}/com.acme.shop/g; s/{{MODULE}}/products/g; s/{{NAME}}/$2/g; s/{{TYPE}}/$3/g; s/{{FIELD}}/$4/g; s/{{TABLE_NAME}}/products/g" \
+      "$templates/$1.java" > "$j/$5.java"
+  }
+  from_template exception-handler Product - - config/GlobalExceptionHandler
+  from_template base-entity Product - - shared/BaseEntity
+  from_template rich-entity Product - - products/domain/ProductEntity
+  from_template repository Product - - products/domain/ProductRepository
+  from_template value-object ProductId Long id products/domain/vo/ProductId
+  from_template value-object ProductCode String code products/domain/vo/ProductCode
+  # What the templates leave to the project.
+  perl -0pi -e 's|(    // Optional: gen)|    public static ProductId generate() {\n        return new ProductId(1L);\n    }\n\n$1|' $j/products/domain/vo/ProductId.java
+  perl -0pi -e 's|(    // Optional: gen)|    public static ProductCode generate() {\n        return new ProductCode("P-1");\n    }\n\n$1|' $j/products/domain/vo/ProductCode.java
+  printf 'package com.acme.shop.products.domain.vo;\n\nimport jakarta.persistence.Embeddable;\n\n@Embeddable\npublic record ProductDetails(String name, String description) {}\n' > $j/products/domain/vo/ProductDetails.java
+  printf 'package com.acme.shop.products.domain;\n\nenum ProductStatus { DRAFT, ACTIVE, INACTIVE }\n' > $j/products/domain/ProductStatus.java
+  for name in DomainException ResourceNotFoundException; do
+    printf 'package com.acme.shop.shared;\n\npublic class %s extends RuntimeException {\n    public %s(String message) {\n        super(message);\n    }\n}\n' $name $name > $j/shared/$name.java
+  done
+  python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" && ./mvnw -B -q test-compile
+) > out.log 2>&1; then pass "the new-project templates and the harness's tests compile with no warning"
+else fail "the new-project templates or the harness's tests compile with a warning"; tail -40 out.log; fi
+rm -rf "$fresh" out.log
 null_return catalog Newer
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun marked new code @NullUnmarked"
 elif grep -q "NullAway rejects code that is new" baseline.log && ! grep -rq NullUnmarked src/main/java/com/acme/shop/catalog/Newer.java; then

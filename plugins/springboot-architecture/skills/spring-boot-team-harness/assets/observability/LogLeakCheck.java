@@ -127,6 +127,8 @@ public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
         /** What the team set to warn, by rule: printed once, after the last test. */
         private final Map<String, Set<String>> tolerated = new TreeMap<>();
 
+        /** JUnit 6 deprecates getOrComputeIfAbsent, but its successor is missing from the JUnit 5 that Boot 3 brings. */
+        @SuppressWarnings("deprecation")
         static Watch of(ExtensionContext context) {
             return context.getRoot().getStore(NAMESPACE).getOrComputeIfAbsent(Watch.class, type -> {
                 Watch watch = new Watch();

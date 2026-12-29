@@ -177,6 +177,11 @@ class PlaceholderSet(unittest.TestCase):
         checked = re.search(r"PLACEHOLDER_RE = re\.compile\(r\"\\\{\\\{\(([^)]*)\)", SCRIPT.read_text()).group(1)
         self.assertEqual(set(checked.split("|")), used)
 
+    def test_whoever_adds_the_event_registry_reads_that_it_keeps_completed_events(self):
+        """The harness's BuildSetupTests warns about a new project without the setting."""
+        for path in (SKILL / "SKILL.md", SKILL / "assets/pom-additions.xml"):
+            self.assertIn("spring.modulith.events.completion-mode=delete", path.read_text(encoding="utf-8"), path.name)
+
 
 if __name__ == "__main__":
     unittest.main()
