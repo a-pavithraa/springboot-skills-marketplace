@@ -433,6 +433,27 @@ def declared_part(pom: str) -> str:
                   r"<pluginManagement>.*?</pluginManagement>|<profiles>.*?</profiles>", "", pom, flags=re.S)
 
 
+RULES_DEPENDENCIES = re.compile(r" *<!-- harness:begin rules-dependencies -->.*?<!-- harness:end rules-dependencies -->\n?",
+                               re.S)
+
+
+EXCLUSIONS = re.compile(r"<exclusions>.*?</exclusions>", re.S)
+# The Spring Modulith artifacts whose compile or runtime dependencies reach ArchUnit, from their POMs (2.0 to 2.2); the
+# API, events and moments artifacts don't.
+BRINGS_ARCHUNIT = re.compile(r"<artifactId>\s*spring-modulith-(?:core|runtime|actuator|observability-core|docs|test"
+                             r"|starter-[\w-]+)\s*</artifactId>")
+
+
+def runs_modulith(declared: str) -> bool:
+    """Whether the application itself runs Spring Modulith, whose core needs ArchUnit at runtime. A direct test-scoped
+    ArchUnit would win Maven's mediation and leave it out of the packaged jar, which then fails to start."""
+    return any(re.search(r"<groupId>\s*org\.springframework\.modulith\s*</groupId>", dependency)
+               and BRINGS_ARCHUNIT.search(EXCLUSIONS.sub("", dependency))
+               and not re.search(r"<artifactId>\s*archunit\s*</artifactId>", dependency)
+               and not re.search(r"<scope>\s*test\s*</scope>", dependency)
+               for dependency in re.findall(r"<dependency>.*?</dependency>", declared, re.S))
+
+
 def configures_compiler(pom: str) -> bool:
     """Whether the team's own compiler plugin stands where the harness's would go, also on a rerun that adds NullAway."""
     ours = any(COMPILER_PLUGIN.search(block) for block in HARNESS_PLUGINS.findall(pom))
@@ -512,6 +533,9 @@ def classpath_processors(pom: str) -> str:
 
 def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all", observability: bool = True,
               pins: dict[str, str] | None = None, add_formatter: bool = True, jspecify: bool = True) -> str:
+    if runs_modulith(declared_part(pom)):
+        # Spring Modulith brings ArchUnit to the tests too; an earlier release declared it here, at test scope.
+        pom = RULES_DEPENDENCIES.sub("", pom)
     processors = classpath_processors(pom) if nullaway != "off" else ""
     if nullaway != "off" and configures_compiler(pom):
         pom = compiler_plugin_managed(pom)
@@ -566,7 +590,7 @@ def patch_pom(pom: str, base_package: str, modules: bool, nullaway: str = "all",
         fragments["properties"] = re.sub(r".*(datasource-micrometer|opentelemetry-logback-appender)\.version.*\n", "",
                                          fragments["properties"])
     properties = missing_items(fragments["properties"], pom)
-    if not ARCHUNIT.search(declared):
+    if not ARCHUNIT.search(EXCLUSIONS.sub("", declared)) and not runs_modulith(declared):
         dependencies += fragments["rules-dependencies"]
     managed = missing_items(fragments["managed-dependencies"], pom) if modules else ""
     plugins = missing_items(fragments["plugins"], declared)

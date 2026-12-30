@@ -78,6 +78,7 @@ final class RuleChoices {
             "CodeRulesTests.beansHaveAConstructorSpringCanChoose",
             "CodeRulesTests.beansKeepNoCountersOrFlags",
             "CodeRulesTests.catchAllHandlersKeepTheExceptionServerSide",
+            "CodeRulesTests.catchAllHandlersLeaveSpringErrorsTheirStatus",
             "CodeRulesTests.codeLogsInsteadOfPrinting",
             "CodeRulesTests.controllerTestsGoThroughSpringMvc",
             "CodeRulesTests.controllersDontStartTransactions",

@@ -98,6 +98,46 @@ class Checks(CheckNewProjectTestCase):
         self.write("pom.xml", pom().replace("com.tngtech.archunit", "org.example"))
         self.assertFails("no com.tngtech.archunit test dependency")
 
+    def test_spring_modulith_in_the_application_brings_archunit(self):
+        self.write("pom.xml", pom().replace("com.tngtech.archunit", "org.springframework.modulith").replace(
+            "<artifactId>archunit</artifactId>\n      <version>1.5.1</version>\n      <scope>test</scope>",
+            "<artifactId>spring-modulith-starter-core</artifactId>"))
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_test_scoped_archunit_beside_spring_modulith_fails(self):
+        # Maven's nearest declaration wins: ArchUnit stays out of the jar and Spring Modulith fails at startup.
+        self.write("pom.xml", pom(dependencies="""
+            <dependency>
+              <groupId>org.springframework.modulith</groupId>
+              <artifactId>spring-modulith-starter-jpa</artifactId>
+            </dependency>"""))
+        self.assertFails("leaves ArchUnit out of the packaged jar")
+
+    def test_only_a_direct_test_scoped_archunit_beside_spring_modulith_fails(self):
+        # Maven mediates per artifact, and a transitive ArchUnit takes the widest scope, so these leave it in the jar.
+        modulith = """
+            <dependency>
+              <groupId>org.springframework.modulith</groupId>
+              <artifactId>spring-modulith-starter-jpa</artifactId>
+            </dependency>"""
+        junit5 = pom(dependencies=modulith).replace("<artifactId>archunit</artifactId>",
+                                                   "<artifactId>archunit-junit5</artifactId>")
+        in_a_profile = pom().replace("</dependencies>\n</project>", "</dependencies>\n  <profiles><profile><id>events</id>"
+                                     "<dependencies>" + modulith + "</dependencies></profile></profiles>\n</project>")
+        api_only = pom(dependencies=modulith.replace("spring-modulith-starter-jpa", "spring-modulith-api"))
+        for name, text in (("archunit-junit5", junit5), ("Spring Modulith in a profile", in_a_profile),
+                           ("spring-modulith-api", api_only)):
+            with self.subTest(name):
+                self.assertIn("<profile>" if "profile" in name else "<dependencies>", text)
+                self.write("pom.xml", text)
+                result = self.check()
+                self.assertEqual(result.returncode, 0, result.stdout)
+        spaced = pom(dependencies=modulith).replace("<groupId>com.tngtech.archunit</groupId>",
+                                                    "<groupId>\n  com.tngtech.archunit\n</groupId>")
+        self.write("pom.xml", spaced)
+        self.assertFails("leaves ArchUnit out of the packaged jar")
+
     def test_a_taikai_test_counts(self):
         self.write("pom.xml", pom().replace("com.tngtech.archunit", "com.enofex").replace(
             "<artifactId>archunit</artifactId>", "<artifactId>taikai</artifactId>"))

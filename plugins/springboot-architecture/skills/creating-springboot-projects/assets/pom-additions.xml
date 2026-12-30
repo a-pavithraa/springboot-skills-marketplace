@@ -89,7 +89,9 @@ public class TSIDUtil {
 <!-- ArchUnit - architecture tests for every style                -->
 <!-- ============================================================ -->
 <!-- The rules are the team harness's CodeRulesTests (Step 4 of SKILL.md). apply_harness.py adds this
-     dependency to Maven projects; add it by hand only for Gradle or the onion rule below. -->
+     dependency to Maven projects; add it by hand only for Gradle or the onion rule below.
+     Not beside spring-modulith-starter-core, -jpa or -jdbc: they bring ArchUnit to the tests already, and a test
+     scope here would win Maven's mediation and leave it out of the jar, which then fails to start. -->
 <dependency>
     <groupId>com.tngtech.archunit</groupId>
     <artifactId>archunit</artifactId>

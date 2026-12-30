@@ -2,12 +2,13 @@ package {{PACKAGE}}.{{MODULE}}.domain;
 
 import {{PACKAGE}}.{{MODULE}}.domain.vo.*;
 import {{PACKAGE}}.{{MODULE}}.domain.models.{{NAME}}VM;
+import {{PACKAGE}}.shared.PagedResult;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.util.List;
 
 /**
  * CQRS Service templates - separate write and read operations.
@@ -80,18 +81,13 @@ class {{NAME}}QueryService {
         this.mapper = mapper;
     }
 
-    public List<{{NAME}}VM> findAll() {
-        return repository.findAll()
-            .stream()
-            .map(mapper::toVM)
-            .toList();
+    // Sort on a unique column: without one, the database may return a row on two pages or on none.
+    public PagedResult<{{NAME}}VM> findAll(int page, int size) {
+        return PagedResult.of(repository.findAll(PageRequest.of(page, size, Sort.by("id"))).map(mapper::toVM));
     }
 
-    public List<{{NAME}}VM> findAllActive() {
-        return repository.findAllActive()
-            .stream()
-            .map(mapper::toVM)
-            .toList();
+    public PagedResult<{{NAME}}VM> findAllActive(int page, int size) {
+        return PagedResult.of(repository.findAllActive(PageRequest.of(page, size)).map(mapper::toVM));
     }
 
     public {{NAME}}VM getByCode({{NAME}}Code code) {
@@ -140,3 +136,18 @@ class {{NAME}}Mapper {
 //     Instant createdAt,
 //     Instant updatedAt
 // ) {}
+
+// ============================================================
+// PAGE ENVELOPE - its own file, {{PACKAGE}}/shared/PagedResult.java
+// ============================================================
+
+// package {{PACKAGE}}.shared;
+//
+// import java.util.List;
+// import org.springframework.data.domain.Page;
+//
+// public record PagedResult<T>(List<T> items, int page, int size, long total) {
+//     public static <T> PagedResult<T> of(Page<T> found) {
+//         return new PagedResult<>(found.getContent(), found.getNumber(), found.getSize(), found.getTotalElements());
+//     }
+// }

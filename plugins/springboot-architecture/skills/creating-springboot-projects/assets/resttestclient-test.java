@@ -1,6 +1,7 @@
 package {{PACKAGE}}.{{MODULE}}.rest;
 
 import {{PACKAGE}}.IntegrationTest;
+import {{PACKAGE}}.shared.PagedResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,17 +45,26 @@ class {{NAME}}ControllerIntegrationTest {
     // ==================== BASIC GET REQUESTS ====================
 
     @Test
-    void shouldGetAll{{NAME}}s() {
-        List<{{NAME}}VM> items = client.get()
-                .uri("/api/{{MODULE}}")
+    void shouldGetAPageOf{{NAME}}s() {
+        PagedResult<{{NAME}}VM> page = client.get()
+                .uri("/api/{{MODULE}}?page=0&size=10")
                 .exchange()
                 .expectStatus().isOk()
-                .expectBody(new ParameterizedTypeReference<List<{{NAME}}VM>>() {})
+                .expectBody(new ParameterizedTypeReference<PagedResult<{{NAME}}VM>>() {})
                 .returnResult()
                 .getResponseBody();
 
-        assertThat(items).isNotNull();
-        assertThat(items).hasSizeGreaterThan(0);
+        assertThat(page).isNotNull();
+        assertThat(page.items()).isNotEmpty().hasSizeLessThanOrEqualTo(10);
+        assertThat(page.page()).isZero();
+    }
+
+    @Test
+    void shouldRejectAPageSizeOverTheLimit() {
+        client.get()
+                .uri("/api/{{MODULE}}?size=101")
+                .exchange()
+                .expectStatus().isBadRequest();
     }
 
     @Test

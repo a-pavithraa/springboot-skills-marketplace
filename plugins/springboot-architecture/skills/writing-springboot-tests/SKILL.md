@@ -68,6 +68,8 @@ A single-instance test can't show that a counter, a cache, an in-memory limiter 
 
 For a table of deliveries claimed by a scheduled job (webhooks, an outbox), take the cases from "Outbound webhooks and outbox delivery" in `../code-reviewer/references/architecture-patterns.md`.
 
+For a listener whose failed events are run again, make the real listener fail on its first delivery, then wait for the retry and check its effect happened once. A test-only `CHECK` constraint the test drops, or a `@MockitoSpyBean` that throws on the first call, does it. A test that inserts a `FAILED` row and calls the job by hand shows the job runs, not that a failing listener's event is recorded and picked up again.
+
 ## Domain rules as properties
 
 Example tests written by the agent that wrote the code test the inputs it already thought of. For calculations, value objects, state transitions, and parsing or formatting code, also state the rule that holds for every input and check it on generated inputs. Write the property from the requirement before the code. Three shapes cover most domain rules:

@@ -128,7 +128,7 @@ rm -rf target/generated-sources/openapi
 reset
 
 # One build with a mistake for each of the remaining code rules; every rule's test must fail.
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>|' pom.xml
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>|' pom.xml
 cat > src/main/java/com/acme/shop/orders/Shipping.java <<'JAVA'
 package com.acme.shop.orders;
 
@@ -443,6 +443,22 @@ class CatchAll {
     }
 }
 JAVA
+cat > src/main/java/com/acme/shop/orders/ProblemAdvice.java <<'JAVA'
+package com.acme.shop.orders;
+
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+@RestControllerAdvice
+class ProblemAdvice extends ResponseEntityExceptionHandler {
+    @ExceptionHandler(Exception.class)
+    ProblemDetail unexpected(Exception e) {
+        return ProblemDetail.forStatus(500);
+    }
+}
+JAVA
 cat > src/main/java/com/acme/shop/orders/ParcelStore.java <<'JAVA'
 package com.acme.shop.orders;
 
@@ -703,9 +719,15 @@ if grep -qF "CatchAll.dump(java.lang.Throwable)> calls method <java.lang.Throwab
 else fail "CodeRulesTests: a stack trace written to the console through a PrintWriter was not reported"; fi
 if grep -qF "CatchAll.handle(" out.log; then pass "CodeRulesTests: a catch-all handler that returns the message"
 else fail "CodeRulesTests: a catch-all handler that returns the message was not reported"; fi
+if grep -qF "CatchAll.handle(java.lang.Exception)> catches every exception in a class that doesn't extend ResponseEntityExceptionHandler" out.log
+then pass "CodeRulesTests: a catch-all handler outside ResponseEntityExceptionHandler"
+else fail "CodeRulesTests: a catch-all handler outside ResponseEntityExceptionHandler was not reported"; fi
+if grep -qE "(CatchAll\.refused|ProblemAdvice\.unexpected)\([^)]*\)> catches every exception" out.log
+then fail "CodeRulesTests: a handler of named exceptions, or a catch-all beside Spring's own handlers, was rejected"
+else pass "CodeRulesTests: a handler of named exceptions and a catch-all beside Spring's own handlers pass"; fi
 if grep -qE "Ledger\.(carryOver|export)\([^)]*\)> calls method" out.log; then fail "CodeRulesTests: a self-call inside a TransactionTemplate or between @Async overloads was rejected"
 else pass "CodeRulesTests: a self-call inside a TransactionTemplate and one between @Async overloads pass"; fi
-for rule in catchAllHandlersKeepTheExceptionServerSide httpClientsComeFromTheBuilder transactionsDontWaitOnRemoteCalls proxiedMethodsCanBeIntercepted \
+for rule in catchAllHandlersKeepTheExceptionServerSide catchAllHandlersLeaveSpringErrorsTheirStatus httpClientsComeFromTheBuilder transactionsDontWaitOnRemoteCalls proxiedMethodsCanBeIntercepted \
     asyncAndSchedulingAreSwitchedOn oldCodeIsDeletedNotDeprecated servicesDontUseHttpTypes toOneAssociationsAreLazy \
     enumColumnsAreStoredByName controllersDontUseRepositories exceptionHandlersLiveInControllerAdvice \
     timeComesFromAClock beansHaveAConstructorSpringCanChoose; do
@@ -3106,7 +3128,7 @@ public class Voucher {
 JAVA
 printf 'package com.acme.shop;\n\nimport com.acme.shop.catalog.Voucher;\n\nclass VoucherTests {\n    @org.junit.jupiter.api.Test\n    void builds() {\n        Voucher.VoucherBuilder builder = Voucher.builder().code("a");\n        builder.build().withCode("b").shown();\n        builder.forget();\n    }\n}\n' > src/test/java/com/acme/shop/VoucherTests.java
 "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1 || true
-if [ "$(grep -oE 'catalog\.Voucher[$A-Za-z]*\.\w+\([^)]*\)> is called only from tests' out.log | sort -u | tr '\n' ' ')" \
+if [ "$(grep -oE 'catalog\.Voucher[$A-Za-z]*\.\w+\([^)]*\)> is called only from tests' out.log | LC_ALL=C sort -u | tr '\n' ' ')" \
     = 'catalog.Voucher$VoucherBuilder.forget()> is called only from tests catalog.Voucher.shown()> is called only from tests ' ]
 then pass "UnusedCodeTests: a builder only tests use is allowed, a method added to it isn't"
 else fail "UnusedCodeTests: a builder's methods were not told from others"; grep "only from tests" out.log || tail -40 out.log; fi
@@ -3570,7 +3592,10 @@ printf 'payments.mode=${PAYMENTS_MODE:fake}\n' > src/main/resources/application-
 printf 'ledger.mode=${LEDGER_MODE:fake}\n' >> src/test/resources/application.properties
 printf 'mail:\n  mode: smtp\n---\nspring:\n  config:\n    activate:\n      on-profile: local\nmail:\n  mode: ${MAIL_MODE:fake}\n' > src/main/resources/application.yml
 printf 'management.server.port=9090\nmanagement.endpoints.web.exposure.include=health,env\n' >> src/main/resources/application.properties
+# A java.util.Properties key takes any entry, like Hikari's data-source-properties for the JDBC driver.
+printf 'management.endpoints.jmx.static-names.team=shop\n' >> src/main/resources/application.properties
 expect_passes test -Dtest=ConfigurationKeysTests -Dsurefire.failIfNoSpecifiedTests=false -- \
+  "ConfigurationKeysTests: an entry of a Properties key is allowed" 'static-names.team is defined by no dependency' \
   "ConfigurationKeysTests: a stand-in default in a local profile is allowed" 'payments.mode falls back' \
   "ConfigurationKeysTests: a stand-in default in the tests' own config is allowed" 'ledger.mode falls back' \
   "ConfigurationKeysTests: a stand-in default in a document for a local profile is allowed" 'mail.mode falls back' \
@@ -3810,9 +3835,9 @@ if (
   perl -0pi -e 's|(    // Optional: gen)|    public static ProductCode generate() {\n        return new ProductCode("P-1");\n    }\n\n$1|' $j/products/domain/vo/ProductCode.java
   printf 'package com.acme.shop.products.domain.vo;\n\nimport jakarta.persistence.Embeddable;\n\n@Embeddable\npublic record ProductDetails(String name, String description) {}\n' > $j/products/domain/vo/ProductDetails.java
   printf 'package com.acme.shop.products.domain;\n\nenum ProductStatus { DRAFT, ACTIVE, INACTIVE }\n' > $j/products/domain/ProductStatus.java
-  for name in DomainException ResourceNotFoundException; do
-    printf 'package com.acme.shop.shared;\n\npublic class %s extends RuntimeException {\n    public %s(String message) {\n        super(message);\n    }\n}\n' $name $name > $j/shared/$name.java
-  done
+  printf 'package com.acme.shop.shared;\n\npublic class ResourceNotFoundException extends RuntimeException {\n    public ResourceNotFoundException(String message) {\n        super(message);\n    }\n}\n' > $j/shared/ResourceNotFoundException.java
+  # The shape exception-handler.java's comment gives DomainException, with the code the handler returns.
+  printf 'package com.acme.shop.shared;\n\npublic class DomainException extends RuntimeException {\n    private final String code;\n\n    public DomainException(String code, String message) {\n        super(message);\n        this.code = code;\n    }\n\n    public String getCode() {\n        return code;\n    }\n}\n' > $j/shared/DomainException.java
   python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" && ./mvnw -B -q test-compile
 ) > out.log 2>&1; then pass "the new-project templates and the harness's tests compile with no warning"
 else fail "the new-project templates or the harness's tests compile with a warning"; tail -40 out.log; fi

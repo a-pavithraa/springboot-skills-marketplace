@@ -113,9 +113,39 @@ def check_boot_version(build_text: str, report: Report):
         print(f"OK   Spring Boot {version}")
 
 
+def pom_dependencies(root: Path) -> list[str]:
+    """The pom's own dependencies, without managed versions, inactive profiles or exclusions, as the team harness reads it."""
+    pom = root / "pom.xml"
+    text = re.sub(r"<!--.*?-->|<dependencyManagement>.*?</dependencyManagement>|<profiles>.*?</profiles>|"
+                  r"<exclusions>.*?</exclusions>", "", read(pom), flags=re.S) if pom.exists() else ""
+    return re.findall(r"<dependency>.*?</dependency>", text, re.S)
+
+
+def declares(dependency: str, group: str, artifact: str) -> bool:
+    return bool(re.search(rf"<groupId>\s*{re.escape(group)}\s*</groupId>", dependency)
+                and re.search(rf"<artifactId>\s*{artifact}\s*</artifactId>", dependency))
+
+
+# The Spring Modulith artifacts whose compile or runtime dependencies reach ArchUnit, from their POMs (2.0 to 2.2).
+BRINGS_ARCHUNIT = r"spring-modulith-(?:core|runtime|actuator|observability-core|docs|test|starter-[\w-]+)"
+
+
+def runs_modulith(dependencies: list[str]) -> bool:
+    """Spring Modulith outside the tests, whose core needs ArchUnit at runtime and brings it to the tests too."""
+    return any(declares(dependency, "org.springframework.modulith", BRINGS_ARCHUNIT)
+               and not re.search(r"<scope>\s*test\s*</scope>", dependency) for dependency in dependencies)
+
+
 def check_architecture_test(root: Path, build_text: str, report: Report):
-    # Taikai brings ArchUnit, so a project that uses it counts.
-    has_dependency = re.search(r"com\.tngtech\.archunit|com\.enofex", build_text) is not None
+    dependencies = pom_dependencies(root)
+    modulith = runs_modulith(dependencies)
+    # Taikai brings ArchUnit, so a project that uses it counts; so does Spring Modulith in the application.
+    has_dependency = modulith or re.search(r"com\.tngtech\.archunit|com\.enofex", build_text) is not None
+    if modulith and any(declares(dependency, "com.tngtech.archunit", "archunit")
+                        and re.search(r"<scope>\s*test\s*</scope>", dependency) for dependency in dependencies):
+        report.fail("pom.xml declares com.tngtech.archunit at test scope beside Spring Modulith, whose core needs it "
+                    "at runtime: Maven's nearest declaration wins and leaves ArchUnit out of the packaged jar, which "
+                    "then fails to start. Remove the declaration: Spring Modulith brings ArchUnit to the tests.")
     tests = [p for p in project_files(root / "src" / "test", "*.java")
              if re.search(r"com\.tngtech\.archunit|com\.enofex\.taikai", read(p))] \
         if (root / "src" / "test").is_dir() else []
