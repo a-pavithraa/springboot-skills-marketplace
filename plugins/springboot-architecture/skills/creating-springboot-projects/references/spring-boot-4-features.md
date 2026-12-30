@@ -30,36 +30,30 @@ Spring Boot 4 (built on Spring Framework 7; Java 17 minimum) includes six major 
 
 **Template:** `resttestclient-test.java`
 
-**Basic Usage:**
+**Basic Usage** (the template puts these annotations on the shared `@IntegrationTest`):
 ```java
 @SpringBootTest(webEnvironment = RANDOM_PORT)
+@AutoConfigureRestTestClient
 class ProductControllerTest {
     @Autowired
-    private WebApplicationContext context;
-
-    private RestTestClient client;
-
-    @BeforeEach
-    void setup() {
-        client = RestTestClient.bindToApplicationContext(context)
-                .apiVersionInserter(ApiVersionInserter.useHeader("X-API-Version"))
-                .build();
-    }
+    RestTestClient client;
 
     @Test
     void shouldGetProduct() {
         ProductVM product = client.get()
-                .uri("/api/products/{id}", "PRD-001")
+                .uri("/api/products/{code}", "P-1")
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody(ProductVM.class)
                 .returnResult()
                 .getResponseBody();
 
-        assertThat(product.id()).isEqualTo("PRD-001");
+        assertThat(product.code()).isEqualTo("P-1");
     }
 }
 ```
+
+A client you build yourself, such as `RestTestClient.bindToApplicationContext(context)`, takes an `ApiVersionInserter` for a versioned API.
 
 **Key Methods:**
 - `.get()`, `.post()`, `.patch()`, `.delete()` - HTTP methods

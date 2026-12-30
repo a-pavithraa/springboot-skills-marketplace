@@ -84,22 +84,21 @@ class {{NAME}}Controller {
 // REQUEST/RESPONSE DTOs
 // ============================================================
 
-// public record Create{{NAME}}Request(
-//     @Valid {{NAME}}Details details
-// ) {}
+// package {{PACKAGE}}.{{MODULE}}.rest;
+//
+// import {{PACKAGE}}.{{MODULE}}.domain.vo.{{NAME}}Details;
+// import jakarta.validation.Valid;
+// import jakarta.validation.constraints.NotNull;
+//
+// public record Create{{NAME}}Request(@NotNull @Valid {{NAME}}Details details) {}
 
+// package {{PACKAGE}}.{{MODULE}}.rest;
+//
 // public record Create{{NAME}}Response(String code) {}
 
 // ============================================================
 // SPRING CONVERTER - For @PathVariable binding
 // ============================================================
 
-// package {{PACKAGE}}.{{MODULE}}.rest.converters;
-//
-// @Component
-// public class StringTo{{NAME}}CodeConverter implements Converter<String, {{NAME}}Code> {
-//     @Override
-//     public {{NAME}}Code convert(String source) {
-//         return {{NAME}}Code.of(source);
-//     }
-// }
+// The {{NAME}}Code path variables need a Converter<String, {{NAME}}Code>: spring-converter.java, with {{NAME}}Code as
+// its {{NAME}}.
