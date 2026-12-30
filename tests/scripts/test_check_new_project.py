@@ -133,6 +133,14 @@ class Checks(CheckNewProjectTestCase):
                 self.write("pom.xml", text)
                 result = self.check()
                 self.assertEqual(result.returncode, 0, result.stdout)
+        # The harness adds test-scoped ArchUnit beside a starter that excludes it, and the checker takes its output.
+        excluded = pom(dependencies=modulith.replace("</artifactId>", "</artifactId>\n              <exclusions><exclusion>"
+                                                     "<groupId>com.tngtech.archunit</groupId><artifactId>archunit"
+                                                     "</artifactId></exclusion></exclusions>", 1))
+        self.assertIn("<exclusions>", excluded)
+        self.write("pom.xml", excluded)
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
         spaced = pom(dependencies=modulith).replace("<groupId>com.tngtech.archunit</groupId>",
                                                     "<groupId>\n  com.tngtech.archunit\n</groupId>")
         self.write("pom.xml", spaced)

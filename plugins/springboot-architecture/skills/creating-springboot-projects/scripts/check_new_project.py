@@ -114,16 +114,21 @@ def check_boot_version(build_text: str, report: Report):
 
 
 def pom_dependencies(root: Path) -> list[str]:
-    """The pom's own dependencies, without managed versions, inactive profiles or exclusions, as the team harness reads it."""
+    """The pom's own dependencies, without managed versions or inactive profiles, as the team harness reads it."""
     pom = root / "pom.xml"
-    text = re.sub(r"<!--.*?-->|<dependencyManagement>.*?</dependencyManagement>|<profiles>.*?</profiles>|"
-                  r"<exclusions>.*?</exclusions>", "", read(pom), flags=re.S) if pom.exists() else ""
+    text = re.sub(r"<!--.*?-->|<dependencyManagement>.*?</dependencyManagement>|<profiles>.*?</profiles>", "",
+                  read(pom), flags=re.S) if pom.exists() else ""
     return re.findall(r"<dependency>.*?</dependency>", text, re.S)
 
 
+EXCLUSIONS = re.compile(r"<exclusions>.*?</exclusions>", re.S)
+
+
 def declares(dependency: str, group: str, artifact: str) -> bool:
-    return bool(re.search(rf"<groupId>\s*{re.escape(group)}\s*</groupId>", dependency)
-                and re.search(rf"<artifactId>\s*{artifact}\s*</artifactId>", dependency))
+    """Whether the dependency is group:artifact; its exclusions name other artifacts and don't count."""
+    own = EXCLUSIONS.sub("", dependency)
+    return bool(re.search(rf"<groupId>\s*{re.escape(group)}\s*</groupId>", own)
+                and re.search(rf"<artifactId>\s*{artifact}\s*</artifactId>", own))
 
 
 # The Spring Modulith artifacts whose compile or runtime dependencies reach ArchUnit, from their POMs (2.0 to 2.2).
@@ -131,8 +136,10 @@ BRINGS_ARCHUNIT = r"spring-modulith-(?:core|runtime|actuator|observability-core|
 
 
 def runs_modulith(dependencies: list[str]) -> bool:
-    """Spring Modulith outside the tests, whose core needs ArchUnit at runtime and brings it to the tests too."""
+    """Spring Modulith outside the tests, whose core needs ArchUnit at runtime and brings it to the tests too, unless
+    the dependency excludes it."""
     return any(declares(dependency, "org.springframework.modulith", BRINGS_ARCHUNIT)
+               and not re.search(r"<artifactId>\s*archunit\s*</artifactId>", dependency)
                and not re.search(r"<scope>\s*test\s*</scope>", dependency) for dependency in dependencies)
 
 
