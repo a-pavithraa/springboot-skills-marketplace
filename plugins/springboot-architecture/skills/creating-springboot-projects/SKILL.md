@@ -29,7 +29,7 @@ Collect the project constraints first:
 4. Type-safety needs: basic validation or strong value-object-heavy modeling.
 5. Bounded contexts: single domain or multiple feature areas.
 6. Persistence and infrastructure needs: database choice, migration tool, local development setup.
-7. Whether agents should check what the running app did (traces, logs, metrics, a local Grafana stack). This decides `--observability` in Step 6.
+7. Whether agents should check what the running app did (traces, logs, metrics, a local Grafana stack). This decides `--observability` in Step 4.
 
 ### Step 2: Choose the architecture
 
@@ -68,7 +68,7 @@ Optional dependencies based on architecture or features:
 
 - Spring Modulith for modular monolith or tomato designs. When modules talk through events, check that the pom has an event publication registry (`spring-modulith-starter-jdbc` with a Flyway-managed table): without one an event is lost if the app stops before the listener finishes. Then follow "Event publication in production" in `../code-reviewer/references/architecture-patterns.md`
 - `spring-boot-starter-restclient` with the first outbound HTTP call: Boot 4 configures `RestClient.Builder` and `spring.http.clients.*` only with it
-- ArchUnit rules (`CodeRulesTests`, Step 6) for every project
+- ArchUnit rules (`CodeRulesTests`, Step 4) for every project
 - Additional Spring Boot 4 features only when the use case needs them
 
 Read `references/spring-boot-4-features.md` before selecting:
@@ -101,7 +101,25 @@ Use `type=gradle-project` or `gradle-project-kotlin` for Gradle.
 
 Then add the `git-commit-id` plugin from `assets/pom-additions.xml`, so `/actuator/info` shows the commit the running app was built from. An agent compares it with `git rev-parse HEAD` to know it is testing the build it just made.
 
-### Step 4: Apply the matching assets
+### Step 4: Add the build rules
+
+Install them before you write code, so each part is checked as it is added and `add-module` is there to read when you design the modules.
+
+Maven projects get the shared agent setup from the `spring-boot-team-harness` skill: `AGENTS.md`, null checks at compile (`--nullaway all`), project skills, the `./mvnw verify` gates, and a CI workflow. Its `CodeRulesTests` is the project's architecture test: ArchUnit rules for proxied methods called from their own class, controllers that start transactions, use repositories or expose entities, `@Retryable` that nothing switches on, `@Autowired` fields, `System.out`, Jackson 2 and disabled tests. `BuildSetupTests` checks the pom and properties. Pass `--modules` unless the project is `layered` or `ddd-hexagonal`, whose subpackages are layers, not modules:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/../spring-boot-team-harness/scripts/apply_harness.py" /path/to/project --nullaway all [--modules] [--observability]
+```
+
+`${CLAUDE_SKILL_DIR}` is this skill's folder. Codex doesn't set it, so there use the folder this `SKILL.md` is in.
+
+Pass `--observability` as well when the user said yes to item 7 of Step 1; a new project has no behaviour to preserve. See `docs/observability.md` in the generated project.
+
+Then run `./mvnw spotless:apply` and `./mvnw verify`. From here on, run both after each module or feature you add, and fix what they report before you go on.
+
+On a Gradle project, the harness puts the same gates in `gradle/harness.gradle` and applies it from the build file; then run `./gradlew spotlessApply` and `./gradlew build`.
+
+### Step 5: Apply the matching assets
 
 Use the bundled templates from `assets/` and replace placeholders only after the package and module names are settled.
 
@@ -142,40 +160,34 @@ Boot 4 and modularity templates:
 - `assets/api-versioning-config.java`
 - `assets/resttestclient-test.java`
 - `assets/package-info-jspecify.java`
-- `assets/modularity-test.java`
+- `assets/modularity-test.java`: only to generate module diagrams. Leave out its `verify()` test, which the harness's `ModuleBoundariesTests` already covers
 - `assets/resilience-service.java`
 - `assets/pom-additions.xml`
-- `assets/testcontainers-test.java`: its tests carry `@IntegrationTest` and `@PersistenceTest`; copy them from `writing-springboot-tests` (`integration-test-annotation.java`, `persistence-test-annotation.java`)
+- `assets/testcontainers-test.java`: its tests carry `@IntegrationTest` and `@PersistenceTest`; where the harness didn't add them, copy them from `writing-springboot-tests` (`integration-test-annotation.java`, `persistence-test-annotation.java`)
 
-### Step 5: Fill in architecture-specific pieces
+### Step 6: Fill in architecture-specific pieces
 
-Read `references/architecture-guide.md` for package structure and apply the matching templates:
+Read `references/architecture-guide.md` for package structure. In a project installed with `--modules`, also follow steps 2 to 4 of `../spring-boot-team-harness/assets/project-skills/add-module/SKILL.md` for each module: what is public, when to call another module and when to use an event, and how to avoid a cycle. Then apply the matching templates:
 
 - `layered`: keep modules simple and avoid premature DDD abstractions
 - `package-by-module`: group by feature and keep shared code minimal
-- `modular-monolith`: add Modulith verification and explicit module APIs. If an event must survive a crash, add `spring-modulith-starter-jdbc` and create the `event_publication` table in a Flyway migration: the starter doesn't create it unless `spring.modulith.events.jdbc.schema-initialization.enabled=true`. Set `spring.modulith.events.completion-mode=delete` too, or the table keeps every completed event, and have failed events run again: by default nothing does. "Event publication in production" in `../code-reviewer/references/architecture-patterns.md` says how
+- `modular-monolith`: add explicit module APIs. If an event must survive a crash, add `spring-modulith-starter-jdbc` and create the `event_publication` table in a Flyway migration: the starter doesn't create it unless `spring.modulith.events.jdbc.schema-initialization.enabled=true`. Set `spring.modulith.events.completion-mode=delete` too, or the table keeps every completed event, and have failed events run again: by default nothing does. "Event publication in production" in `../code-reviewer/references/architecture-patterns.md` says how
 - `tomato`: add value objects and rich domain entities where they protect important invariants
-- `ddd-hexagonal`: separate application, domain, and infrastructure explicitly
+- `ddd-hexagonal`: separate application, domain, and infrastructure explicitly, and add the `onionArchitecture()` test from `assets/pom-additions.xml`
 
-### Step 6: Add the build rules
+### Step 7: Finish the agent setup
 
-Maven projects get the shared agent setup from the `spring-boot-team-harness` skill: `AGENTS.md`, `.claude/settings.json` with its hooks (`--guardrails`), null checks at compile (`--nullaway all`), project skills, the `./mvnw verify` gates, and a CI workflow. Its `CodeRulesTests` is the project's architecture test: ArchUnit rules for proxied methods called from their own class, controllers that start transactions, use repositories or expose entities, `@Retryable` that nothing switches on, `@Autowired` fields, `System.out`, Jackson 2 and disabled tests. `BuildSetupTests` checks the pom and properties. Pass `--modules` unless the project is `layered` or `ddd-hexagonal`, whose subpackages are layers, not modules:
+Once the modules have settled, add the hooks:
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/../spring-boot-team-harness/scripts/apply_harness.py" /path/to/project --nullaway all --guardrails [--modules] [--observability]
+python3 "${CLAUDE_SKILL_DIR}/../spring-boot-team-harness/scripts/apply_harness.py" /path/to/project --guardrails
 ```
 
-`${CLAUDE_SKILL_DIR}` is this skill's folder. Codex doesn't set it, so there use the folder this `SKILL.md` is in.
+It keeps the choices of Step 4. The hooks come last because they refuse an edit to a module's `package-info.java` once it declares the module's dependencies.
 
-Pass `--observability` as well when the user said yes to item 7 of Step 1; a new project has no behaviour to preserve. See `docs/observability.md` in the generated project.
+Then draft the `Modules`, `Run and test` and `Team conventions` sections of `AGENTS.md` from the code, as the harness skill's step 4 describes, and go through them with the user.
 
-Then run `./mvnw spotless:apply` and `./mvnw verify`. Then draft the `Modules`, `Run and test` and `Team conventions` sections of `AGENTS.md` from the code, as the harness skill's step 4 describes, and go through them with the user.
-
-On a Gradle project, the harness puts the same gates in `gradle/harness.gradle` and applies it from the build file; then run `./gradlew spotlessApply` and `./gradlew build`.
-
-For `ddd-hexagonal`, also add the `onionArchitecture()` test from `assets/pom-additions.xml`.
-
-### Step 7: Check the project
+### Step 8: Check the project
 
 Fix every `FAIL` before you hand the project over:
 
@@ -185,7 +197,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/check_new_project.py" /path/to/project
 
 It fails on unresolved `{{PLACEHOLDER}}` tokens, a Spring Boot version before 4.x, a missing ArchUnit test or dependency, and Boot 3 starter or Testcontainers 1 names. It warns on an older 4.x line and on H2. Then run the build (`./mvnw verify` or `./gradlew build`).
 
-### Step 8: Hand off specialized concerns when needed
+### Step 9: Hand off specialized concerns when needed
 
 - Use `springboot-migration` for upgrades of existing applications rather than new-project setup.
 - Use `writing-springboot-tests` for tests at the service's edges (HTTP clients, messaging, published events): it has verified Boot 4 templates and the traps that make such tests pass without proving anything.
@@ -198,7 +210,7 @@ It fails on unresolved `{{PLACEHOLDER}}` tokens, a Spring Boot version before 4.
 
 ## Available script
 
-- `scripts/check_new_project.py`: checks the finished project against this skill (Step 7). Exit 1 means at least one failure.
+- `scripts/check_new_project.py`: checks the finished project against this skill (Step 8). Exit 1 means at least one failure.
 
 ## Output format
 

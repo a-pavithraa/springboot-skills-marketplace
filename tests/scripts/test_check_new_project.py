@@ -177,6 +177,22 @@ class PlaceholderSet(unittest.TestCase):
         checked = re.search(r"PLACEHOLDER_RE = re\.compile\(r\"\\\{\\\{\(([^)]*)\)", SCRIPT.read_text()).group(1)
         self.assertEqual(set(checked.split("|")), used)
 
+    def test_the_harness_goes_in_before_the_code_and_its_hooks_after(self):
+        """The modules were designed before add-module was there to read. The guard hook refuses a second edit to a
+        module's package-info.java, so it waits until the modules have settled."""
+        steps = re.split(r"^### Step \d+: ", (SKILL / "SKILL.md").read_text(encoding="utf-8"), flags=re.M)[1:]
+        titles = [step.splitlines()[0] for step in steps]
+        installs = [i for i, step in enumerate(steps) if re.search(r"apply_harness\.py\" /path", step)]
+        self.assertEqual(len(installs), 2, titles)
+        first, last = installs
+        self.assertLess(first, titles.index("Apply the matching assets"))
+        self.assertGreater(last, titles.index("Fill in architecture-specific pieces"))
+        commands = [re.search(r"^python3 .*apply_harness\.py.*$", steps[i], re.M).group() for i in installs]
+        self.assertEqual(["--guardrails" in command for command in commands], [False, True])
+        guide = "../spring-boot-team-harness/assets/project-skills/add-module/SKILL.md"
+        self.assertIn(guide, steps[titles.index("Fill in architecture-specific pieces")])
+        self.assertTrue((SKILL / guide).is_file())
+
     def test_whoever_adds_the_event_registry_reads_that_it_keeps_completed_events(self):
         """The harness's BuildSetupTests warns about a new project without the setting."""
         for path in (SKILL / "SKILL.md", SKILL / "assets/pom-additions.xml"):

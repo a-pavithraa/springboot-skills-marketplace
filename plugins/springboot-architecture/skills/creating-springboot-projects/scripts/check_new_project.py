@@ -7,7 +7,7 @@ so the result doesn't depend on what the agent remembered to do:
 
 - no unresolved {{PLACEHOLDER}} from the templates in assets/
 - Spring Boot on the current 4.x line
-- an ArchUnit architecture test (Step 6) and its test dependency
+- an ArchUnit architecture test (Step 4) and its test dependency
 - no in-memory H2 in place of Testcontainers
 - Boot 4 starter and Testcontainers 2 names, via the springboot-migration
   scanner when it is installed next to this skill
@@ -120,7 +120,7 @@ def check_architecture_test(root: Path, build_text: str, report: Report):
              if re.search(r"com\.tngtech\.archunit|com\.enofex\.taikai", read(p))] \
         if (root / "src" / "test").is_dir() else []
     if not tests:
-        report.fail("No ArchUnit architecture test in src/test. Apply the team harness (Step 6 of SKILL.md).")
+        report.fail("No ArchUnit architecture test in src/test. Apply the team harness (Step 4 of SKILL.md).")
     elif not has_dependency:
         report.fail("An ArchUnit test exists, but the build file has no com.tngtech.archunit test dependency.")
     else:
