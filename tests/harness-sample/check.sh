@@ -1702,9 +1702,27 @@ class Images {
     @org.jspecify.annotations.Nullable S3Client s3;
 }
 JAVA
-# Healthy code the design rules must not touch: two entities in a persistence package that refer to each other and to an
-# embeddable there, an
+# A value object in domain that knows a web type.
+mkdir -p "$d/domain"
+printf 'package com.acme.shop.orders.domain;\n\npublic record Rejection(org.springframework.http.HttpStatus status) {}\n' > "$d/domain/Rejection.java"
+# Healthy code the design rules must not touch: a service that sits in domain, where creating-springboot-projects puts it;
+# two entities in a persistence package that refer to each other and to an embeddable there, an
 # @Async listener on a Spring lifecycle event, and a virtual-thread executor for one fan-out.
+cat > "$d/domain/Carts.java" <<'JAVA'
+package com.acme.shop.orders.domain;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@Transactional
+public class Carts {
+    @Transactional(readOnly = true)
+    public int size(String id) {
+        return id.length();
+    }
+}
+JAVA
 mkdir -p "$d/persistence"
 cat > "$d/persistence/OrderRow.java" <<'JAVA'
 package com.acme.shop.orders.persistence;
@@ -1842,11 +1860,12 @@ for case in "Quote.<init>(" \
     "Quote.onAnyPlaced()> is not annotated with @TransactionalEventListener" \
     "Executors.newFixedThreadPool" "Quote.price(int, int, int, int, int, int, int, int)> takes 8 parameters" "takes 8 collaborators" \
     "Field <com.acme.shop.orders.model.Order.totals> has type <com.acme.shop.orders.service.Totals>" \
+    "Field <com.acme.shop.orders.domain.Rejection.status> has type <org.springframework.http.HttpStatus>" \
     "Field <com.acme.shop.orders.repository.OrderRows.controller> has type <com.acme.shop.orders.controller.OrderController>" \
     "Class <com.acme.shop.catalog.Images> uses software.amazon.awssdk.services.s3" "Class <com.acme.shop.orders.Quote> uses software.amazon.awssdk.services.s3"; do
   if grep -qF "$case" out.log; then pass "DesignRulesTests: $case"; else fail "DesignRulesTests: no violation for $case"; fi
 done
-for healthy in "persistence.OrderRow" "persistence.LineRow" "orders.Warmup"; do
+for healthy in "persistence.OrderRow" "persistence.LineRow" "orders.Warmup" "domain.Carts"; do
   if grep -E '^(Method|Field|Class|Constructor) <' out.log | grep -qF "$healthy"; then fail "DesignRulesTests: $healthy was reported"; else pass "DesignRulesTests: $healthy passes"; fi
 done
 for case in "Module 'billing' is OPEN but depends on module 'orders'" "Module 'billing' is OPEN but holds a controller (InvoiceController)" \
@@ -1915,6 +1934,39 @@ public class OrderFacade {
 
     public BigDecimal total(String sku, int quantity) {
         return orders.total(sku, quantity);
+    }
+}
+JAVA
+# A module's public class in front of a service the other modules can't reach.
+mkdir -p src/main/java/com/acme/shop/shipping/domain
+cat > src/main/java/com/acme/shop/shipping/domain/Routes.java <<'JAVA'
+package com.acme.shop.shipping.domain;
+
+import org.springframework.stereotype.Service;
+
+@Service
+public class Routes {
+    public int days(String country) {
+        return country.equals("IN") ? 2 : 7;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/shipping/ShippingAPI.java <<'JAVA'
+package com.acme.shop.shipping;
+
+import com.acme.shop.shipping.domain.Routes;
+import org.springframework.stereotype.Service;
+
+@Service
+public class ShippingAPI {
+    private final Routes routes;
+
+    ShippingAPI(Routes routes) {
+        this.routes = routes;
+    }
+
+    public int days(String country) {
+        return routes.days(country);
     }
 }
 JAVA
@@ -2024,7 +2076,7 @@ for case in "HygieneTests.sleepsForTheWork()> calls method <java.lang.Thread.sle
     "Class <com.acme.shop.orders.OrderFacade> passes every call on to its field orders: total"; do
   if grep -qF "$case" out.log; then pass "hygiene: $case"; else fail "hygiene: no violation for $case"; fi
 done
-for healthy in "HygieneTests.awaitUntil" "HygieneTests.catalog" "AccountController.me" "AccountController.mine" "OrderPrices" "Discounts"; do
+for healthy in "HygieneTests.awaitUntil" "HygieneTests.catalog" "AccountController.me" "AccountController.mine" "OrderPrices" "Discounts" "ShippingAPI"; do
   if grep -E '^(Method|Field|Class|Constructor) <|^[A-Z][a-z]+ <' out.log | grep -qF "$healthy"; then fail "hygiene: $healthy was reported"; else pass "hygiene: $healthy passes"; fi
 done
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi

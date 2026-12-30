@@ -89,11 +89,12 @@ class DesignRulesTests {
 
     /**
      * The domain types the rule checks. A JPA entity in an adapter's package, as in infra.persistence.entity, is the
-     * adapter's own row type: the domain is elsewhere. Other domain types may still use one, so DOMAIN keeps it.
+     * adapter's own row type: the domain is elsewhere. Other domain types may still use one, so DOMAIN keeps it. A
+     * bean in a domain package is a service: in a module laid out as domain and rest, that is where services live.
      */
     private static final DescribedPredicate<JavaClass> CHECKED_DOMAIN = DescribedPredicate.describe(
             "are domain types", // names the rule's record, so it stays as it was
-            type -> DOMAIN.test(type) && (inLayer(type, "domain")
+            type -> DOMAIN.test(type) && !type.isMetaAnnotatedWith(COMPONENT) && (inLayer(type, "domain")
                     || !inLayer(type, "persistence", "infrastructure", "infra", "adapter")));
 
     private static final List<String> OUTER_LAYERS = List.of("controller", "web", "rest", "service", "application",
@@ -295,7 +296,8 @@ class DesignRulesTests {
                     JavaFieldAccess read = reads.iterator().next();
                     JavaClass target = calls.iterator().next().getTargetOwner();
                     if (!read.getTargetOwner().equals(javaClass)
-                            || !read.getTarget().getRawType().isAssignableTo(target.getName())) {
+                            || !read.getTarget().getRawType().isAssignableTo(target.getName())
+                            || isTheModulesWayIn(javaClass, target)) {
                         return;
                     }
                     delegates.add(read.getTarget().getName());
@@ -307,6 +309,13 @@ class DesignRulesTests {
                 }
             }
         };
+    }
+
+    /** Whether the bean sits at the root of its module and the collaborator below it, where other modules can't call it. */
+    private static boolean isTheModulesWayIn(JavaClass bean, JavaClass collaborator) {
+        String module = bean.getPackageName();
+        return module.equals(BASE_PACKAGE + "." + HarnessSupport.moduleOf(bean))
+                && collaborator.getPackageName().startsWith(module + ".");
     }
 
     /** The base package or one below it; com.acme.shopping is not under com.acme.shop. */

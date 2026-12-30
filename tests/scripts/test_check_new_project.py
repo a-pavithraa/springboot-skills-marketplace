@@ -182,6 +182,15 @@ class PlaceholderSet(unittest.TestCase):
         for path in (SKILL / "SKILL.md", SKILL / "assets/pom-additions.xml"):
             self.assertIn("spring.modulith.events.completion-mode=delete", path.read_text(encoding="utf-8"), path.name)
 
+    def test_the_templates_name_the_modulith_version_the_harness_installs(self):
+        """2.1.0 stayed in both templates after Boot 4.2 and the harness had moved to 2.2."""
+        properties = SKILL.parent / "spring-boot-team-harness/assets/pom/properties.xml"
+        version = re.search(r"<spring-modulith.version>([^<]+)<", properties.read_text(encoding="utf-8")).group(1)
+        for name in ("pom-additions.xml", "modularity-test.java"):
+            text = (SKILL / "assets" / name).read_text(encoding="utf-8")
+            named = re.findall(r"spring-modulith-bom</artifactId>\s*(?://\s*)?<version>([^<]+)<", text)
+            self.assertEqual(named, [version], name)
+
     def test_whoever_adds_a_listener_reads_that_nothing_reruns_a_failed_event(self):
         """assess.py reports failed-events-never-retried, so what it asks for is said before the code is written."""
         skills = SKILL.parent
