@@ -58,7 +58,7 @@ Baseline dependencies for most projects:
 
 - Spring Web MVC
 - Validation
-- Spring Data JPA if persistence is required
+- Spring Data JPA if persistence is required. Then set `spring.jpa.open-in-view=false`, so no query runs while the response is written, and `spring.jpa.properties.hibernate.query.fail_on_pagination_over_collection_fetch=true`, so a paged query that would load every row fails
 - Flyway or Liquibase
 - database driver
 - Spring Boot Actuator
