@@ -5,7 +5,8 @@ own text rather than a copy of it.
 
 Each KEY=VALUE replaces {{KEY}}. Every top-level type of the template goes to a file of its own, in the package the
 template declares, with the template's imports. A commented block that starts with `// package ...;` is a file of its
-own too: it is uncommented and written to that package. Other commented blocks are examples and stay out.
+own too: it is uncommented and written to that package, its package line as the template has it. Other commented
+blocks are examples and stay out. A type with no closing brace at column 0 fails, rather than be left out.
 """
 import re
 import sys
@@ -39,10 +40,12 @@ def materialize(template: str, root: Path) -> list[Path]:
         if start is not None and (line.startswith("}") or (TYPE.match(line) and line.rstrip().endswith("{}"))):
             written.append(write(root, package, header, lines[start:i + 1]))
             start = None
+    if start is not None:
+        sys.exit(f"line {start + 1}: no closing brace at column 0 for {''.join(lines[start:start + 3]).strip()}")
     # Commented files: a run of // lines whose first line names a package.
     i = 0
     while i < len(lines):
-        match = re.match(r"^// package ([\w.]+);", lines[i])
+        match = re.match(r"^// package ([\w.]+)", lines[i])
         if not match:
             i += 1
             continue
@@ -51,9 +54,8 @@ def materialize(template: str, root: Path) -> list[Path]:
             block.append(re.sub(r"^// ?", "", lines[i]))
             i += 1
         imports = [line for line in block if line.startswith("import ")]
-        body = [line for line in block if not line.startswith(("package ", "import "))]
-        written.append(write(root, match[1], [f"package {match[1]};\n"] + (["\n"] + imports if imports else []),
-                             body))
+        body = [line for line in block[1:] if not line.startswith("import ")]
+        written.append(write(root, match[1], block[:1] + (["\n"] + imports if imports else []), body))
     return written
 
 

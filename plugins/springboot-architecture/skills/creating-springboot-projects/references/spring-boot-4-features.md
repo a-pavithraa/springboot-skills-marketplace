@@ -53,7 +53,7 @@ class ProductControllerTest {
 }
 ```
 
-A client you build yourself, such as `RestTestClient.bindToApplicationContext(context)`, takes an `ApiVersionInserter` for a versioned API.
+For a versioned API, give the client an `ApiVersionInserter`: the auto-configured client has none, and `.apiVersion("2.0")` on a request then throws `IllegalStateException`. A `RestTestClientBuilderCustomizer` bean in the test configuration can call `builder.apiVersionInserter(ApiVersionInserter.useHeader("X-API-Version"))`.
 
 **Key Methods:**
 - `.get()`, `.post()`, `.patch()`, `.delete()` - HTTP methods

@@ -21,7 +21,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * code, not on counts.
  *
  * For the controller's own logic without the database, see writing-springboot-tests: webmvc-slice-test.java.
- * For a versioned API (api-versioning-config.java), send the version with .apiVersion("1.0") on the request.
+ * For a versioned API (api-versioning-config.java), the injected client needs an ApiVersionInserter first: Boot's
+ * auto-configured one has none, and .apiVersion("1.0") on a request then throws IllegalStateException. Declare a
+ * RestTestClientBuilderCustomizer bean in the test configuration that calls
+ * builder.apiVersionInserter(ApiVersionInserter.useHeader("X-API-Version")), the header the server reads.
  */
 @IntegrationTest
 class {{NAME}}ControllerIntegrationTest {
