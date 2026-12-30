@@ -88,7 +88,7 @@ public class TSIDUtil {
 <!-- ============================================================ -->
 <!-- ArchUnit - architecture tests for every style                -->
 <!-- ============================================================ -->
-<!-- The rules are the team harness's CodeRulesTests (Step 6 of SKILL.md). apply_harness.py adds this
+<!-- The rules are the team harness's CodeRulesTests (Step 4 of SKILL.md). apply_harness.py adds this
      dependency to Maven projects; add it by hand only for Gradle or the onion rule below. -->
 <dependency>
     <groupId>com.tngtech.archunit</groupId>
