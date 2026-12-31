@@ -71,13 +71,13 @@ Optional dependencies based on architecture or features:
 - ArchUnit rules (`CodeRulesTests`, Step 4) for every project
 - Additional Spring Boot 4 features only when the use case needs them
 
-Read `references/spring-boot-4-features.md` before selecting:
+When the brief needs one of these, start from its template in `assets/`, which the repository's sample compiles, and read only that feature's section of `references/spring-boot-4-features.md`:
 
-- RestTestClient
-- HTTP Service Clients
-- API versioning
-- JSpecify null-safety
-- resilience features
+- RestTestClient: `resttestclient-test.java`; section 1
+- resilience (`@Retryable`, `@ConcurrencyLimit`): `resilience-service.java`; section 2
+- HTTP Service Clients: no template; section 3
+- API versioning: `api-versioning-config.java`; section 4
+- JSpecify null-safety: `package-info-jspecify.java`; section 6
 
 Download it from the Initializr API. Before you do, check the names, because Initializr returns HTTP 200 and silently rewrites a bad package (`1bad.pkg` becomes `_bad.pkg`, `class.demo` becomes `com.example.demo`):
 
@@ -167,7 +167,7 @@ Boot 4 and modularity templates:
 
 ### Step 6: Fill in architecture-specific pieces
 
-Read `references/architecture-guide.md` for package structure. In a project installed with `--modules`, also follow steps 2 to 4 of `../spring-boot-team-harness/assets/project-skills/add-module/SKILL.md` for each module: what is public, when to call another module and when to use an event, and how to avoid a cycle. Then apply the matching templates:
+For package structure, read the chosen pattern's part of "Package Structures" in `references/architecture-guide.md`. In a project installed with `--modules`, also follow steps 2 to 4 of `../spring-boot-team-harness/assets/project-skills/add-module/SKILL.md` for each module: what is public, when to call another module and when to use an event, and how to avoid a cycle. Then apply the matching templates:
 
 - `layered`: keep modules simple and avoid premature DDD abstractions
 - `package-by-module`: group by feature and keep shared code minimal

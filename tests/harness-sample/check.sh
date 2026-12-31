@@ -3843,6 +3843,13 @@ if (
   from_template repository Product - - products/domain/ProductRepository
   from_template value-object ProductId Long id products/domain/vo/ProductId
   from_template value-object ProductCode String code products/domain/vo/ProductCode
+  # The feature templates the creator starts a brief from, before it reads their section of spring-boot-4-features.md.
+  mkdir -p $j/products/service
+  from_template api-versioning-config Product - - config/ApiVersioningConfig
+  from_template package-info-jspecify Product - - products/package-info
+  from_template resilience-service Price - - products/service/PriceService
+  printf 'package com.acme.shop.products.service;\n\npublic record Price(String id, long cents) {}\n' > $j/products/service/Price.java
+  printf 'package com.acme.shop.products.service;\n\nimport java.util.Optional;\n\npublic interface PriceClient {\n    Optional<Price> getById(String id);\n}\n' > $j/products/service/PriceClient.java
   # What the templates leave to the project.
   perl -0pi -e 's|(    // Optional: gen)|    public static ProductId generate() {\n        return new ProductId(1L);\n    }\n\n$1|' $j/products/domain/vo/ProductId.java
   perl -0pi -e 's|(    // Optional: gen)|    public static ProductCode generate() {\n        return new ProductCode("P-1");\n    }\n\n$1|' $j/products/domain/vo/ProductCode.java
