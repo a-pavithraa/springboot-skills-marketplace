@@ -1846,8 +1846,10 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if older and version_key(older) < (1, 4):
         sys.exit(f"ERROR: the build uses Spring Modulith {older}, and the module boundary test needs 1.4 or later. Raise "
                  "spring-modulith-bom, or rerun with --no-modules.")
+    # The pack is installed when the harness wrote its doc, as the lock records, not when the team has a doc of that name.
+    wrote_pack = Path(os.path.relpath(project / "docs" / "observability.md", root)).as_posix() in changes.lock
     if observability is None:
-        observability = chosen.get("observability", (project / "docs" / "observability.md").exists())
+        observability = chosen.get("observability", wrote_pack)
     parallel = parallel_tests if parallel_tests is not None else chosen.get("parallel-tests", False)
     if parallel:
         check_parallel_keys(build_file)
@@ -1856,7 +1858,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                # False only where the JDK keeps NullAway out, not where nobody asked for it.
                                "nullaway": nullaway != "off" or not without_nullaway_why}
     # A rerun with --no-observability leaves an installed pack in place, so its dependencies and docs stay.
-    has_pack = observability or (project / "docs" / "observability.md").exists()
+    has_pack = observability or wrote_pack
     if gradle:
         nullaway = nullaway or gradle_nullaway_mode(script_path.read_text(encoding="utf-8")
                                                     if script_path.exists() else "")
