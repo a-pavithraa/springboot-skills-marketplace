@@ -13,7 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # macOS: the hooks run on developers' machines, whose BSD sed and awk differ from GNU's.
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.12"]
         include:
           # The oldest Python the README promises.
