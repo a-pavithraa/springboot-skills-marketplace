@@ -20,17 +20,16 @@ import org.springframework.transaction.annotation.Transactional;
 // ============================================================
 // WRITE SERVICE - Commands, state changes
 // ------------------------------------------------------------
-// NOTE: this bundle template shows two services in one file for
-// readability. Java only allows one `public` top-level type per
-// source file, so both services are package-private (no `public`
-// modifier) — same convention as controller.java / repository.java.
-// If you need them to be `public`, split each class into its own
-// .java file before applying.
+// NOTE: this bundle shows the feature's types in one file for
+// readability. Put each type in a file of its own: Java allows one
+// public top-level type per file. The services are public because
+// the controller, in the rest package, calls them. Each commented
+// block that starts with `// package` is a file of its own too.
 // ============================================================
 
 @Service
 @Transactional
-class {{NAME}}Service {
+public class {{NAME}}Service {
     private final {{NAME}}Repository repository;
     private final ApplicationEventPublisher eventPublisher;
 
@@ -72,7 +71,7 @@ class {{NAME}}Service {
 
 @Service
 @Transactional(readOnly = true)
-class {{NAME}}QueryService {
+public class {{NAME}}QueryService {
     private final {{NAME}}Repository repository;
     private final {{NAME}}Mapper mapper;
 
@@ -119,14 +118,32 @@ class {{NAME}}Mapper {
 // COMMAND - Input for write operations
 // ============================================================
 
-// public record Create{{NAME}}Cmd(
-//     {{NAME}}Details details
-// ) {}
+// package {{PACKAGE}}.{{MODULE}}.domain;
+//
+// import {{PACKAGE}}.{{MODULE}}.domain.vo.{{NAME}}Details;
+//
+// public record Create{{NAME}}Cmd({{NAME}}Details details) {}
+
+// ============================================================
+// EVENTS - Published by the write service, for other modules
+// ============================================================
+
+// package {{PACKAGE}}.{{MODULE}}.domain;
+//
+// public record {{NAME}}Created(String code, String name) {}
+
+// package {{PACKAGE}}.{{MODULE}}.domain;
+//
+// public record {{NAME}}Activated(String code) {}
 
 // ============================================================
 // VIEW MODEL - Output for read operations (primitives only)
 // ============================================================
 
+// package {{PACKAGE}}.{{MODULE}}.domain.models;
+//
+// import java.time.Instant;
+//
 // public record {{NAME}}VM(
 //     Long id,
 //     String code,

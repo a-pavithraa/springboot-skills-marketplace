@@ -3817,14 +3817,27 @@ git archive "$(git rev-list --max-parents=0 HEAD)" | tar -x -C "$fresh"
 if (
   cd "$fresh" && git init -q
   templates="$HARNESS/../../creating-springboot-projects/assets"
-  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>|; s|(<plugins>\n)|$1      <plugin>\n        <groupId>org.apache.maven.plugins</groupId>\n        <artifactId>maven-compiler-plugin</artifactId>\n        <configuration>\n          <showDeprecation>true</showDeprecation>\n          <failOnWarning>true</failOnWarning>\n        </configuration>\n      </plugin>\n|' pom.xml
+  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.testcontainers</groupId><artifactId>testcontainers-postgresql</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>|; s|(<plugins>\n)|$1      <plugin>\n        <groupId>org.apache.maven.plugins</groupId>\n        <artifactId>maven-compiler-plugin</artifactId>\n        <configuration>\n          <showDeprecation>true</showDeprecation>\n          <failOnWarning>true</failOnWarning>\n        </configuration>\n      </plugin>\n|' pom.xml
   grep -q showDeprecation pom.xml || exit 1  # set -e is off inside an if
   j=src/main/java/com/acme/shop && mkdir -p $j/config $j/shared $j/products/domain/vo
   from_template() {  # <template> <type name> <type> <field> <target>
     sed "s/{{PACKAGE}}/com.acme.shop/g; s/{{MODULE}}/products/g; s/{{NAME}}/$2/g; s/{{TYPE}}/$3/g; s/{{FIELD}}/$4/g; s/{{TABLE_NAME}}/products/g" \
       "$templates/$1.java" > "$j/$5.java"
   }
-  from_template exception-handler Product - - config/GlobalExceptionHandler
+  # A whole feature, written from the templates' own text: each type, and each commented `// package` block, a file.
+  for template in controller service-cqrs exception-handler; do
+    python3 "$HERE/materialize.py" "$templates/$template.java" src/main/java \
+      PACKAGE=com.acme.shop MODULE=products NAME=Product > /dev/null || exit 1
+  done
+  python3 "$HERE/materialize.py" "$templates/spring-converter.java" src/main/java \
+    PACKAGE=com.acme.shop MODULE=products NAME=ProductCode > /dev/null || exit 1
+  # Its HTTP test, with the shared test configuration it runs under.
+  python3 "$HERE/materialize.py" "$templates/resttestclient-test.java" src/test/java \
+    PACKAGE=com.acme.shop MODULE=products NAME=Product > /dev/null || exit 1
+  for template in integration-test-annotation testcontainers-configuration; do
+    python3 "$HERE/materialize.py" "$templates/../../writing-springboot-tests/assets/$template.java" src/test/java \
+      PACKAGE=com.acme.shop > /dev/null || exit 1
+  done
   from_template base-entity Product - - shared/BaseEntity
   from_template rich-entity Product - - products/domain/ProductEntity
   from_template repository Product - - products/domain/ProductRepository
@@ -3835,9 +3848,6 @@ if (
   perl -0pi -e 's|(    // Optional: gen)|    public static ProductCode generate() {\n        return new ProductCode("P-1");\n    }\n\n$1|' $j/products/domain/vo/ProductCode.java
   printf 'package com.acme.shop.products.domain.vo;\n\nimport jakarta.persistence.Embeddable;\n\n@Embeddable\npublic record ProductDetails(String name, String description) {}\n' > $j/products/domain/vo/ProductDetails.java
   printf 'package com.acme.shop.products.domain;\n\nenum ProductStatus { DRAFT, ACTIVE, INACTIVE }\n' > $j/products/domain/ProductStatus.java
-  printf 'package com.acme.shop.shared;\n\npublic class ResourceNotFoundException extends RuntimeException {\n    public ResourceNotFoundException(String message) {\n        super(message);\n    }\n}\n' > $j/shared/ResourceNotFoundException.java
-  # The shape exception-handler.java's comment gives DomainException, with the code the handler returns.
-  printf 'package com.acme.shop.shared;\n\npublic class DomainException extends RuntimeException {\n    private final String code;\n\n    public DomainException(String code, String message) {\n        super(message);\n        this.code = code;\n    }\n\n    public String getCode() {\n        return code;\n    }\n}\n' > $j/shared/DomainException.java
   python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" && ./mvnw -B -q test-compile
 ) > out.log 2>&1; then pass "the new-project templates and the harness's tests compile with no warning"
 else fail "the new-project templates or the harness's tests compile with a warning"; tail -40 out.log; fi
