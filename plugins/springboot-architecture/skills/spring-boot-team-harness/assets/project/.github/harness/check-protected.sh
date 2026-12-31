@@ -52,11 +52,14 @@ autodetection_on() {
 }
 
 # module_rules <commit> <package-info>: the @ApplicationModule annotation on one line, without whitespace. Other
-# annotations between it and the package line, such as @NullMarked, are left out.
+# annotations between it and the package line, such as @NullMarked, are left out. awk, not sed: macOS's sed has no
+# word boundary, and an empty result on both sides would let any change through.
 module_rules() {
   git show "$1:$2" 2> /dev/null \
-    | sed -n '/^[[:space:]]*@\(org\.springframework\.modulith\.\)\{0,1\}ApplicationModule\b/,/^[[:space:]]*package[[:space:]]/p' \
-    | sed '$d' | awk 'NR == 1 || !/^[[:space:]]*@/' | tr -d '[:space:]'
+    | awk '/^[[:space:]]*@(org\.springframework\.modulith\.)?ApplicationModule([^[:alnum:]_]|$)/ { on = 1 }
+           on && /^[[:space:]]*package[[:space:]]/ { exit }
+           on' \
+    | awk 'NR == 1 || !/^[[:space:]]*@/' | tr -d '[:space:]'
 }
 
 # hook_entries <commit> <file>: each registration of a .claude/hooks/ script, one per line: event, matcher, command.
