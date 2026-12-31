@@ -3852,6 +3852,24 @@ if (
 ) > out.log 2>&1; then pass "the new-project templates and the harness's tests compile with no warning"
 else fail "the new-project templates or the harness's tests compile with a warning"; tail -40 out.log; fi
 rm -rf "$fresh" out.log
+# The packaged application starts with Spring Modulith's runtime, which needs ArchUnit in the jar: a test-scoped
+# ArchUnit from the harness would win Maven's mediation and leave it out (an eval's app passed 328 tests this way, and
+# its jar failed to start).
+fresh=$(mktemp -d)
+git archive "$(git rev-list --max-parents=0 HEAD)" | tar -x -C "$fresh"
+if (
+  cd "$fresh" && git init -q
+  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-starter-core</artifactId></dependency>\n    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-runtime</artifactId></dependency>|' pom.xml
+  grep -q spring-modulith-runtime pom.xml || exit 1  # set -e is off inside an if
+  python3 "$HARNESS/apply_harness.py" . --nullaway "$MODE" && ./mvnw -B -q package -DskipTests || exit 1
+  # Spring Modulith's runtime keeps the JVM alive: wait for the start or the exit, at most a minute, then stop it.
+  java -jar target/shop-*.jar > app.log 2>&1 & app=$!
+  for _ in $(seq 60); do grep -q "Started ShopApplication" app.log && break; kill -0 $app 2> /dev/null || break; sleep 1; done
+  kill $app 2> /dev/null; wait $app 2> /dev/null; cat app.log
+) > out.log 2>&1 && grep -q "Started ShopApplication" out.log; then
+  pass "the packaged application starts with Spring Modulith's runtime"
+else fail "the packaged application doesn't start with Spring Modulith's runtime"; tail -40 out.log; fi
+rm -rf "$fresh" out.log
 null_return catalog Newer
 if python3 "$HARNESS/baseline.py" . > baseline.log 2>&1; then fail "baseline: a rerun marked new code @NullUnmarked"
 elif grep -q "NullAway rejects code that is new" baseline.log && ! grep -rq NullUnmarked src/main/java/com/acme/shop/catalog/Newer.java; then
