@@ -739,6 +739,17 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertNotIn("datasource-micrometer", pom_text)
         self.assertFalse((root / "compose.observability.yml").exists())
 
+    def test_a_teams_own_observability_doc_adds_none_of_the_pack(self):
+        for flags in ((), ("--no-observability",)):
+            with self.subTest(flags=flags):
+                root = self.project(STANDARD)
+                (root / "docs").mkdir()
+                (root / "docs/observability.md").write_text("# How we watch production\n\nDashboards live in Grafana.\n", encoding="utf-8")
+                self.assertEqual(self.run_script(root, *flags).returncode, 0)
+                self.assertNotIn("opentelemetry", (root / "pom.xml").read_text(encoding="utf-8"))
+                self.assertNotIn("observability/check_request.py", (root / "AGENTS.md").read_text(encoding="utf-8"))
+                self.assertEqual("# How we watch production\n\nDashboards live in Grafana.\n", (root / "docs/observability.md").read_text(encoding="utf-8"))
+
     def test_no_observability_describes_only_what_is_installed(self):
         root = self.project(STANDARD)
         self.run_script(root, "--no-observability")
@@ -810,6 +821,16 @@ class ApplyHarnessTests(unittest.TestCase):
         result = self.run_script(root)
         self.assertIn("kept --no-modules from the last install", result.stdout)
         self.assertFalse((root / "docs/observability.md").exists())
+        # The pack an older install added, as its lock records its doc, stays.
+        root = self.project(STANDARD)
+        self.run_script(root, "--observability")
+        saved = json.loads((root / ".claude/harness.lock").read_text(encoding="utf-8"))
+        del saved["options"]
+        (root / ".claude/harness.lock").write_text(json.dumps(saved), encoding="utf-8")
+        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertIn("<artifactId>spring-boot-starter-opentelemetry</artifactId>",
+                      (root / "pom.xml").read_text(encoding="utf-8"))
+        self.assertIn("observability/check_request.py", (root / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_jdbc_query_time_has_a_histogram(self):
         root = self.project(STANDARD)
@@ -3274,6 +3295,16 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         script = self.read(root, "gradle/harness.gradle")
         self.assertNotIn("spring-modulith", script)
         self.assertNotIn("opentelemetry", script)
+
+    def test_a_teams_own_observability_doc_adds_none_of_the_pack(self):
+        # Only a doc the harness wrote, as its lock shows, means the pack is installed.
+        for flags in ((), ("--no-observability",)):
+            with self.subTest(flags=flags):
+                root = self.project(GROOVY_BUILD, extra={"docs/observability.md": "# How we watch production\n\nDashboards live in Grafana.\n"})
+                self.assertEqual(self.run_script(root, *flags).returncode, 0)
+                self.assertNotIn("opentelemetry", self.read(root, "gradle/harness.gradle"))
+                self.assertNotIn("observability/check_request.py", self.read(root, "AGENTS.md"))
+                self.assertEqual("# How we watch production\n\nDashboards live in Grafana.\n", self.read(root, "docs/observability.md"))
 
     def test_logback_appender_follows_the_boot_plugin_version(self):
         root = self.project(GROOVY_BUILD.replace("version '4.1.1'", "version '4.2.0'"))
