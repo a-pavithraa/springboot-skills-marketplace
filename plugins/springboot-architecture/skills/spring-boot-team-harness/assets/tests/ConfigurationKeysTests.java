@@ -271,7 +271,7 @@ class ConfigurationKeysTests {
                 Map<String, Object> property = (Map<String, Object>) item;
                 String name = canonical(String.valueOf(property.get("name")));
                 names.add(name);
-                if (String.valueOf(property.get("type")).startsWith("java.util.Map")) {
+                if (isMap(property.get("type"))) {
                     maps.add(name);
                 }
                 if (property.get("deprecation") instanceof Map<?, ?> deprecation) {
@@ -283,10 +283,16 @@ class ConfigurationKeysTests {
             }
             for (Object item : (List<Object>) document.getOrDefault("groups", List.of())) {
                 Map<String, Object> group = (Map<String, Object>) item;
-                if (String.valueOf(group.get("type")).startsWith("java.util.Map")) {
+                if (isMap(group.get("type"))) {
                     maps.add(canonical(String.valueOf(group.get("name"))));
                 }
             }
+        }
+
+        /** Each entry of a Map or a Properties, such as a JDBC driver's options, is a key of its own. */
+        private static boolean isMap(Object type) {
+            String name = String.valueOf(type);
+            return name.startsWith("java.util.Map") || name.equals("java.util.Properties");
         }
 
         boolean isKnown(String canonical) {

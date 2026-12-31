@@ -3,11 +3,12 @@ package {{PACKAGE}}.{{MODULE}}.domain;
 import {{PACKAGE}}.{{MODULE}}.domain.vo.{{NAME}}Code;
 import {{PACKAGE}}.{{MODULE}}.domain.vo.{{NAME}}Id;
 import {{PACKAGE}}.shared.ResourceNotFoundException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import java.util.List;
 import java.util.Optional;
 
 /**
@@ -32,9 +33,9 @@ interface {{NAME}}Repository extends JpaRepository<{{NAME}}Entity, {{NAME}}Id> {
     @Query("""
             SELECT e FROM {{NAME}}Entity e
             WHERE e.status = {{PACKAGE}}.{{MODULE}}.domain.{{NAME}}Status.ACTIVE
-            ORDER BY e.createdAt DESC
+            ORDER BY e.createdAt DESC, e.id DESC
             """)
-    List<{{NAME}}Entity> findAllActive();
+    Page<{{NAME}}Entity> findAllActive(Pageable pageable);
 
     // ==================== CONVENIENCE METHODS ====================
 

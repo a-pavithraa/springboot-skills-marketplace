@@ -241,6 +241,7 @@ PROBLEMS = {
     "proxiedMethodsCanBeIntercepted": "@Transactional or @Async on a private, final or static method does nothing",
     "exceptionsGoToTheLogger": "An exception is printed with printStackTrace instead of logged",
     "catchAllHandlersKeepTheExceptionServerSide": "An error handler sends the exception's message to the client",
+    "catchAllHandlersLeaveSpringErrorsTheirStatus": "A catch-all error handler turns a client's mistake into a 500",
     "exceptionHandlersLiveInControllerAdvice": "An error handler lives in one controller, not the shared advice",
     "timeComesFromAClock": "Code reads the current time directly, so tests can't set it",
     "httpClientsComeFromTheBuilder": "An HTTP client is built without timeouts or tracing",

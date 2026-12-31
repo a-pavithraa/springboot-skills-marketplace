@@ -150,7 +150,7 @@ Core project templates:
 - `assets/value-object.java`
 - `assets/spring-converter.java`
 - `assets/service-cqrs.java`
-- `assets/exception-handler.java`
+- `assets/exception-handler.java`: copy it for the global handler instead of writing one, and change its statuses to the API contract's
 - `assets/flyway-migration.sql`
 - `assets/docker-compose.yml`
 
@@ -195,7 +195,9 @@ Fix every `FAIL` before you hand the project over:
 python3 "${CLAUDE_SKILL_DIR}/scripts/check_new_project.py" /path/to/project
 ```
 
-It fails on unresolved `{{PLACEHOLDER}}` tokens, a Spring Boot version before 4.x, a missing ArchUnit test or dependency, and Boot 3 starter or Testcontainers 1 names. It warns on an older 4.x line and on H2. Then run the build (`./mvnw verify` or `./gradlew build`).
+It fails on unresolved `{{PLACEHOLDER}}` tokens, a Spring Boot version before 4.x, a missing ArchUnit test or dependency, a test-scoped ArchUnit beside Spring Modulith, and Boot 3 starter or Testcontainers 1 names. It warns on an older 4.x line and on H2. Then run the build (`./mvnw verify` or `./gradlew build`).
+
+Then start the packaged jar (`java -jar target/*.jar`, or `build/libs` on Gradle) against a throwaway database, such as the Docker Compose one, and check that it reports ready over HTTP. A green build runs the tests on the test classpath, so a dependency the tests have and the jar lacks shows only here: in an eval, every test passed and the jar failed to start.
 
 ### Step 9: Hand off specialized concerns when needed
 

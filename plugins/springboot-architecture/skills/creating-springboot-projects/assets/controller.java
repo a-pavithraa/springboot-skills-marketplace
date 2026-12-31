@@ -3,11 +3,12 @@ package {{PACKAGE}}.{{MODULE}}.rest;
 import {{PACKAGE}}.{{MODULE}}.domain.*;
 import {{PACKAGE}}.{{MODULE}}.domain.models.{{NAME}}VM;
 import {{PACKAGE}}.{{MODULE}}.domain.vo.{{NAME}}Code;
+import {{PACKAGE}}.shared.PagedResult;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 import static org.springframework.http.HttpStatus.CREATED;
 
@@ -17,12 +18,15 @@ import static org.springframework.http.HttpStatus.CREATED;
  * Key principles:
  * - Use Value Objects in @PathVariable (requires Spring Converter)
  * - Validate with @Valid
+ * - Page every list: a size limit and a stable sort, so one request can't load the table
  * - Delegate to services - no business logic here
  * - Return appropriate HTTP status codes
  */
 @RestController
 @RequestMapping("/api/{{MODULE}}")
 class {{NAME}}Controller {
+    private static final int MAX_SIZE = 100;
+
     private final {{NAME}}Service service;
     private final {{NAME}}QueryService queryService;
 
@@ -34,13 +38,19 @@ class {{NAME}}Controller {
     // ==================== READ OPERATIONS ====================
 
     @GetMapping
-    List<{{NAME}}VM> findAll() {
-        return queryService.findAll();
+    PagedResult<{{NAME}}VM> findAll(
+            // The ceiling keeps page * size, the offset Spring Data computes as an int, from overflowing into a 500.
+            @RequestParam(defaultValue = "0") @Min(0) @Max(Integer.MAX_VALUE / MAX_SIZE) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(MAX_SIZE) int size) {
+        return queryService.findAll(page, size);
     }
 
     @GetMapping("/active")
-    List<{{NAME}}VM> findAllActive() {
-        return queryService.findAllActive();
+    PagedResult<{{NAME}}VM> findAllActive(
+            // The ceiling keeps page * size, the offset Spring Data computes as an int, from overflowing into a 500.
+            @RequestParam(defaultValue = "0") @Min(0) @Max(Integer.MAX_VALUE / MAX_SIZE) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(MAX_SIZE) int size) {
+        return queryService.findAllActive(page, size);
     }
 
     @GetMapping("/{code}")

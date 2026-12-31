@@ -7,7 +7,7 @@ description: "Use when a team wants every developer's coding agent (Claude Code 
 
 The harness leaves a project with fewer bugs, a test suite worth waiting for, and build rules that keep it that way. The rules come last: a rule on top of an unfixed bug only records the bug. Rules live in the build wherever they can (`./mvnw verify`, or `./gradlew build` on Gradle): a gate holds whoever writes the code and costs no context.
 
-On a new project, go straight to [Apply it](#apply-it) with `--nullaway all --guardrails`, and `--modules` when it is laid out by business area, since nothing there fails yet.
+On a new project, go straight to [Apply it](#apply-it) with `--nullaway all`, and `--modules` when it is laid out by business area, since nothing there fails yet. Add `--guardrails` in a rerun once the modules have settled: its guard refuses edits to a module's `package-info.java`.
 
 ## On an existing codebase
 

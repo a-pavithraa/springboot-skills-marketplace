@@ -5,16 +5,18 @@ import {{PACKAGE}}.shared.ResourceNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.*;
+import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-import java.util.List;
-
 /**
- * Global Exception Handler with ProblemDetail (RFC 7807).
+ * Global exception handler answering with ProblemDetail (RFC 9457).
+ *
+ * <p>Extending ResponseEntityExceptionHandler keeps Spring MVC's own errors (an unknown path, a wrong method, an
+ * unreadable body) at their 4xx: without it, the catch-all below would turn them into 500s.
  */
 @RestControllerAdvice
 class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
@@ -27,7 +29,9 @@ class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             HttpStatusCode status,
             WebRequest request) {
 
-        LOG.error("Validation error", ex);
+        // A client's mistake, not the server's: no stack trace, and only the field names, since a rejected value can be
+        // a password or a token.
+        LOG.debug("Validation failed on {}", ex.getFieldErrors().stream().map(FieldError::getField).toList());
 
         var errors = ex.getAllErrors().stream()
             .map(e -> e.getDefaultMessage())
@@ -41,14 +45,15 @@ class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(problemDetail);
     }
 
+    // A broken business rule. Use the status the API contract gives each case. The code tells apart errors that share a
+    // status but need a different action from the client, so it doesn't have to parse the detail.
     @ExceptionHandler(DomainException.class)
     public ProblemDetail handleDomainException(DomainException e) {
-        LOG.info("Domain exception: {}", e.getMessage());
+        LOG.info("Domain exception {}: {}", e.getCode(), e.getMessage());
 
         ProblemDetail problemDetail = ProblemDetail
             .forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, e.getMessage());
-        problemDetail.setTitle("Bad Request");
-        problemDetail.setProperty("errors", List.of(e.getMessage()));
+        problemDetail.setProperty("code", e.getCode());
 
         return problemDetail;
     }
@@ -82,8 +87,16 @@ class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 // package {{PACKAGE}}.shared;
 //
 // public class DomainException extends RuntimeException {
-//     public DomainException(String message) {
+//     private final String code;
+//
+//     /** code: stable and machine-readable, such as INSUFFICIENT_STOCK; message: for people. */
+//     public DomainException(String code, String message) {
 //         super(message);
+//         this.code = code;
+//     }
+//
+//     public String getCode() {
+//         return code;
 //     }
 // }
 

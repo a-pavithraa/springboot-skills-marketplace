@@ -2115,6 +2115,67 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root)
         self.assertNotIn("<artifactId>archunit</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
 
+    def test_archunit_is_left_to_spring_modulith_when_the_application_runs_it(self):
+        # spring-modulith-core needs ArchUnit at runtime. A direct test-scoped ArchUnit wins Maven's mediation and
+        # leaves it out of the packaged jar, which then fails to start: NoClassDefFoundError SliceAssignment.
+        with_modulith = add_after(STANDARD, "</dependency>\n", """    <dependency>
+      <groupId>org.springframework.modulith</groupId>
+      <artifactId>spring-modulith-starter-core</artifactId>
+    </dependency>
+""")
+        root = self.project(with_modulith)
+        self.run_script(root)
+        self.assertTrue((root / "src/test/java/com/acme/orders/CodeRulesTests.java").exists())
+        self.assertNotIn("<artifactId>archunit</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
+
+        # A project an earlier release patched loses the harness's ArchUnit on the rerun.
+        root = self.project(STANDARD)
+        self.run_script(root)
+        pom_path = root / "pom.xml"
+        pom_path.write_text(add_after(pom_path.read_text(encoding="utf-8"), "</dependency>\n", """    <dependency>
+      <groupId>org.springframework.modulith</groupId>
+      <artifactId>spring-modulith-starter-jpa</artifactId>
+    </dependency>
+"""), encoding="utf-8")
+        self.assertEqual(self.run_script(root).returncode, 0)
+        rerun = pom_path.read_text(encoding="utf-8")
+        self.assertNotIn("<artifactId>archunit</artifactId>", rerun)
+        self.assertNotIn("rules-dependencies", rerun)
+
+        # The Spring Modulith artifacts that bring no ArchUnit leave the harness's declaration in place, and so does one
+        # that excludes it (the cached POMs of 2.0 to 2.2 say which bring it).
+        for artifact, extra in (("spring-modulith-api", ""), ("spring-modulith-events-jdbc", ""),
+                                ("spring-modulith-moments", ""),
+                                ("spring-modulith-starter-core", "<exclusions><exclusion><groupId>com.tngtech.archunit"
+                                 "</groupId><artifactId>archunit</artifactId></exclusion></exclusions>")):
+            with self.subTest(artifact=artifact, excluded=bool(extra)):
+                root = self.project(add_after(STANDARD, "</dependency>\n", f"""    <dependency>
+      <groupId>org.springframework.modulith</groupId>
+      <artifactId>{artifact}</artifactId>{extra}
+    </dependency>
+"""))
+                self.run_script(root, "--no-modules")
+                self.assertIn("<!-- harness:begin rules-dependencies -->", (root / "pom.xml").read_text(encoding="utf-8"))
+        for artifact in ("spring-modulith-runtime", "spring-modulith-actuator", "spring-modulith-observability-core"):
+            with self.subTest(artifact=artifact):
+                root = self.project(add_after(STANDARD, "</dependency>\n", f"""    <dependency>
+      <groupId>org.springframework.modulith</groupId>
+      <artifactId>{artifact}</artifactId>
+    </dependency>
+"""))
+                self.run_script(root)
+                self.assertNotIn("<artifactId>archunit</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
+
+        # Spring Modulith only in tests puts ArchUnit on no runtime classpath: the harness still declares it.
+        root = self.project(add_after(STANDARD, "</dependency>\n", """    <dependency>
+      <groupId>org.springframework.modulith</groupId>
+      <artifactId>spring-modulith-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+"""))
+        self.run_script(root)
+        self.assertIn("<artifactId>archunit</artifactId>", (root / "pom.xml").read_text(encoding="utf-8"))
+
     def test_rerun_on_an_older_harness_adds_only_the_new_pieces(self):
         root = self.project(STANDARD)
         self.run_script(root, *FULL)

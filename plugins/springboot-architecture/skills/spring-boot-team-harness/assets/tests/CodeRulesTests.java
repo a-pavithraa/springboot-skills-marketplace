@@ -560,6 +560,21 @@ class CodeRulesTests {
     }
 
     @Test
+    void catchAllHandlersLeaveSpringErrorsTheirStatus() {
+        chosen("CodeRulesTests.catchAllHandlersLeaveSpringErrorsTheirStatus", methods()
+                .that()
+                .areMetaAnnotatedWith("org.springframework.web.bind.annotation.ExceptionHandler")
+                .should(beDeclaredWhereSpringAnswersItsOwnErrors())
+                .because("Spring MVC answers its own errors with a 4xx, and a catch-all can turn each one the class "
+                        + "doesn't list into a 500: an unreadable body or a wrong parameter type, and with Exception or "
+                        + "Throwable also an unknown path or a wrong method. Extend ResponseEntityExceptionHandler, which "
+                        + "answers them with their own status before the catch-all sees them, unless the class keeps "
+                        + "their status another way")
+                .allowEmptyShould(true))
+                .check(MAIN);
+    }
+
+    @Test
     void exceptionHandlersLiveInControllerAdvice() {
         chosen("CodeRulesTests.exceptionHandlersLiveInControllerAdvice", methods()
                 .that()
@@ -1305,20 +1320,45 @@ class CodeRulesTests {
         });
     }
 
+    private static final Set<String> CATCH_ALL =
+            Set.of("java.lang.Exception", "java.lang.RuntimeException", "java.lang.Throwable");
+
+    /** An @ExceptionHandler that takes every exception, or every unchecked one. */
+    private static boolean catchesAll(JavaMethod method) {
+        // @ExceptionHandler({A.class, B.class}) with a parameter of their common type catches only those two.
+        List<String> named = method.tryGetAnnotationOfType("org.springframework.web.bind.annotation.ExceptionHandler").stream()
+                .flatMap(annotation -> Stream.of("value", "exception").flatMap(name -> annotation.get(name).stream()))
+                .flatMap(types -> types instanceof JavaClass[] classes ? Stream.of(classes) : Stream.empty())
+                .map(JavaClass::getName)
+                .toList();
+        if (!named.isEmpty()) {
+            return named.stream().anyMatch(CATCH_ALL::contains);
+        }
+        return method.getRawParameterTypes().stream().anyMatch(type -> CATCH_ALL.contains(type.getName()));
+    }
+
+    private static ArchCondition<JavaMethod> beDeclaredWhereSpringAnswersItsOwnErrors() {
+        return new ArchCondition<>("be declared where Spring answers its own errors") {
+            @Override
+            public void check(JavaMethod method, ConditionEvents events) {
+                JavaClass owner = method.getOwner();
+                if (catchesAll(method)
+                        && !owner.isAssignableTo("org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler")
+                        && !owner.isAssignableTo("org.springframework.web.reactive.result.method.annotation.ResponseEntityExceptionHandler")) {
+                    events.add(SimpleConditionEvent.violated(method, method.getDescription()
+                            + " catches every exception in a class that doesn't extend ResponseEntityExceptionHandler"));
+                }
+            }
+        };
+    }
+
     private static ArchCondition<JavaMethod> notReadTheMessageOfACatchAll() {
-        Set<String> catchAll = Set.of("java.lang.Exception", "java.lang.RuntimeException", "java.lang.Throwable");
         return new ArchCondition<>("not read the message of a catch-all exception") {
             @Override
             public void check(JavaMethod method, ConditionEvents events) {
                 boolean broad = method.getRawParameterTypes().stream()
-                        .anyMatch(type -> catchAll.contains(type.getName()));
-                // @ExceptionHandler({A.class, B.class}) with a parameter of their common type catches only those two.
-                List<String> named = method.tryGetAnnotationOfType("org.springframework.web.bind.annotation.ExceptionHandler").stream()
-                        .flatMap(annotation -> Stream.of("value", "exception").flatMap(name -> annotation.get(name).stream()))
-                        .flatMap(types -> types instanceof JavaClass[] classes ? Stream.of(classes) : Stream.empty())
-                        .map(JavaClass::getName)
-                        .toList();
-                if (!broad || (!named.isEmpty() && named.stream().noneMatch(catchAll::contains))) {
+                        .anyMatch(type -> CATCH_ALL.contains(type.getName()));
+                if (!broad || !catchesAll(method)) {
                     return;
                 }
                 method.getMethodCallsFromSelf().stream()
