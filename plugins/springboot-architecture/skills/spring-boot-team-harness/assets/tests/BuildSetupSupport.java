@@ -35,6 +35,7 @@ import org.w3c.dom.Node;
 import {{TEST_PACKAGE}}.RuleChoices.Problem;
 
 /** How BuildSetupTests' rules check: the conditions, predicates and records its rules call. */
+@SuppressWarnings("NullAway")
 final class BuildSetupSupport {
 
     private BuildSetupSupport() {}

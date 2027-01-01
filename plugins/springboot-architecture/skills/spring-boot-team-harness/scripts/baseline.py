@@ -672,8 +672,10 @@ def all_or_nothing(project: Path, keep_partial: bool):
 
 def null_checks(project: Path) -> str:
     """What decides which null errors the build finds: NullAway's version and the packages it checks. "" without it."""
-    build_file = project / ("gradle/harness.gradle" if gradle_build_file(project) else "pom.xml")
-    text = build_file.read_text(encoding="utf-8", errors="replace") if build_file.is_file() else ""
+    # On Gradle, a build's own NullAway is in its build file, and the harness's in its script.
+    build_files = ([project / "gradle/harness.gradle", gradle_build_file(project)] if gradle_build_file(project)
+                   else [project / "pom.xml"])
+    text = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in build_files if path.is_file())
     return " ".join(sorted({"".join(found) for found in NULL_CHECK.findall(text)})) if "NullAway:" in text else ""
 
 

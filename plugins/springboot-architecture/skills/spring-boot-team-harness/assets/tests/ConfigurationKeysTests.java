@@ -19,6 +19,7 @@ import {{TEST_PACKAGE}}.RuleChoices.Problem;
  * silently. This test checks every spring, management, server and logging key in the application's own
  * config files against the configuration metadata of the jars on the classpath.
  */
+@SuppressWarnings("NullAway")
 class ConfigurationKeysTests {
 
     @Test

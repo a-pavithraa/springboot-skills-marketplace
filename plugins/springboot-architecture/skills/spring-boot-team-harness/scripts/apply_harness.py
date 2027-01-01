@@ -402,26 +402,53 @@ def gradle_apply_line(build_file: Path) -> str:
     return (f'apply(from = "{GRADLE_SCRIPT}")' if build_file.suffix == ".kts" else f'apply from: "{GRADLE_SCRIPT}"')
 
 
-def check_gradle_build(project: Path, declared: str):
-    """Stop on the builds the script can't join: more than one project, or Error Prone already applied."""
+def check_gradle_build(project: Path):
+    """Stop on the builds the script can't join: more than one project."""
     settings = next((project / name for name in ("settings.gradle.kts", "settings.gradle") if (project / name).exists()),
                     None)
     if settings and GRADLE_INCLUDE.search(GRADLE_COMMENT.sub("", settings.read_text(encoding="utf-8"))):
         sys.exit(f"ERROR: {settings.name} includes other projects. The harness supports single-project Gradle builds "
                  "only.")
-    if GRADLE_ERROR_PRONE.search(declared):
-        sys.exit(f"ERROR: the build already applies Error Prone, which {GRADLE_SCRIPT} brings with NullAway; two "
-                 f"copies fail at configuration time. Remove it from the build and rerun, or merge "
-                 f"{ASSETS / 'gradle' / 'harness.gradle'} by hand.")
 
 
-def check_pom(pom: str):
-    """Stop on a pom that already runs Error Prone, in a profile too: javac fails with 'plug-in not found:
-    ErrorProne' when the harness's argument names it a second time."""
-    if "-Xplugin:ErrorProne" in re.sub(r"<!--.*?-->", "", HARNESS_PLUGINS.sub("", pom), flags=re.S):
-        sys.exit(f"ERROR: pom.xml already runs Error Prone, which the harness brings with NullAway; javac fails on "
-                 f"two -Xplugin:ErrorProne arguments. Remove yours and rerun, or merge "
-                 f"{ASSETS / 'pom' / 'plugins.xml'} by hand.")
+def own_error_prone(project: Path, build_file: Path, gradle: bool) -> str:
+    """The text that runs the build's own Error Prone, outside the harness's blocks, or empty without one: in a
+    Maven profile or a parent pom beside it too, and on Gradle a plugin the build applies."""
+    if gradle:
+        # A plugin declared with apply false is only put on the classpath, for other projects to apply.
+        build = re.sub(r"^.*\bapply\s*\(?\s*false\b.*$", "", GRADLE_COMMENT.sub("", build_file.read_text(encoding="utf-8")),
+                       flags=re.M)
+        catalog = project / "gradle" / "libs.versions.toml"
+        declared = build + ("\n" + used_catalog_entries(GRADLE_COMMENT.sub("", catalog.read_text(encoding="utf-8")), build)
+                            if catalog.exists() else "")
+        return declared if GRADLE_ERROR_PRONE.search(declared) else ""
+    # The harness's blocks first: comments mark where they begin and end.
+    own = "\n".join([re.sub(r"<!--.*?-->", "", HARNESS_PLUGINS.sub("", build_file.read_text(encoding="utf-8")), flags=re.S),
+                     *with_parents(project)[1:]])
+    return own if "-Xplugin:ErrorProne" in own else ""
+
+
+def refuse_second_error_prone(gradle: bool, installed: bool):
+    """Stop where the harness's NullAway would run beside the build's own Error Prone, asked for or installed
+    before: javac fails with 'plug-in not found: ErrorProne' when a second argument names it, and Gradle on a second
+    copy of the plugin."""
+    where = "the build already applies" if gradle else "pom.xml already runs"
+    ours = (f"the last install put the harness's Error Prone, with NullAway, in {GRADLE_SCRIPT if gradle else 'pom.xml'}"
+            if installed else f"the harness brings its own with NullAway")
+    fails = "two copies fail at configuration time" if gradle else "javac fails on two -Xplugin:ErrorProne arguments"
+    way_out = ("Remove yours and rerun, or remove the harness's "
+               + ("nullaway blocks from gradle/harness.gradle" if gradle else "maven-compiler-plugin from its plugins block")
+               + " and rerun without --nullaway" if installed else
+               "Rerun without --nullaway to keep yours, or remove yours and rerun")
+    sys.exit(f"ERROR: {where} Error Prone of its own, and {ours}; {fails}. {way_out}, or merge "
+             f"{ASSETS / ('gradle/harness.gradle' if gradle else 'pom/plugins.xml')} by hand.")
+
+
+def harness_error_prone(project: Path, pom: str, gradle: bool) -> bool:
+    """Whether an earlier install put the harness's Error Prone, with NullAway, in the build."""
+    if gradle:
+        return runs_nullaway(project, "", True)
+    return any("-Xplugin:ErrorProne" in block.group(0) for block in HARNESS_PLUGINS.finditer(pom))
 
 
 def gradle_value(text: str, patterns: tuple[str, ...], default: str) -> str:
@@ -1816,7 +1843,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     pom = "" if gradle else build_file.read_text(encoding="utf-8")
     declared = gradle_declared(project, build_file) if gradle else pom
     if gradle:
-        check_gradle_build(project, declared)
+        check_gradle_build(project)
     app_package, app_class = find_application(project)
     if not (base_package or app_package):
         reason = no_application(project)
@@ -1853,6 +1880,13 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     without_nullaway_why = "" if asked_for_nullaway else nullaway_stays_out(project, changes.lock.get(options, {}))
     # Null checks need work in every package, so they come only when asked for, and stay once the build runs them.
     if without_nullaway_why or not asked_for_nullaway and not runs_nullaway(project, declared, gradle):
+        nullaway = "off"
+    # A build that runs Error Prone of its own keeps it, and its NullAway if it has one: a second copy fails the build.
+    own_checks = own_error_prone(project, build_file, gradle)
+    if own_checks:
+        installed = harness_error_prone(project, pom, gradle)
+        if asked_for_nullaway or installed:
+            refuse_second_error_prone(gradle, installed)
         nullaway = "off"
     test_folder = Path(folder) / "src/test/java" / Path(*base_package.split("."))
     changes.asked |= {(test_folder / file).as_posix() for name in RULE_TEST_FILES
@@ -1958,8 +1992,6 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         nullaway = nullaway or gradle_nullaway_mode(script_path.read_text(encoding="utf-8")
                                                     if script_path.exists() else "")
     else:
-        if nullaway != "off":
-            check_pom(pom)
         nullaway = nullaway or nullaway_mode(pom)
     if added_to:
         changes.lines.append(f"{'note':8} kept the installed {', '.join(added_to)} rules beside --areas; pass "
@@ -2046,7 +2078,14 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if format_name == "Spotless" and "spotless" not in declared and CHECKSTYLE.search(declared):
         changes.lines.append(f"{'note':8} the build runs Checkstyle: check its rules agree with palantir-java-format "
                              "(4-space indent, 120 columns), or Spotless and Checkstyle fail each other's output")
-    if nullaway == "off":
+    if own_checks:
+        changes.lines.append(
+            f"{'note':8} kept {'the build' if gradle else 'pom.xml'}'s own Error Prone, so the harness adds neither its "
+            "Error Prone nor its NullAway"
+            + ("; yours turns off Error Prone's own checks (-XepDisableAllChecks), such as equals without hashCode, "
+               "which the harness's rules leave to Error Prone" if re.search(r"(?i)disableAllChecks", own_checks) else "")
+            + ". To take the harness's instead, remove yours and rerun with --nullaway all")
+    elif nullaway == "off":
         changes.lines.append(f"{'note':8} left NullAway out: {without_nullaway_why}, and Error Prone compiles only on "
                              "JDK 21.0.8 or later. Building on JDK 21.0.8 or later already? Rerun with --nullaway all, "
                              "or --nullaway marked" if without_nullaway_why else
@@ -2078,7 +2117,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         "{{PROJECT_NAME}}": project_name,
         "{{BOOT_VERSION}}": boot_version or ("3" if boot3 else "4"),
         "{{JAVA_VERSION}}": java_version,
-        "{{BUILD_JDK}}": build_jdk(java_version) if nullaway != "off" else java_version,
+        "{{BUILD_JDK}}": build_jdk(java_version) if nullaway != "off" or own_checks else java_version,
         "{{BASE_PACKAGE}}": base_package,
         "{{TEST_PACKAGE}}": base_package,
         "{{APP_CLASS}}": f"{app_package}.{app_class}",

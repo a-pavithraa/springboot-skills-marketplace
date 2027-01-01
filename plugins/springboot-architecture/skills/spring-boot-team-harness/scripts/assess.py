@@ -59,7 +59,7 @@ MODULITH_STORE = "src/test/resources/modulith_store"
 HARNESS_STORE = "src/test/resources/harness_store"
 RULE_TESTS = ("CodeRulesTests", "DesignRulesTests", "UnusedCodeTests")
 sys.path.insert(0, str(SCRIPTS))
-from apply_harness import (AREAS as INSTALLABLE, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
+from apply_harness import (AREAS as INSTALLABLE, own_error_prone, DUAL_BUILD_LIMIT, GRADLE_BUILD_FILES, RULE_METHOD,  # noqa: E402
                            RULE_TEST_FILES, YAML_COMMENT, YAML_KEY, always_installed, boot_version_of, build_of, checks_modules, find_application,
                            formatter, gradle_declared, gradle_formatter, gradle_nullaway_mode, GRADLE_SCRIPT, installed_rule_areas, last_install_options, maven_boot_version, module_list, named_modules, no_application,
                            nullaway_mode, nullaway_stays_out, repository_root, rule_area, runs_nullaway)
@@ -1223,8 +1223,10 @@ def null_checks(target: Path) -> list[str]:
     would find. A build that runs it keeps its mode, and one whose Java is too old goes without."""
     tool, build_file = build_of(target)
     declared = gradle_declared(target, build_file) if tool == "gradle" else build_file.read_text(encoding="utf-8")
+    # A build with its own Error Prone keeps it, and the installer refuses the harness's beside it.
     return [] if (nullaway_stays_out(target, last_install_options(target))
-                  or runs_nullaway(target, declared, tool == "gradle")) else ["--nullaway", "all"]
+                  or runs_nullaway(target, declared, tool == "gradle")
+                  or own_error_prone(target, build_file, tool == "gradle")) else ["--nullaway", "all"]
 
 
 MODULES_UNCHECKED = "Module boundaries weren't checked: "

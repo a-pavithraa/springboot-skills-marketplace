@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
  * that baseline.py recorded, today's cases in src/test/resources/archunit_store are tolerated. If the record predates
  * this rule, every case fails until baseline.py runs again.
  */
+@SuppressWarnings("NullAway")
 class UnusedCodeTests {
 
     @Test

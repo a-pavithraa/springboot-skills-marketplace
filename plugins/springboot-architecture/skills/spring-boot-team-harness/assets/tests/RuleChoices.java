@@ -33,6 +33,7 @@ import java.util.stream.Stream;
  * older than the harness. Only the harness's baseline.py writes a rule's record, once; a fixed problem drops out of it on
  * the next run. Without a record, every problem fails.
  */
+@SuppressWarnings("NullAway")
 final class RuleChoices {
 
     /** Whether a rule fails on everything, fails on what its record doesn't hold, reports only that, or reports everything. */
