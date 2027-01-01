@@ -509,10 +509,13 @@ def rule_catalog() -> dict[str, dict]:
     catalog = {}
     for name in (*RULE_TEST_FILES, "ConfigurationKeysTests.java"):
         source = (SCRIPTS.parent / "assets" / "tests" / name).read_text(encoding="utf-8")
+        # A constant a reason names may live in the support class beside the rules.
+        support = SCRIPTS.parent / "assets" / "tests" / name.replace("Tests.java", "Support.java")
+        constants = source + (support.read_text(encoding="utf-8") if support.exists() else "")
         for method in RULE_METHOD.finditer(source):
             because = re.search(r'\.because\((.*?")\s*\)', method.group(0), re.S)
             parts = re.findall(r'"((?:[^"\\]|\\.)*)"|\b([A-Z][A-Z0-9_]+)\b', because.group(1)) if because else []
-            why = "".join(literal.replace('\\"', '"') or constant(source, name_) for literal, name_ in parts) \
+            why = "".join(literal.replace('\\"', '"') or constant(constants, name_) for literal, name_ in parts) \
                 or BUILD_RULE_WHY.get(method.group(1), "")
             test_class = name.removesuffix(".java")
             catalog[f"{test_class}.{method.group(1)}"] = {

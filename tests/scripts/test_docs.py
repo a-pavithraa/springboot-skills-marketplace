@@ -58,7 +58,9 @@ class DocsNameWhatShipsTests(unittest.TestCase):
                 self.assertLessEqual(len(description), 1024, "tessl plugin lint refuses it, so nothing is published")
 
     def test_every_gate_is_named_in_the_skill_and_the_projects_gates_skill(self):
-        gates = sorted(p.stem for p in (HARNESS / "assets/tests").glob("*.java"))
+        # A rule test's support class holds how its rules check, not a gate of its own.
+        gates = sorted(p.stem for p in (HARNESS / "assets/tests").glob("*.java")
+                       if not (p.stem.endswith("Support") and (p.parent / f"{p.stem[:-7]}Tests.java").exists()))
         self.assert_named(gates, HARNESS / "SKILL.md")
         self.assert_named(gates, HARNESS / "assets/project-skills/harness-gates/SKILL.md")
 

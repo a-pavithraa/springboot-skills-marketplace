@@ -457,7 +457,8 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root, "--modules")
         boundaries = (root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").read_text(encoding="utf-8")
         self.assertIn("package com.acme.orders;", boundaries)
-        self.assertIn("ApplicationModules.of(com.acme.orders.OrdersApplication.class)", boundaries)
+        self.assertIn("ApplicationModules.of(com.acme.orders.OrdersApplication.class)",
+                      (root / "src/test/java/com/acme/orders/ModuleBoundariesSupport.java").read_text(encoding="utf-8"))
         support = (root / "src/test/java/com/acme/orders/HarnessSupport.java").read_text(encoding="utf-8")
         self.assertIn('BASE_PACKAGE = "com.acme.orders";', support)
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
@@ -1173,7 +1174,9 @@ class ApplyHarnessTests(unittest.TestCase):
                     if line.endswith(" linguist-generated")]
         self.assertTrue(attributes.read_text(encoding="utf-8").startswith("*.png binary\n"))
         self.assertEqual({"BuildSetupTests.java", "CodeRulesTests.java", "ConfigurationKeysTests.java", "DesignRulesTests.java",
-                          "HarnessSupport.java", "LogLeakCheck.java", "RuleChoices.java", "UnusedCodeTests.java"}, set(collapsed()))
+                          "HarnessSupport.java", "LogLeakCheck.java", "RuleChoices.java", "UnusedCodeTests.java",
+                          "BuildSetupSupport.java", "CodeRulesSupport.java", "ConfigurationKeysSupport.java",
+                          "DesignRulesSupport.java", "UnusedCodeSupport.java"}, set(collapsed()))
         self.assertNotIn("harness-rules.properties", attributes.read_text(encoding="utf-8"))
         # A file the team edits is its own from then on: the next run shows it again.
         rules = root / folder / "CodeRulesTests.java"
@@ -1278,7 +1281,7 @@ class ApplyHarnessTests(unittest.TestCase):
         for present in ("calls its own `@Transactional`", "code starts its own threads", "a setting nothing reads"):
             self.assertIn(present, agents)
         self.assertNotRegex(agents, r"; \|")
-        code_rules = (tests / "CodeRulesTests.java").read_text(encoding="utf-8")
+        code_rules = "".join((tests / name).read_text(encoding="utf-8") for name in ("CodeRulesTests.java", "CodeRulesSupport.java"))
         self.assertNotIn("DirtiesContext", code_rules, "a helper only a rule left out uses")
         self.assertIn("notCallRemoteClientsInsideATransaction", code_rules)
         self.assertNotIn("HarnessSupport.all()", code_rules, "reads the test classes for one rule")
@@ -1287,7 +1290,7 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root, "--areas", "design,tests")
         self.assertIn("productionMethodsAreNotThereOnlyForTests", (tests / "UnusedCodeTests.java").read_text(encoding="utf-8"))
         self.assertIn("called only from tests", project_skill(root))
-        self.assertIn("HarnessSupport.all()", (tests / "CodeRulesTests.java").read_text(encoding="utf-8"))
+        self.assertIn("HarnessSupport.all()", (tests / "CodeRulesSupport.java").read_text(encoding="utf-8"))
 
     def test_asking_for_a_part_leaves_another_part_deleted(self):
         root = self.project(STANDARD)
@@ -1545,6 +1548,30 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root)
         self.assertFalse(old.exists())
         self.assertTrue(edited.exists())
+
+    def test_the_harness_java_files_import_only_what_they_use(self):
+        # Spotless drops an unused import, and a rerun then counts the file as edited by the team and stops updating it.
+        # A local variable named like a static method doesn't use it: the method is used where it is called.
+        for source in sorted((SKILL / "assets").rglob("*.java")):
+            text = source.read_text(encoding="utf-8")
+            body = re.sub(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*[\s\S]*?\*/', " ",
+                          re.sub(r"^import .*\n", "", text, flags=re.M))
+            uncalled = [name for name in re.findall(r"^import static [\w.]+\.([a-z]\w*);", text, re.M)
+                        if not re.search(rf"(?<![.\w]){name}\s*\(", body)]
+            self.assertEqual([], uncalled, f"{source.name} imports static methods it never calls")
+
+    def test_a_rule_test_holds_its_rules_and_its_support_class_how_they_check(self):
+        # In an eval, builders opened the rule tests to learn the rules before anything failed, and the code behind the
+        # rules was most of what they read. A helper or a nested type in a rule test brings that back.
+        assets = SKILL / "assets/tests"
+        for test in sorted(assets.glob("*Tests.java")):
+            code = re.sub(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*[\s\S]*?\*/', '""', test.read_text(encoding="utf-8"))
+            methods = re.findall(r"^    (?:@\w+(?:\([^)]*\))?\s+)*[\w<>\[\], ?.]+\s(\w+)\([^;{]*\)[^;{]*\{", code, re.M)
+            rules = re.findall(r"@(?:Test|ParameterizedTest)\b[\s\S]*?\bvoid\s+(\w+)\(", code)
+            with self.subTest(test.name):
+                self.assertEqual(sorted(rules), sorted(methods), "a method that isn't a rule belongs in the support class")
+                self.assertEqual([], re.findall(r"^    (?:\w+\s+)*(?:class|record|enum|interface)\s+(\w+)", code, re.M))
+                self.assertTrue((assets / test.name.replace("Tests.java", "Support.java")).is_file())
 
     def test_every_rule_test_shares_one_import_of_the_classes_and_one_copy_of_the_record_helpers(self):
         root = self.project(STANDARD)

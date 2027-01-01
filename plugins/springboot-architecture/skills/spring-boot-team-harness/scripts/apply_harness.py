@@ -76,6 +76,10 @@ LOCK = ".claude/harness.lock"
 # The part of the harness each rule belongs to. --areas installs by it, and assess.py groups its findings by it.
 AREAS = ("modules", "design", "correctness", "null-safety", "tests", "determinism", "observability")
 RULE_TEST_FILES = ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java", "BuildSetupTests.java")
+# Each rule test names its rules and holds no more, so an agent that reads it reads the rules: how they check is in a
+# support class beside it.
+SUPPORT_OF = {name: name.replace("Tests.java", "Support.java")
+              for name in (*RULE_TEST_FILES, "ConfigurationKeysTests.java", "ModuleBoundariesTests.java")}
 TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed", "unitTestsRunTheirOwnModulesServices",
               "testsLeaveTheContextClean", "springTestsTakeContainersFromTheContext",
               "controllerTestsGoThroughSpringMvc", "testsWaitWithADeadline", "webTestsLoadOnlyTheWebLayer",
@@ -1660,11 +1664,22 @@ def keep_rules(text: str, test_class: str, areas: set[str] | frozenset[str],
     text = RULE_METHOD.sub(lambda rule: rule.group(0) if (rule_area(test_class, rule.group(1)) in areas
                                                           or always_installed(test_class, rule.group(1)))
                            and rule.group(1) not in dropped else "", text)
-    text = without_unused_members(text)
-    # A name in a comment or a .because text isn't a use: "classes" is also an English word.
+    return without_unused_imports(without_unused_members(text))
+
+
+def without_unused_imports(text: str) -> str:
+    """The class without the imports nothing in it uses, which Spotless's check would reject."""
+    # A name in a comment or a .because text isn't a use: "classes" is also an English word. Nor is a local variable
+    # of the same name a use of a static method: a static method is used where it is called.
     body = TEXT_OR_COMMENT.sub(" ", IMPORT.sub("", text))
-    return IMPORT.sub(lambda line: line.group(0) if line.group(1).endswith("*")
-                      or re.search(r"\b" + re.escape(line.group(1).rsplit(".", 1)[-1]) + r"\b", body) else "", text)
+
+    def used(line: re.Match) -> bool:
+        name = line.group(1).rsplit(".", 1)[-1]
+        if line.group(0).startswith("import static ") and name[0].islower():
+            return re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", body) is not None
+        return re.search(rf"\b{re.escape(name)}\b", body) is not None
+
+    return IMPORT.sub(lambda line: line.group(0) if line.group(1).endswith("*") or used(line) else "", text)
 
 
 def without_unused_members(text: str) -> str:
@@ -1697,6 +1712,43 @@ def without_unused_members(text: str) -> str:
                 # The blank line above goes with it.
                 dropped.update(range(begin - (not lines[begin - 1].strip()), end))
     return "\n".join(line for i, line in enumerate(lines) if i not in dropped)
+
+
+def without_unused_support(support: str, tests: str) -> str:
+    """The support class without the members neither it nor its rule test uses, such as the condition of a rule that
+    was left out, and without the imports only those used."""
+    blank = TEXT_OR_COMMENT.sub(lambda found: re.sub(r"[^\n]", " ", found.group(0)), support)
+    lines, bare = support.split("\n"), blank.split("\n")
+    start = next(i for i, line in enumerate(bare) if re.match(r"(?:final )?class ", line)) + 1
+    members, begin, depth = [], None, 0
+    for i in range(start, len(lines)):
+        if begin is None:
+            if not lines[i].startswith("    ") or not bare[i].strip():
+                continue
+            begin = i
+        depth += sum(bare[i].count(c) for c in "{(") - sum(bare[i].count(c) for c in "})")
+        if depth == 0 and bare[i].rstrip().endswith((";", "}")):
+            members.append((begin, i + 1))
+            begin = None
+    names = {}
+    for begin, end in members:
+        head = re.sub(r"@\w+(?:\([^)]*\))?", " ", "\n".join(bare[begin:end]))
+        named = re.match(r"\s*(?:(?:private|static|final)\s+)*(?!private\b)[^=({;]*?(\w+)\s*[=({;]", head)
+        if named and not head.lstrip().startswith("private "):
+            names.setdefault(named.group(1), []).append((begin, end))
+    tests_code = TEXT_OR_COMMENT.sub(" ", tests)
+    dropped: set[int] = set()
+    while unused := [name for name, spans in names.items() if not re.search(rf"\b{name}\b", tests_code)
+                     and not re.search(rf"\b{name}\b", "\n".join(
+                         line for i, line in enumerate(bare) if i not in dropped
+                         and not any(begin <= i < end for begin, end in spans)))]:
+        for name in unused:
+            for begin, end in names.pop(name):
+                # The comments and the blank line above go with it.
+                while begin > start and lines[begin - 1].strip().startswith(("//", "/*", "*")):
+                    begin -= 1
+                dropped.update(range(begin - (not lines[begin - 1].strip()), end))
+    return without_unused_imports("\n".join(line for i, line in enumerate(lines) if i not in dropped))
 
 
 def areas_in(source: Path) -> set[str]:
@@ -1761,10 +1813,11 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if without_nullaway_why or not asked_for_nullaway and not runs_nullaway(project, declared, gradle):
         nullaway = "off"
     test_folder = Path(folder) / "src/test/java" / Path(*base_package.split("."))
-    changes.asked |= {(test_folder / name).as_posix() for name in RULE_TEST_FILES
-                      if areas and areas & areas_in(ASSETS / "tests" / name)}
+    changes.asked |= {(test_folder / file).as_posix() for name in RULE_TEST_FILES
+                      if areas and areas & areas_in(ASSETS / "tests" / name) for file in (name, SUPPORT_OF[name])}
     if modules or (areas and "modules" in areas):
         changes.asked |= {(test_folder / "ModuleBoundariesTests.java").as_posix(),
+                          (test_folder / SUPPORT_OF["ModuleBoundariesTests.java"]).as_posix(),
                           *((Path(folder) / skills / "add-module/SKILL.md").as_posix() for skills in SKILL_DIRS)}
     asked_for_pack = observability or (areas and "observability" in areas)
     # The other rule tests don't compile without the first, and the build file applies the second.
@@ -1967,7 +2020,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                              + "; pass --nullaway all to check every class")
 
     existing_boundary_test = next((path for path in (project / "src" / "test").rglob("*.java")
-                                   if path.name != "ModuleBoundariesTests.java"
+                                   if path.name not in ("ModuleBoundariesTests.java", SUPPORT_OF["ModuleBoundariesTests.java"])
                                    and "ApplicationModules.of(" in path.read_text(encoding="utf-8", errors="replace")),
                                   None)
     if gradle:
@@ -2168,9 +2221,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                 "ModuleBoundariesTests adds the violation record and the unused allowedDependencies check; remove "
                 "the other test's verify() call, and keep it only for Documenter or module tests")
     else:
-        changes.disown((test_dir / "ModuleBoundariesTests.java").as_posix(),
-                       render((ASSETS / "tests" / "ModuleBoundariesTests.java").read_text(encoding="utf-8"), True),
-                       "--no-modules doesn't use it")
+        for name in ("ModuleBoundariesTests.java", SUPPORT_OF["ModuleBoundariesTests.java"]):
+            changes.disown((test_dir / name).as_posix(), render((ASSETS / "tests" / name).read_text(encoding="utf-8"), True),
+                           "--no-modules doesn't use it")
     rule_areas = areas if areas is not None else installed_rule_areas(project / test_dir)
     for test in tests:
         text = render((ASSETS / "tests" / test).read_text(encoding="utf-8"))
@@ -2181,10 +2234,16 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             text = keep_rules(text, test.removesuffix(".java"), rule_areas)
         if boot3:
             text = keep_rules(text, test.removesuffix(".java"), frozenset(AREAS), BOOT4_ONLY_RULES)
+        support = SUPPORT_OF.get(test)
+        support_text = (without_unused_support(render((ASSETS / "tests" / support).read_text(encoding="utf-8")), text)
+                        if support else "")
         if test in RULE_TEST_FILES and "@Test" not in text:
             changes.disown((test_dir / test).as_posix(), text, "none of the areas chosen has a rule in it")
+            changes.disown((test_dir / support).as_posix(), support_text, "none of the areas chosen has a rule in it")
             continue
         changes.own((test_dir / test).as_posix(), text, ASSETS / "tests" / test)
+        if support:
+            changes.own((test_dir / support).as_posix(), support_text, ASSETS / "tests" / support)
     for relative, text in seeded.items():
         changes.write(relative, text, "patched" if (project / relative).exists() else "added")
     if seed_note:
