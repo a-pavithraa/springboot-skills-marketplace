@@ -80,6 +80,19 @@ class NullAwayOnlyTests(unittest.TestCase):
             self.assertEqual("<project/>\n", (project / "pom.xml").read_text())
 
 
+class NullChecksTests(unittest.TestCase):
+
+    def test_a_gradle_builds_own_nullaway_is_what_the_record_compares(self):
+        # With none, every run takes null errors for an adoption and marks them, a new one too.
+        root = Path(tempfile.mkdtemp())
+        (root / "build.gradle").write_text(
+            "plugins { id 'net.ltgt.errorprone' version '5.2.0' }\n"
+            "tasks.withType(JavaCompile).configureEach {\n"
+            "    options.errorprone { check('NullAway', CheckSeverity.ERROR); option('NullAway:OnlyNullMarked', 'true') }\n"
+            "}\n", encoding="utf-8")
+        self.assertNotEqual("", baseline.null_checks(root))
+
+
 class FailingFilesTests(unittest.TestCase):
 
     def test_reads_nullaway_errors_with_windows_and_posix_paths(self):

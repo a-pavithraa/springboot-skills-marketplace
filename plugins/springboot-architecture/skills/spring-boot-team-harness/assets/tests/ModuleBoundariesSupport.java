@@ -32,6 +32,7 @@ import org.springframework.modulith.core.JavaPackage;
 import org.springframework.modulith.core.NamedInterface;
 
 /** How ModuleBoundariesTests' rules check: the conditions, predicates and records its rules call. */
+@SuppressWarnings("NullAway")
 final class ModuleBoundariesSupport {
 
     private ModuleBoundariesSupport() {}

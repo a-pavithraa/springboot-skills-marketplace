@@ -1870,7 +1870,9 @@ class ContextStatisticsTests(unittest.TestCase):
         for pom, expected in ((plain, ["--nullaway", "all"]),
                               (plain.replace("25", "17"), []),
                               (plain.replace("</project>", "<arg>-XepOpt:NullAway:OnlyNullMarked=true</arg></project>"),
-                               [])):
+                               []),
+                              # The installer refuses the harness's NullAway beside the build's own Error Prone.
+                              (plain.replace("</project>", "<arg>-Xplugin:ErrorProne</arg></project>"), [])):
             with self.subTest(pom=pom):
                 write(root, {"pom.xml": pom})
                 self.assertEqual(assess.null_checks(root), expected)

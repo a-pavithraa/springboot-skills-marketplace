@@ -37,6 +37,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** How UnusedCodeTests' rules check: the conditions, predicates and records its rules call. */
+@SuppressWarnings("NullAway")
 final class UnusedCodeSupport {
 
     private UnusedCodeSupport() {}

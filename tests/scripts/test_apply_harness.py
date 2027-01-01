@@ -390,6 +390,117 @@ class ApplyHarnessTests(unittest.TestCase):
             self.assertIn("pom.xml already runs Error Prone", result.stderr)
             self.assertEqual((root / "pom.xml").read_text(encoding="utf-8"), pom)
 
+    def test_the_harness_test_classes_are_left_out_of_a_teams_nullaway(self):
+        # A team's own NullAway can compile the tests too, and the harness's test classes share the base package,
+        # whose package-info marks it @NullMarked: an app built in an eval failed verify on 13 of their lines.
+        # The harness's own NullAway checks main code only. @SuppressWarnings needs no JSpecify, so Boot 3 compiles it.
+        for source in sorted((SKILL / "assets/tests").glob("*.java")) + [SKILL / "assets/observability/LogLeakCheck.java"]:
+            text = source.read_text(encoding="utf-8")
+            header = re.search(r"^((?:@.*\n)*)(?:public )?(?:final )?class \w+", text, re.M)
+            self.assertIn('@SuppressWarnings("NullAway")', header.group(1), source.name)
+
+    def test_a_pom_running_its_own_error_prone_keeps_it_and_gets_the_rest(self):
+        # An app built in an eval set up NullAway itself: the harness's Error Prone beside it fails javac on a second
+        # -Xplugin:ErrorProne, and refusing left the team no way in short of removing theirs.
+        own = """      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <compilerArgs>
+            <arg>-Xplugin:ErrorProne -XepDisableAllChecks -Xep:NullAway:ERROR -XepOpt:NullAway:OnlyNullMarked=true</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
+"""
+        root = self.project(add_after(STANDARD, "</plugin>\n", own))
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pom = (root / "pom.xml").read_text(encoding="utf-8")
+        self.assertEqual(pom.count("-Xplugin:ErrorProne"), 1)
+        self.assertNotIn("nullaway.version", pom)
+        self.assertIn("kept pom.xml's own Error Prone", result.stdout)
+        self.assertIn("-XepDisableAllChecks", result.stdout, "the checks the harness leaves to Error Prone are off")
+        self.assertNotIn("left NullAway out", result.stdout, "the team's NullAway runs")
+        self.assertTrue((root / "src/test/java/com/acme/orders/CodeRulesTests.java").exists())
+        self.assertEqual(self.run_script(root).returncode, 0)
+        self.assertEqual((root / "pom.xml").read_text(encoding="utf-8"), pom)
+
+        result = self.run_script(root, "--nullaway", "all")
+        self.assertNotEqual(result.returncode, 0, "asked for the harness's NullAway beside the team's")
+        self.assertIn("pom.xml already runs Error Prone", result.stderr)
+
+        root = self.project(add_after(STANDARD, "</plugin>\n", own.replace(
+            " -XepDisableAllChecks -Xep:NullAway:ERROR -XepOpt:NullAway:OnlyNullMarked=true", "")))
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("kept pom.xml's own Error Prone", result.stdout)
+        self.assertNotIn("-XepDisableAllChecks", result.stdout)
+
+    def test_the_builds_own_error_prone_is_found_wherever_maven_reads_it(self):
+        compiler = """      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          %s
+        </configuration>
+      </plugin>
+"""
+        for form in ("<compilerArgs><arg><![CDATA[-Xplugin:ErrorProne -XepDisableAllChecks]]></arg></compilerArgs>",
+                     "<compilerArgument>-Xplugin:ErrorProne</compilerArgument>"):
+            root = self.project(add_after(STANDARD, "</plugin>\n", compiler % form))
+            result = self.run_script(root, "--nullaway", "all")
+            self.assertNotEqual(result.returncode, 0, form)
+            self.assertIn("pom.xml already runs Error Prone of its own", result.stderr)
+
+        parent = textwrap.dedent("""\
+            <project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-starter-parent</artifactId>
+                <version>4.1.1</version>
+              </parent>
+              <groupId>com.acme</groupId>
+              <artifactId>acme-parent</artifactId>
+              <version>1</version>
+              <packaging>pom</packaging>
+              <build>
+                <plugins>
+            """) + compiler % "<compilerArgs><arg>-Xplugin:ErrorProne</arg></compilerArgs>" + "    </plugins>\n  </build>\n</project>\n"
+        child = re.sub(r"<parent>.*?</parent>", "<parent><groupId>com.acme</groupId><artifactId>acme-parent</artifactId>"
+                       "<version>1</version><relativePath>parent/pom.xml</relativePath></parent>", STANDARD, count=1, flags=re.S)
+        self.assertNotEqual(child, STANDARD)
+        root = self.project(child, {"parent/pom.xml": parent})
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("kept pom.xml's own Error Prone", result.stdout)
+        self.assertNotIn("-Xplugin:ErrorProne", (root / "pom.xml").read_text(encoding="utf-8"))
+
+    def test_a_pom_that_gains_its_own_error_prone_beside_the_harnesss_is_refused_on_a_rerun(self):
+        root = self.project(STANDARD)
+        self.assertEqual(self.run_script(root, "--nullaway", "all").returncode, 0)
+        pom = (root / "pom.xml").read_text(encoding="utf-8").replace(
+            "</project>", "  <profiles><profile><id>ep</id><build><plugins><plugin>"
+            "<artifactId>maven-compiler-plugin</artifactId><configuration><compilerArgs combine.children=\"append\">"
+            "<arg>-Xplugin:ErrorProne</arg></compilerArgs></configuration></plugin></plugins></build></profile>"
+            "</profiles>\n</project>")
+        (root / "pom.xml").write_text(pom, encoding="utf-8")
+        result = self.run_script(root)
+        self.assertNotEqual(result.returncode, 0, "the harness's Error Prone would stay beside the team's")
+        self.assertIn("the last install put the harness's Error Prone", result.stderr)
+        self.assertEqual((root / "pom.xml").read_text(encoding="utf-8"), pom)
+
+    def test_ci_builds_a_pom_with_its_own_error_prone_on_a_jdk_error_prone_runs_on(self):
+        own = add_after(STANDARD.replace("<java.version>25</java.version>", "<java.version>17</java.version>"),
+                        "</plugin>\n", """      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration><compilerArgs><arg>-Xplugin:ErrorProne</arg></compilerArgs></configuration>
+      </plugin>
+""")
+        root = self.project(own)
+        self.assertEqual(self.run_script(root).returncode, 0)
+        workflow = (root / ".github/workflows/verify.yml").read_text(encoding="utf-8")
+        self.assertNotIn('java-version: "17"', workflow)
+        self.assertIn('java-version: "25"', workflow)
+
     def test_a_project_on_spring_java_format_keeps_it_instead_of_getting_spotless(self):
         pom = add_after(STANDARD, "</plugin>\n", """      <plugin>
         <groupId>io.spring.javaformat</groupId>
@@ -3457,11 +3568,36 @@ class ApplyHarnessGradleTests(unittest.TestCase):
         self.assertFalse((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
         self.assertIn("com.acme.orders", self.read(root, "gradle/harness.gradle"))
 
-    def test_stops_when_the_build_already_applies_error_prone(self):
+    def test_a_build_applying_its_own_error_prone_keeps_it_and_gets_the_rest(self):
         build = GROOVY_BUILD.replace("plugins {\n", "plugins {\n    id 'net.ltgt.errorprone' version '5.2.0'\n")
-        result = self.run_script(self.project(build))
-        self.assertNotEqual(result.returncode, 0)
+        root = self.project(build)
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("kept the build's own Error Prone", result.stdout)
+        self.assertNotIn("ErrorPronePlugin", self.read(root, "gradle/harness.gradle"))
+        self.assertTrue((root / "src/test/java/com/acme/orders/CodeRulesTests.java").exists())
+        result = self.run_script(root, "--nullaway", "all")
+        self.assertNotEqual(result.returncode, 0, "asked for the harness's NullAway beside the team's")
         self.assertIn("already applies Error Prone", result.stderr)
+
+    def test_an_error_prone_plugin_the_build_does_not_apply_is_not_its_own(self):
+        build = GROOVY_BUILD.replace("plugins {\n", "plugins {\n    id 'net.ltgt.errorprone' version '5.2.0' apply false\n")
+        root = self.project(build)
+        result = self.run_script(root, "--nullaway", "all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ErrorPronePlugin", self.read(root, "gradle/harness.gradle"))
+
+    def test_a_build_that_gains_its_own_error_prone_beside_the_harnesss_is_refused_on_a_rerun(self):
+        root = self.project(GROOVY_BUILD)
+        self.assertEqual(self.run_script(root, "--nullaway", "all").returncode, 0)
+        script = self.read(root, "gradle/harness.gradle")
+        build = (root / "build.gradle").read_text(encoding="utf-8").replace(
+            "plugins {\n", "plugins {\n    id 'net.ltgt.errorprone' version '5.2.0'\n")
+        (root / "build.gradle").write_text(build, encoding="utf-8")
+        result = self.run_script(root)
+        self.assertNotEqual(result.returncode, 0, "JSpecify and NullAway would leave the harness's script")
+        self.assertIn("the last install put the harness's Error Prone", result.stderr)
+        self.assertEqual(self.read(root, "gradle/harness.gradle"), script)
 
     def test_a_commented_out_plugin_does_not_stop_it(self):
         build = GROOVY_BUILD.replace("plugins {\n", "plugins {\n    // id 'net.ltgt.errorprone' version '5.2.0'\n")

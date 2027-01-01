@@ -24,6 +24,7 @@ import org.junit.jupiter.api.parallel.Isolated;
  */
 // Alone: while modules() has its property set, another test's ApplicationModules would take the named modules too.
 @Isolated
+@SuppressWarnings("NullAway")
 class ModuleBoundariesTests {
 
     static final String RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries";

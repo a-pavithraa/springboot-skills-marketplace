@@ -52,6 +52,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** How CodeRulesTests' rules check: the conditions, predicates and records its rules call. */
+@SuppressWarnings("NullAway")
 final class CodeRulesSupport {
 
     private CodeRulesSupport() {}

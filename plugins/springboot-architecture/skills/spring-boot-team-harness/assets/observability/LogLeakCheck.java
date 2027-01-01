@@ -34,6 +34,7 @@ import org.slf4j.LoggerFactory;
  * several tests ran side by side, or while none ran, fails the run once all tests finish, naming them. A leak is a
  * finding whoever logged it, so naming two or three tests is enough to find it.
  */
+@SuppressWarnings("NullAway")
 public class LogLeakCheck implements BeforeEachCallback, AfterEachCallback {
 
     private static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";

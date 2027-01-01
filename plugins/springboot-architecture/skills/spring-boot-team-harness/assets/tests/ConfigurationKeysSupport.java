@@ -28,6 +28,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 /** How ConfigurationKeysTests' rules check: the conditions, predicates and records its rules call. */
+@SuppressWarnings("NullAway")
 final class ConfigurationKeysSupport {
 
     private ConfigurationKeysSupport() {}

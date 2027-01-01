@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * so does every violation of a rule added after baseline.py ran, until it runs again: ArchUnit would otherwise record
  * a new rule's violations on its first run, including the ones a change in progress just added.
  */
+@SuppressWarnings("NullAway")
 class CodeRulesTests {
 
     static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";

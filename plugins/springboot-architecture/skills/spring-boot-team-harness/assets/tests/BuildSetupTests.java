@@ -24,6 +24,7 @@ import {{TEST_PACKAGE}}.RuleChoices.Problem;
  * Shortcuts that make the tests pass while production runs without the feature: a dependency added only to the
  * test classpath, migrations that never run, and a schema that doesn't come from them.
  */
+@SuppressWarnings("NullAway")
 class BuildSetupTests {
 
     /** Not a rule a team can choose a level for: it checks the file that holds those choices. */

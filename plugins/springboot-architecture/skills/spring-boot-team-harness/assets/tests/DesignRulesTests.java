@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
  * may hold, how much a method takes. Each rule names its source and says how to fix the code. Like CodeRulesTests,
  * violations baseline.py recorded in src/test/resources/archunit_store are tolerated and new ones fail.
  */
+@SuppressWarnings("NullAway")
 class DesignRulesTests {
 
     static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";

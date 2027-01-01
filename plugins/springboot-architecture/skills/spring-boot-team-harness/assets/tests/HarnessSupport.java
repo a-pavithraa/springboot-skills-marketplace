@@ -34,6 +34,7 @@ import java.util.stream.Stream;
  * read them once for the whole test run: use them in the project's own ArchUnit tests too, instead of a new
  * ClassFileImporter.
  */
+@SuppressWarnings("NullAway")
 final class HarnessSupport {
 
     static final String BASE_PACKAGE = "{{BASE_PACKAGE}}";

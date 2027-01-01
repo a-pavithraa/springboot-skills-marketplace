@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** How DesignRulesTests' rules check: the conditions, predicates and records its rules call. */
+@SuppressWarnings("NullAway")
 final class DesignRulesSupport {
 
     private DesignRulesSupport() {}
