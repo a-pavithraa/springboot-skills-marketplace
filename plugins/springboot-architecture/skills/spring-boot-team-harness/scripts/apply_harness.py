@@ -70,6 +70,13 @@ HOOKS = (".claude/hooks/guard.sh", ".claude/hooks/verify-on-stop.sh")
 INTEGRITY = (".github/workflows/harness-integrity.yml", ".github/harness/check-protected.sh",
              ".github/harness/check-file-size.sh")
 PROJECT_SKILLS = ("harness-gates", "test-conventions", "finish-change", "add-rule")
+
+
+def skill_template(skill: str) -> Path:
+    """Not named SKILL.md: Codex lists every file of that name under a skills folder as a skill of its own."""
+    return ASSETS / "project-skills" / skill / "SKILL.template.md"
+
+
 # Project skills earlier releases copied into each project; fix-audit and move-code are plugin skills now.
 RETIRED_SKILLS = ("fix-audit", "move-code", "db-migration")
 LOCK = ".claude/harness.lock"
@@ -2396,7 +2403,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                  f"every pull request, so {target} does")
 
     if not modules:
-        text = render((ASSETS / "project-skills" / "add-module" / "SKILL.md").read_text(encoding="utf-8"), True)
+        text = render(skill_template("add-module").read_text(encoding="utf-8"), True)
         for skills_dir in SKILL_DIRS:
             changes.disown(f"{skills_dir}/add-module/SKILL.md", text, "--no-modules doesn't use it")
     for skills_dir in SKILL_DIRS:
@@ -2405,7 +2412,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                                                    for key in changes.lock}:
                 changes.disown(relative, "", "the harness no longer copies it into projects")
     for skill in (["add-module"] if modules else []) + [*PROJECT_SKILLS]:
-        text = render((ASSETS / "project-skills" / skill / "SKILL.md").read_text(encoding="utf-8")).replace("; |", " |")
+        text = render(skill_template(skill).read_text(encoding="utf-8")).replace("; |", " |")
         # A rule test none of the chosen areas has a rule in isn't installed, and neither is its row.
         for name in RULE_TEST_FILES[:3]:
             if not described & areas_in(ASSETS / "tests" / name):
@@ -2418,7 +2425,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                 "starts from the reset `@IntegrationTest` runs: don't add `@Transactional` to it",
                 "on a real port commits what it writes: don't add `@Transactional` to it")
         for skills_dir in SKILL_DIRS:
-            changes.own(f"{skills_dir}/{skill}/SKILL.md", text, ASSETS / "project-skills" / skill / "SKILL.md")
+            changes.own(f"{skills_dir}/{skill}/SKILL.md", text, skill_template(skill))
     apply_leak_check(project, changes, render, True if parallel else (False if parallel_tests is False else None))
     if observability:
         if asked_for_pack:

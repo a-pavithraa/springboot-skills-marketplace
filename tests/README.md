@@ -49,7 +49,7 @@ node tests/assess-page/check-page.cjs <folder>/report.html
 - `test_telemetry.py`: the Scenario 27 `telemetry.py` CLI that finds server failures behind healthy responses.
 - `test_rule_ids.py`: the names under which a team sets a rule's level. None disappears from `fixtures/rule-ids.txt`, each rule test asks for the level of its own rule, which rules fail the build by default is fixed, and Java, `baseline.py` and `check-protected.sh` agree on which rules have no record.
 - `test_temp_folders.py`: a test process that imports `temp_folders.py` leaves no temporary folder behind, with read-only files or from a child process included, and every test file that calls `mkdtemp` imports it.
-- `test_docs.py`: the docs name every gate, hook and project skill the harness ships, in the skill's `SKILL.md` or a reference it links (a reference it doesn't link doesn't count), this file lists every script test, and no skill's description is over the length Tessl publishes.
+- `test_docs.py`: the docs name every gate, hook and project skill the harness ships, in the skill's `SKILL.md` or a reference it links (a reference it doesn't link doesn't count), this file lists every script test, no skill's folder holds another `SKILL.md`, which Codex would list as a skill of its own, and no skill's description is over the length Tessl publishes.
 
 ```bash
 python3 tests/run_script_tests.py              # in four processes (--jobs N to choose)

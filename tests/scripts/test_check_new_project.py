@@ -237,7 +237,7 @@ class PlaceholderSet(unittest.TestCase):
         self.assertGreater(last, titles.index("Fill in architecture-specific pieces"))
         commands = [re.search(r"^python3 .*apply_harness\.py.*$", steps[i], re.M).group() for i in installs]
         self.assertEqual(["--guardrails" in command for command in commands], [False, True])
-        guide = "../spring-boot-team-harness/assets/project-skills/add-module/SKILL.md"
+        guide = "../spring-boot-team-harness/assets/project-skills/add-module/SKILL.template.md"
         self.assertIn(guide, steps[titles.index("Fill in architecture-specific pieces")])
         self.assertTrue((SKILL / guide).is_file())
 
@@ -258,7 +258,7 @@ class PlaceholderSet(unittest.TestCase):
     def test_whoever_adds_a_listener_reads_that_nothing_reruns_a_failed_event(self):
         """assess.py reports failed-events-never-retried, so what it asks for is said before the code is written."""
         skills = SKILL.parent
-        for path in ("spring-boot-team-harness/assets/project-skills/add-module/SKILL.md",
+        for path in ("spring-boot-team-harness/assets/project-skills/add-module/SKILL.template.md",
                      "code-reviewer/references/architecture-patterns.md"):
             text = (skills / path).read_text(encoding="utf-8")
             for asked in ("FailedEventPublications", "spring.modulith.events.staleness", "one instance at a time"):

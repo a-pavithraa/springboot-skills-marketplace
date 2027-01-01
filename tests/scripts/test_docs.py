@@ -62,7 +62,13 @@ class DocsNameWhatShipsTests(unittest.TestCase):
         gates = sorted(p.stem for p in (HARNESS / "assets/tests").glob("*.java")
                        if not (p.stem.endswith("Support") and (p.parent / f"{p.stem[:-7]}Tests.java").exists()))
         self.assert_named(gates, HARNESS / "SKILL.md")
-        self.assert_named(gates, HARNESS / "assets/project-skills/harness-gates/SKILL.md")
+        self.assert_named(gates, HARNESS / "assets/project-skills/harness-gates/SKILL.template.md")
+
+    def test_no_skill_folder_holds_another_skill(self):
+        """Codex lists every SKILL.md under a skills folder, however deep. The harness's templates for a project's
+        skills showed up as skills of their own, a second time in a project that had them installed."""
+        nested = [p.relative_to(ROOT).as_posix() for p in (ROOT / "plugins").glob("*/skills/*/*/**/SKILL.md")]
+        self.assertEqual(nested, [])
 
     def test_every_hook_is_named_in_the_skill(self):
         hooks = sorted(p.name for p in (HARNESS / "assets/project/.claude/hooks").iterdir() if p.is_file())
