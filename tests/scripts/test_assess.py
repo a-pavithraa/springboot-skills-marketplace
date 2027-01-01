@@ -2470,13 +2470,16 @@ class PartialInstallCheckTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         write(root, {"pom.xml": "<project><properties><java.version>17</java.version></properties></project>", "mvnw": "",
-                     "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests {}"})
+                     "src/test/java/com/acme/CodeRulesTests.java": "class CodeRulesTests {}",
+                     "src/test/java/com/acme/CodeRulesSupport.java": "final class CodeRulesSupport {}"})
         failed = subprocess.CompletedProcess([], 1, "", "stop here")
         with mock.patch.object(assess, "run", return_value=failed) as ran:
             assess.assess_gates(root, "com.acme", root / "build.log")
         command = ran.call_args_list[0].args[0]
         self.assertIn("design,correctness,tests,determinism,observability", command)
         self.assertIn("--no-observability", command)
+        self.assertFalse((root / "src/test/java/com/acme/CodeRulesSupport.java").exists(),
+                         "a partial support class kept beside the full rule test doesn't compile")
 
 
 class CatalogTests(unittest.TestCase):

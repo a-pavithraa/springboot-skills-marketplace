@@ -341,6 +341,15 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("<artifactId>maven-compiler-plugin</artifactId>", pom_text)
         self.assertTrue((root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").exists())
 
+    def test_only_the_harness_own_module_test_is_taken_for_its_own(self):
+        root = self.project(STANDARD, {"src/test/java/com/acme/arch/ModuleBoundariesSupport.java":
+                                       "class ModuleBoundariesSupport { Object m = ApplicationModules.of(Object.class); }\n"})
+        self.assertIn("src/test/java/com/acme/arch/ModuleBoundariesSupport.java also verifies modules",
+                      self.run_script(root, "--modules").stdout)
+        (root / "src/test/java/com/acme/arch/ModuleBoundariesSupport.java").unlink()
+        self.assertNotIn("also verifies modules", self.run_script(root, "--modules").stdout,
+                         "the harness's own support class beside its rule test")
+
     def test_a_project_on_formatter_maven_plugin_keeps_it_instead_of_getting_spotless(self):
         root = self.project(add_after(STANDARD, "</plugin>\n", """      <plugin>
         <groupId>net.revelc.code.formatter</groupId>
@@ -1303,6 +1312,45 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertTrue((tests / "HarnessSupport.java").exists(), "the other rule tests don't compile without it")
         self.run_script(root, "--areas", "design")
         self.assertTrue((tests / "DesignRulesTests.java").exists())
+
+    def test_a_rule_test_and_its_support_class_change_together(self):
+        # Each calls the other: one from a newer harness beside the other from an older one doesn't compile.
+        tests = "src/test/java/com/acme/orders/"
+        note = "\n// the team's note\n"
+
+        root = self.project(STANDARD)
+        self.run_script(root, "--areas", "determinism")
+        with (root / tests / "CodeRulesSupport.java").open("a", encoding="utf-8") as support:
+            support.write(note)
+        out = self.run_script(root, "--areas", "determinism,tests").stdout
+        self.assertNotIn("notDirtyTheContext", (root / tests / "CodeRulesTests.java").read_text(encoding="utf-8"),
+                         "a rule whose check the edited support class lacks")
+        self.assertRegex(out, r"kept +src/test/java/com/acme/orders/CodeRulesTests\.java \(.*CodeRulesSupport\.java")
+
+        root = self.project(STANDARD)  # installed before the split, and the team edited its rule test
+        self.run_script(root)
+        with (root / tests / "CodeRulesTests.java").open("a", encoding="utf-8") as rules:
+            rules.write(note)
+        (root / tests / "CodeRulesSupport.java").unlink()
+        lock = json.loads((root / ".claude/harness.lock").read_text(encoding="utf-8"))
+        del lock[tests + "CodeRulesSupport.java"]
+        (root / ".claude/harness.lock").write_text(json.dumps(lock), encoding="utf-8")
+        self.run_script(root)
+        self.assertFalse((root / tests / "CodeRulesSupport.java").exists(), "imports what the older rule test keeps private")
+
+        root = self.project(STANDARD)
+        self.run_script(root)
+        (root / tests / "CodeRulesTests.java").unlink()
+        out = self.run_script(root).stdout
+        self.assertFalse((root / tests / "CodeRulesSupport.java").exists(), "imports the deleted rule test")
+        self.assertIn("removed  src/test/java/com/acme/orders/CodeRulesSupport.java", out)
+
+        root = self.project(STANDARD)
+        self.run_script(root, "--modules")
+        with (root / tests / "ModuleBoundariesTests.java").open("a", encoding="utf-8") as rules:
+            rules.write(note)
+        self.run_script(root, "--no-modules")
+        self.assertTrue((root / tests / "ModuleBoundariesSupport.java").exists(), "the edited rule test calls it")
 
     def test_a_deleted_file_takes_its_registration_with_it(self):
         root = self.project(STANDARD)
