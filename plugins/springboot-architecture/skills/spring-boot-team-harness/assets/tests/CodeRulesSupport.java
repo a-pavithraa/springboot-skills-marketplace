@@ -29,6 +29,8 @@ import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -410,9 +412,9 @@ final class CodeRulesSupport {
 
     static boolean writesToAString(JavaMethodCall call) {
         return call.getTarget().getRawParameterTypes().stream()
-                        .anyMatch(type -> type.isEquivalentTo(java.io.PrintWriter.class))
+                        .anyMatch(type -> type.isEquivalentTo(PrintWriter.class))
                 && call.getOrigin().getConstructorCallsFromSelf().stream()
-                        .anyMatch(made -> made.getTargetOwner().isEquivalentTo(java.io.StringWriter.class));
+                        .anyMatch(made -> made.getTargetOwner().isEquivalentTo(StringWriter.class));
     }
 
     static JavaClasses testClasses() {

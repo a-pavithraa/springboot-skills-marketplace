@@ -577,8 +577,27 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root, "--modules")
         boundaries = (root / "src/test/java/com/acme/orders/ModuleBoundariesTests.java").read_text(encoding="utf-8")
         self.assertIn("package com.acme.orders;", boundaries)
-        self.assertIn("ApplicationModules.of(com.acme.orders.OrdersApplication.class)",
-                      (root / "src/test/java/com/acme/orders/ModuleBoundariesSupport.java").read_text(encoding="utf-8"))
+        # By its simple name: a formatter that shortens qualified names would otherwise change the file, and a rerun
+        # would take it for the team's edit and stop updating it.
+        module_support = (root / "src/test/java/com/acme/orders/ModuleBoundariesSupport.java").read_text(encoding="utf-8")
+        self.assertIn("ApplicationModules.of(OrdersApplication.class)", module_support)
+        self.assertNotIn("import com.acme.orders.OrdersApplication;", module_support, "the same package needs none")
+        root = self.project(STANDARD, {"src/main/java/com/acme/orders/app/ShopApplication.java":
+                                       "package com.acme.orders.app;\n\n@SpringBootApplication\nclass ShopApplication {}\n"})
+        (root / "src/main/java/com/acme/orders/OrdersApplication.java").unlink()
+        self.run_script(root, "--base-package", "com.acme.orders", "--modules")
+        module_support = (root / "src/test/java/com/acme/orders/ModuleBoundariesSupport.java").read_text(encoding="utf-8")
+        self.assertIn("ApplicationModules.of(ShopApplication.class)", module_support)
+        self.assertIn("import com.acme.orders.app.ShopApplication;", module_support)
+        # A name the file already takes stays qualified: imported, it wouldn't compile, or would mean the other type.
+        for clash in ("Optional", "Key"):
+            root = self.project(STANDARD, {f"src/main/java/com/acme/orders/app/{clash}.java":
+                                           f"package com.acme.orders.app;\n\n@SpringBootApplication\npublic class {clash} {{}}\n"})
+            (root / "src/main/java/com/acme/orders/OrdersApplication.java").unlink()
+            self.run_script(root, "--base-package", "com.acme.orders", "--modules")
+            module_support = (root / "src/test/java/com/acme/orders/ModuleBoundariesSupport.java").read_text(encoding="utf-8")
+            self.assertIn(f"ApplicationModules.of(com.acme.orders.app.{clash}.class)", module_support)
+            self.assertNotIn(f"import com.acme.orders.app.{clash};", module_support)
         support = (root / "src/test/java/com/acme/orders/HarnessSupport.java").read_text(encoding="utf-8")
         self.assertIn('BASE_PACKAGE = "com.acme.orders";', support)
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
@@ -1707,6 +1726,21 @@ class ApplyHarnessTests(unittest.TestCase):
         self.run_script(root)
         self.assertFalse(old.exists())
         self.assertTrue(edited.exists())
+
+    def test_the_harness_java_files_name_types_by_their_imports(self):
+        # A formatter step such as Spotless's shortenFullyQualifiedTypes turns java.io.PrintWriter into an import, which
+        # changes the code: a rerun takes the file for the team's edit and stops updating it. An app built in an eval
+        # lost updates to two rule files that way. A name an import already takes stays qualified: no formatter can
+        # shorten it.
+        for source in sorted((SKILL / "assets/tests").glob("*.java")) + sorted((SKILL / "assets/observability").glob("*.java")):
+            text = source.read_text(encoding="utf-8")
+            code = re.sub(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*[\s\S]*?\*/', " ",
+                          re.sub(r"^\s*(?:import|package) .*\n", "", text, flags=re.M))
+            imported = {name.rsplit(".", 1)[-1]: name for name in re.findall(r"^\s*import ([\w.]+);", text, re.M)}
+            # A package of two or more parts, then the outermost type: java.util.Map.Entry names java.util.Map.
+            qualified = [name for name in re.findall(r"(?<![\w.{])(?:[a-z]\w*\.){2,}[A-Z]\w*", code)
+                         if imported.get(name.rsplit(".", 1)[-1], name) == name]
+            self.assertEqual([], qualified, source.name)
 
     def test_the_harness_java_files_import_only_what_they_use(self):
         # Spotless drops an unused import, and a rerun then counts the file as edited by the team and stops updating it.
