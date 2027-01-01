@@ -2,6 +2,7 @@ package {{TEST_PACKAGE}};
 
 import static {{TEST_PACKAGE}}.ModuleBoundariesTests.*;
 
+{{APP_IMPORT}}
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaModifier;

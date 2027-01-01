@@ -1718,6 +1718,15 @@ def null_marked_packages(project: Path, base_package: str) -> tuple[int, int]:
     return len(marked), len(packages)
 
 
+def app_reference(app_package: str | None, app_class: str | None) -> str:
+    """How the module test names the application class: by its simple name, which a formatter that shortens qualified
+    names leaves alone, unless the file already uses that name for another type; then qualified, which no formatter
+    can shorten."""
+    template = TEXT_OR_COMMENT.sub(" ", (ASSETS / "tests" / "ModuleBoundariesSupport.java").read_text(encoding="utf-8"))
+    taken = app_class is None or re.search(rf"\b{re.escape(app_class)}\b", template.replace("{{APP_CLASS}}", ""))
+    return f"{app_package}.{app_class}" if taken else app_class
+
+
 def rule_area(test_class: str, rule: str) -> str:
     return "tests" if rule in TEST_RULES else AREA_OF_RULE.get(rule, AREA_OF_CLASS.get(test_class, "design"))
 
@@ -2120,7 +2129,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         "{{BUILD_JDK}}": build_jdk(java_version) if nullaway != "off" or own_checks else java_version,
         "{{BASE_PACKAGE}}": base_package,
         "{{TEST_PACKAGE}}": base_package,
-        "{{APP_CLASS}}": f"{app_package}.{app_class}",
+        "{{APP_CLASS}}": app_reference(app_package, app_class),
         "{{HAS_MODULES}}": str(modules or has_modules).lower(),
         "{{MODULES}}": ", ".join(f'"{name}"' for name in names),
         "{{NOT_MODULES}}": ", ".join(f'"{name}"' for name in others),
@@ -2156,6 +2165,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         text = BUILD_BLOCK.sub(lambda match: match.group(2) if match.group(1) == tool else "", text)
         if not format_name:
             text = re.sub(r".*\{\{FORMATTER}}.*\n", "", text)
+        text = re.sub(r"^\{\{APP_IMPORT}}\n", f"import {app_package}.{app_class};\n"
+                      if app_package != base_package and app_reference(app_package, app_class) == app_class else "",
+                      text, flags=re.M)
         for placeholder, value in values.items():
             text = text.replace(placeholder, value)
         return text
