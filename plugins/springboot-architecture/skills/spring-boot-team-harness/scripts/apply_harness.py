@@ -51,7 +51,7 @@ TAG = re.compile(r"<!--.*?-->|<(/?)([\w.:-]+)[^>]*?(/?)>", re.S)
 ITEM = re.compile(r"^ *<(?P<kind>dependency|plugin)>.*?^ *</(?P=kind)>\n|^ *<(?P<property>[\w.-]+)>[^<]*</(?P=property)>\n",
                   re.S | re.M)
 MODULE_BLOCK = re.compile(r"<!-- modules:begin -->\n(.*?)<!-- modules:end -->\n", re.S)
-PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check|shared-tests|parallel-tests|nullaway|guardrails|flyway"
+PACK_BLOCK = re.compile(r"<!-- (observability|failure-filter|leak-check|fresh-entities|shared-tests|parallel-tests|nullaway|guardrails|flyway"
                         r"|(?:design|correctness|tests|determinism|observability)-area):begin -->(\n)?(.*?)<!-- \1:end -->(?(2)\n)", re.S)
 BUILD_BLOCK = re.compile(r"<!-- (maven|gradle):begin -->\n(.*?)<!-- \1:end -->\n", re.S)
 GRADLE_BLOCK = re.compile(r"^ *// ([\w-]+):begin\n(.*?)^ *// \1:end\n", re.S | re.M)
@@ -1485,6 +1485,72 @@ def apply_leak_check(project: Path, changes: "Changes", render, parallel: bool |
                      "extension autodetection is off, so LogLeakCheck doesn't run; set it to true")
 
 
+FRESH_ENTITIES = "FreshEntitiesPerRequest"
+FRESH_ENTITIES_KEYS = tuple(f"org.springframework.test.context.{name}"
+                            for name in ("ContextCustomizerFactory", "TestExecutionListener"))
+SPRING_FACTORIES = "src/test/resources/META-INF/spring.factories"
+# What the class compiles against: JPA, Spring MVC and Spring's test support.
+FRESH_ENTITIES_NEEDS = (declares(r"spring-boot-starter-data-jpa"), declares(r"spring-boot-starter-(?:web|webmvc)"),
+                        declares(r"spring-boot-starter-(?:[\w-]+-)?test"))
+
+
+# An assignment in a properties file, over its continued lines: the key, the separator (a space will do) and the value.
+PROPERTY = re.compile(r"^(?P<start>[ \t]*(?P<key>[^\s#!=:][^\s=:]*)(?:[ \t]*[=:]|[ \t])[ \t]*(?:\\\r?\n[ \t]*)?)"
+                      r"(?P<value>(?:[^\\\n]|\\.|\\\r?\n)*)", re.M)
+
+
+def factory_line(text: str, key: str) -> re.Match | None:
+    """Where spring.factories sets this key. The last assignment wins."""
+    return next((match for match in reversed([*PROPERTY.finditer(text)]) if match["key"] == key), None)
+
+
+def has_factory(text: str, key: str, name: str) -> bool:
+    line = factory_line(text, key)
+    return bool(line) and name in re.split(r"[\s,\\]+", line["value"])
+
+
+def with_factory(text: str, key: str, name: str) -> str:
+    """spring.factories with this class under the key, beside what the team has there."""
+    line = factory_line(text, key)
+    if not line or not line["value"].strip():
+        return line_added(text, f"{key}={name}")
+    return text[:line.start("value")] + name + "," + text[line.start("value"):]
+
+
+def without_factory(text: str, name: str) -> str:
+    """spring.factories without this class, and without a key that named only it."""
+    text = re.sub(rf"^[^#\n=:]*[=:][ \t]*{re.escape(name)}[ \t]*(?:\n|\Z)", "", text, flags=re.M)
+    return re.sub(rf"(?<![\w.]){re.escape(name)}[ \t]*,|,(?:[ \t]|\\\r?\n)*{re.escape(name)}(?![\w.$])", "", text)
+
+
+def apply_fresh_entities(project: Path, changes: "Changes", render, wanted: bool):
+    """Each MockMvc request of a test that rolls back loads its own entities. Spring finds the class through
+    spring.factories, so no test changes."""
+    source = ASSETS / "tests" / f"{FRESH_ENTITIES}.java"
+    target = Path("src/test/java", *render("{{BASE_PACKAGE}}").split("."), source.name).as_posix()
+    text = render(source.read_text(encoding="utf-8"))
+    if wanted:
+        changes.own(target, text, source)
+    else:
+        changes.disown(target, text, "it needs JPA, Spring MVC and the tests area")
+    name = f"{render('{{BASE_PACKAGE}}')}.{FRESH_ENTITIES}"
+    path = project / SPRING_FACTORIES
+    current = path.read_text(encoding="utf-8") if path.exists() else ""
+    updated = without_factory(current, name)
+    if wanted and not changes.left_out(target):
+        if all(has_factory(current, key, name) for key in FRESH_ENTITIES_KEYS):
+            return
+        for key in FRESH_ENTITIES_KEYS:
+            updated = with_factory(updated, key, name)
+    if updated != current and updated.strip():
+        changes.write(SPRING_FACTORIES, updated, "patched" if current else "added")
+    elif updated != current:
+        # Spring can't build a test's context when the file names a class that is gone.
+        if not changes.dry_run:
+            path.unlink()
+        changes.lines.append(f"{'removed':8} {SPRING_FACTORIES}")
+
+
 def apply_observability(project: Path, changes: "Changes", render, pom: str):
     source = ASSETS / "observability"
     for what, meters in dropped_framework_meters(pom):
@@ -1907,6 +1973,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     test_folder = Path(folder) / "src/test/java" / Path(*base_package.split("."))
     changes.asked |= {(test_folder / file).as_posix() for name in RULE_TEST_FILES
                       if areas and areas & areas_in(ASSETS / "tests" / name) for file in (name, SUPPORT_OF[name])}
+    if areas and "tests" in areas:
+        changes.asked.add((test_folder / f"{FRESH_ENTITIES}.java").as_posix())
     if modules or (areas and "modules" in areas):
         changes.asked |= {(test_folder / "ModuleBoundariesTests.java").as_posix(),
                           (test_folder / SUPPORT_OF["ModuleBoundariesTests.java"]).as_posix(),
@@ -2161,8 +2229,13 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                                  else "./mvnw spring-boot:run -Dspring-boot.run.profiles=observability"),
     }
     # What AGENTS.md and the project skills say follows the areas this run leaves installed.
+    # This run may be the one that adds the test starter.
+    builds_with = (declared if gradle else declared_part(declared)) + "".join(f'\n"{item}"' for item in seed_dependencies)
+    fresh_entities = "tests" in described and all(needed.search(builds_with) for needed in FRESH_ENTITIES_NEEDS)
     installed = {"observability": has_pack, "failure-filter": bool(has_pack and USES_TOMCAT.search(declared)),
-                 "leak-check": True, "shared-tests": tests_chosen, "parallel-tests": parallel,
+                 "leak-check": True, "fresh-entities": fresh_entities and not changes.left_out(
+                     f"src/test/java/{base_package.replace('.', '/')}/{FRESH_ENTITIES}.java"),
+                 "shared-tests": tests_chosen, "parallel-tests": parallel,
                  "nullaway": nullaway != "off", "guardrails": guardrails, "flyway": "flyway" in declared.lower(),
                  **{f"{area}-area": area in described for area in AREAS}}
 
@@ -2427,6 +2500,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
         for skills_dir in SKILL_DIRS:
             changes.own(f"{skills_dir}/{skill}/SKILL.md", text, skill_template(skill))
     apply_leak_check(project, changes, render, True if parallel else (False if parallel_tests is False else None))
+    apply_fresh_entities(project, changes, render, fresh_entities)
     if observability:
         if asked_for_pack:
             changes.asked |= set(changes.lock)  # Only the pack's files are written from here on.

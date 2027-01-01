@@ -782,6 +782,70 @@ class ApplyHarnessTests(unittest.TestCase):
         root = self.project(STANDARD, {properties: "junit.jupiter.extensions.autodetection.enabled=false\n"})
         self.assertIn("LogLeakCheck doesn't run", self.run_script(root).stdout)
 
+    JPA_AND_WEB = add_after(STANDARD, "<dependencies>\n", "".join(
+        f"    <dependency>\n      <groupId>org.springframework.boot</groupId>\n      <artifactId>{name}</artifactId>\n"
+        "    </dependency>\n" for name in ("spring-boot-starter-data-jpa", "spring-boot-starter-test")))
+    FACTORIES = "src/test/resources/META-INF/spring.factories"
+    FRESH = "src/test/java/com/acme/orders/FreshEntitiesPerRequest.java"
+    FACTORY_KEYS = ("org.springframework.test.context.ContextCustomizerFactory",
+                    "org.springframework.test.context.TestExecutionListener")
+
+    def test_rolled_back_web_tests_get_fresh_entities_per_request(self):
+        """In an eval a delete answered 500 to every real request and passed its @Transactional MockMvc test."""
+        root = self.project(self.JPA_AND_WEB)
+        self.run_script(root)
+        self.assertIn("package com.acme.orders;", (root / self.FRESH).read_text(encoding="utf-8"))
+        registered = "".join(f"{key}=com.acme.orders.FreshEntitiesPerRequest\n" for key in self.FACTORY_KEYS)
+        self.assertEqual((root / self.FACTORIES).read_text(encoding="utf-8"), registered)
+        self.assertIn("| `FreshEntitiesPerRequest`", project_skill(root))
+        self.run_script(root)
+        self.assertEqual((root / self.FACTORIES).read_text(encoding="utf-8"), registered, "a rerun changes nothing")
+
+    def test_fresh_entities_join_the_teams_own_spring_factories(self):
+        customizers, listeners = self.FACTORY_KEYS
+        ours = "com.acme.orders.FreshEntitiesPerRequest"
+        for before, after in (
+                (f"{customizers} = \\\n    com.acme.Own\n", f"{customizers} = \\\n    {ours},com.acme.Own\n{listeners}={ours}\n"),
+                (f"{listeners}=com.acme.A,com.acme.B", f"{listeners}={ours},com.acme.A,com.acme.B\n{customizers}={ours}\n"),
+                # Properties files allow a space for the separator, and the last of two assignments wins.
+                (f"{listeners} com.acme.Own\n", f"{listeners} {ours},com.acme.Own\n{customizers}={ours}\n"),
+                (f"{listeners}=com.acme.Old\n{listeners}=com.acme.Own\n",
+                 f"{listeners}=com.acme.Old\n{listeners}={ours},com.acme.Own\n{customizers}={ours}\n"),
+                # One of the two entries went missing.
+                (f"{customizers}={ours}\n", f"{customizers}={ours}\n{listeners}={ours}\n")):
+            with self.subTest(before):
+                root = self.project(self.JPA_AND_WEB, {self.FACTORIES: before})
+                self.run_script(root)
+                self.assertEqual((root / self.FACTORIES).read_text(encoding="utf-8"), after)
+                # Spring fails every test on a registered class that is missing, so deleting it takes the entries out.
+                (root / self.FRESH).unlink()
+                self.run_script(root)
+                left = (root / self.FACTORIES).read_text(encoding="utf-8") if (root / self.FACTORIES).exists() else ""
+                self.assertEqual(left.strip(), "" if before.endswith(f"{ours}\n") else before.strip())
+                self.assertNotIn("| `FreshEntitiesPerRequest`", project_skill(root))
+                self.run_script(root, "--areas", "tests")
+                self.assertTrue((root / self.FRESH).exists(), "naming its area brings it back")
+                self.assertEqual((root / self.FACTORIES).read_text(encoding="utf-8").count(ours), 2)
+
+    def test_fresh_entities_need_jpa_spring_mvc_and_the_tests_area(self):
+        """The class compiles against JPA and Spring MVC."""
+        for name, text, flags in (("no JPA", STANDARD, ()),
+                                  ("no Spring MVC", self.JPA_AND_WEB.replace("starter-webmvc", "starter-webflux"), ()),
+                                  ("JPA only managed", add_after(STANDARD, "</dependencies>\n", "  <dependencyManagement>"
+                                   "<dependencies><dependency><artifactId>spring-boot-starter-data-jpa</artifactId>"
+                                   "</dependency></dependencies></dependencyManagement>\n"), ()),
+                                  ("JPA commented out", add_after(STANDARD, "<dependencies>\n", "<!-- <dependency><artifactId>"
+                                   "spring-boot-starter-data-jpa</artifactId></dependency> -->\n"), ()),
+                                  ("another area", self.JPA_AND_WEB, ("--areas", "design"))):
+            with self.subTest(name):
+                if "webmvc</artifactId>" in text and "starter-test<" not in text:
+                    text = add_after(text, "<dependencies>\n", "    <dependency>\n      <artifactId>spring-boot-starter-test"
+                                     "</artifactId>\n    </dependency>\n")
+                root = self.project(text)
+                self.run_script(root, *flags)
+                self.assertFalse((root / self.FRESH).exists() or (root / self.FACTORIES).exists())
+                self.assertNotIn("FreshEntitiesPerRequest", project_skill(root))
+
     PARALLEL = ("junit.jupiter.execution.parallel.enabled=true\n"
                 "junit.jupiter.execution.parallel.mode.default=same_thread\n"
                 "junit.jupiter.execution.parallel.mode.classes.default=concurrent\n")

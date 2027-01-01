@@ -3523,6 +3523,211 @@ git reset -q --hard HEAD~1
 reset
 # seed block end
 
+# fresh-entities block begin
+# A delete that fails for every real user: loading a line loads its basket, whose eager cascading list saves the line
+# again. Its @Transactional MockMvc test passes without FreshEntitiesPerRequest, and fails with it, naming the request.
+# A delete that takes the line out of the list passes, and a refused request's changes are gone for the next request, as after production's rollback.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>\n    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc-test</artifactId><scope>test</scope></dependency>|' pom.xml
+python3 "$HARNESS/apply_harness.py" . > .git/apply.log 2>&1 || cat .git/apply.log
+b=src/main/java/com/acme/shop/baskets && mkdir -p "$b" src/test/java/com/acme/shop/baskets
+printf 'spring.jpa.hibernate.ddl-auto=create-drop\nspring.jpa.open-in-view=false\n' > src/test/resources/application.properties
+cat > "$b/Basket.java" <<'JAVA'
+package com.acme.shop.baskets;
+
+import jakarta.persistence.*;
+import java.util.*;
+
+@Entity
+public class Basket {
+    @Id
+    @GeneratedValue
+    Long id;
+
+    @OneToMany(mappedBy = "basket", cascade = CascadeType.ALL, fetch = FetchType.EAGER)
+    Set<Line> lines = new HashSet<>();
+}
+JAVA
+cat > "$b/Line.java" <<'JAVA'
+package com.acme.shop.baskets;
+
+import jakarta.persistence.*;
+
+@Entity
+public class Line {
+    @Id
+    @GeneratedValue
+    Long id;
+
+    @Column(nullable = false)
+    @org.jspecify.annotations.Nullable String name;
+
+    @ManyToOne
+    Basket basket;
+}
+JAVA
+cat > "$b/Lines.java" <<'JAVA'
+package com.acme.shop.baskets;
+
+import jakarta.persistence.EntityManager;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Lines {
+    private final EntityManager entities;
+
+    Lines(EntityManager entities) {
+        this.entities = entities;
+    }
+
+    @Transactional
+    public Long add(String name) {
+        Basket basket = new Basket();
+        entities.persist(basket);
+        Line line = new Line();
+        line.name = name;
+        line.basket = basket;
+        entities.persist(line);
+        return line.id;
+    }
+
+    @Transactional
+    public void deleteWrongly(Long id) {
+        Line line = entities.find(Line.class, id);
+        entities.createQuery("delete from Line l where l.id = :id").setParameter("id", id).executeUpdate();
+        entities.detach(line);
+    }
+
+    @Transactional
+    public void delete(Long id) {
+        Line line = entities.find(Line.class, id);
+        line.basket.lines.remove(line);
+        entities.remove(line);
+    }
+
+    @Transactional
+    public void refuse(Long id) {
+        entities.find(Line.class, id).name = null;
+        throw new IllegalArgumentException("refused");
+    }
+
+    @Transactional
+    public void refuseRenamed(Long id) {
+        entities.find(Line.class, id).name = "coffee";
+        throw new IllegalArgumentException("refused");
+    }
+
+    @Transactional(readOnly = true)
+    public String name(Long id) {
+        return String.valueOf(entities.find(Line.class, id).name);
+    }
+}
+JAVA
+cat > "$b/LineController.java" <<'JAVA'
+package com.acme.shop.baskets;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+class LineController {
+    private final Lines lines;
+
+    LineController(Lines lines) {
+        this.lines = lines;
+    }
+
+    @PostMapping("/lines")
+    Long add() {
+        return lines.add("tea");
+    }
+
+    @DeleteMapping("/wrong/{id}")
+    void deleteWrongly(@PathVariable Long id) {
+        lines.deleteWrongly(id);
+    }
+
+    @DeleteMapping("/lines/{id}")
+    void delete(@PathVariable Long id) {
+        lines.delete(id);
+    }
+
+    @PutMapping("/lines/{id}")
+    void refuse(@PathVariable Long id) {
+        lines.refuse(id);
+    }
+
+    @PutMapping("/renamed/{id}")
+    void refuseRenamed(@PathVariable Long id) {
+        lines.refuseRenamed(id);
+    }
+
+    @GetMapping("/lines/{id}")
+    String name(@PathVariable Long id) {
+        return lines.name(id);
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    void refused() {}
+}
+JAVA
+cat > src/test/java/com/acme/shop/baskets/LineApiTests.java <<'JAVA'
+package com.acme.shop.baskets;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
+import org.springframework.transaction.annotation.Transactional;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Transactional
+class LineApiTests {
+    @Autowired
+    MockMvcTester mvc;
+
+    String added() throws Exception {
+        return mvc.post().uri("/lines").exchange().getResponse().getContentAsString();
+    }
+
+    @Test
+    void deletesWrongly() throws Exception {
+        assertThat(mvc.delete().uri("/wrong/" + added())).hasStatusOk();
+    }
+
+    @Test
+    void deletes() throws Exception {
+        assertThat(mvc.delete().uri("/lines/" + added())).hasStatusOk();
+    }
+
+    @Test
+    void refuses() throws Exception {
+        String id = added();
+        assertThat(mvc.put().uri("/lines/" + id)).hasStatus(409);
+        assertThat(mvc.get().uri("/lines/" + id)).hasStatusOk().hasBodyTextEqualTo("tea");
+        assertThat(mvc.put().uri("/renamed/" + id)).hasStatus(409);
+        assertThat(mvc.get().uri("/lines/" + id)).hasStatusOk().hasBodyTextEqualTo("tea");
+    }
+}
+JAVA
+fresh=(-Dtest=LineApiTests -Dsurefire.failIfNoSpecifiedTests=false -Dspotless.check.skip=true)
+if "$MVN" -B test "${fresh[@]}" > out.log 2>&1; then fail "FreshEntitiesPerRequest: a delete that fails in production passed"
+elif grep -q 'DELETE /wrong/.* answered 200, but its changes can.t be saved, so in production it fails' out.log \
+  && grep -q 'Tests run: 3, Failures: 1, Errors: 0' out.log; then pass "FreshEntitiesPerRequest: names the delete that fails in production, and only that one"
+else fail "FreshEntitiesPerRequest: another failure than the wrong delete"; tail -60 out.log; fi
+# Deleted by the team, a rerun unregisters it; the wrong delete then passes, so the check above is what caught it.
+rm src/test/java/com/acme/shop/FreshEntitiesPerRequest.java
+python3 "$HARNESS/apply_harness.py" . > .git/apply.log 2>&1 || cat .git/apply.log
+if "$MVN" -B test "${fresh[@]}" '-Dtest=LineApiTests#deletes*' > out.log 2>&1; then pass "FreshEntitiesPerRequest: deleted and unregistered, the tests run without it"
+else fail "FreshEntitiesPerRequest: the tests don't run once it's deleted"; tail -60 out.log; fi
+reset
+# fresh-entities block end
+
 # build-setup test block begin
 # The tests' database: H2 on the test classpath beside a server driver, and migrations switched off in test config fail. An
 # application that runs on H2 itself passes.

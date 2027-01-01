@@ -36,7 +36,7 @@ Which test to write, at what scope, and what proves it: `references/test-design.
   |---|---|
   | Unit test, `@WebMvcTest` | No database |
   | `@PersistenceTest` | The slice's transaction, rolled back |
-  | `@SpringBootTest` with MockMvc | Rollback only for writes that join the test's transaction; `REQUIRES_NEW`, `@Async` and after-commit listeners commit on their own |
+  | `@SpringBootTest` with MockMvc | Rollback only for writes that join the test's transaction; `REQUIRES_NEW` and `@Async` commit on their own. After-commit listeners don't run, and without the harness's `FreshEntitiesPerRequest` all requests share the entities the first one loaded |
   | `@IntegrationTest` (real port) | `reset.sql`, which the annotation runs before each class and after each test; the server commits on its own thread, so `@Transactional` on the test removes nothing |
   | Work that finishes later | Wait for its effect inside the test, so it doesn't write after the reset |
 

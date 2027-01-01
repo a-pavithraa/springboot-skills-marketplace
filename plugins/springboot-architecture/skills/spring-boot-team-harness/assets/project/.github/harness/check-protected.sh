@@ -25,13 +25,14 @@
 #   - changes the harness's plugin block in a pom.xml (NullAway, Spotless), or removes a line from .mvn/jvm.config
 #   - changes or deletes gradle/harness.gradle, or stops a Gradle build file applying it
 #   - stops LogLeakCheck running, by unregistering it or turning off JUnit's extension autodetection
+#   - stops FreshEntitiesPerRequest running, by unregistering it in spring.factories
 #   - adds @NullUnmarked to Java code, which NullAway then skips
 
 set -u
 base=${1:?usage: check-protected.sh <base-commit>}
 # A test the team names *ArchRuleTests (see the add-rule skill) or *PropertyTests (a rule over every input, see
 # writing-springboot-tests) holds a rule of its own, and is protected like the harness's.
-rule_tests='HarnessSupport|RuleChoices|CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|CodeRulesSupport|DesignRulesSupport|ConfigurationKeysSupport|BuildSetupSupport|UnusedCodeSupport|ModuleBoundariesSupport|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
+rule_tests='HarnessSupport|RuleChoices|CodeRulesTests|DesignRulesTests|ConfigurationKeysTests|BuildSetupTests|UnusedCodeTests|ModuleBoundariesTests|CodeRulesSupport|DesignRulesSupport|ConfigurationKeysSupport|BuildSetupSupport|UnusedCodeSupport|ModuleBoundariesSupport|ModularityTests|ArchUnitTests|ArchitectureRulesTest|LogLeakCheck|FreshEntitiesPerRequest|[A-Za-z0-9]+ArchRuleTests|[A-Za-z0-9]+PropertyTests'
 extensions=META-INF/services/org.junit.jupiter.api.extension.Extension
 fork=$(git merge-base "$base" HEAD)
 problems=()
@@ -43,6 +44,21 @@ problem() {
 # log_leak_check_registered <commit> <services-file>
 log_leak_check_registered() {
   git show "$1:$2" 2> /dev/null | grep -Eq '^[[:space:]]*[^#[:space:]]+\.LogLeakCheck[[:space:]]*$'
+}
+
+# fresh_entities_registered <commit> <spring.factories>: under how many of its two keys Spring finds the class. A
+# backslash continues a line, and the last assignment of a key wins.
+fresh_entities_registered() {
+  git show "$1:$2" 2> /dev/null | tr -d '\r' | awk '
+    { sub(/^[ \t]+/, ""); line = line $0 }
+    line !~ /^[ \t]*[#!]/ && sub(/\\$/, "", line) { next }
+    { key = line; sub(/[ \t=:].*/, "", key); value[key] = substr(line, length(key) + 1); line = "" }
+    END {
+      split("ContextCustomizerFactory TestExecutionListener", names, " ")
+      for (n in names)
+        found += value["org.springframework.test.context." names[n]] ~ /\.FreshEntitiesPerRequest([ \t,]|$)/
+      print found + 0
+    }'
 }
 
 # autodetection_on <commit> <properties-file>. The last assignment wins, as in java.util.Properties.
@@ -189,6 +205,10 @@ while IFS=$'\t' read -r status path; do
     */"$extensions")
       if log_leak_check_registered "$fork" "$path" && ! log_leak_check_registered HEAD "$path"; then
         problem "$path" "stops LogLeakCheck running, so nothing fails on personal data in logs."
+      fi ;;
+    */src/test/resources/META-INF/spring.factories | src/test/resources/META-INF/spring.factories)
+      if [ "$(fresh_entities_registered HEAD "$path")" -lt "$(fresh_entities_registered "$fork" "$path")" ]; then
+        problem "$path" "stops FreshEntitiesPerRequest running, so a test that rolls back can pass on a request that fails in production."
       fi ;;
     */junit-platform.properties)
       if log_leak_check_registered "$fork" "${path%/*}/$extensions" && autodetection_on "$fork" "$path" \

@@ -21,6 +21,9 @@ Each failure message says what is wrong and what to do instead. Start there; thi
 <!-- leak-check:begin -->
 | `LogLeakCheck` (around every test) | The app's code logs an email address or a credential | Log an internal id, or give the type a `toString` that leaves the value out |
 <!-- leak-check:end -->
+<!-- fresh-entities:begin -->
+| `FreshEntitiesPerRequest` (in `@Transactional` MockMvc tests) | A request's changes can't be saved, or a later request doesn't find them, once each request loads its own entities as in production | Fix how the code saves or deletes the entity, for example take a deleted child out of its parent's collection. Don't remove `@Transactional` or the assertion to get through |
+<!-- fresh-entities:end -->
 | `BuildSetupTests` | A Boot starter is in `test` scope; Flyway migrations exist without `spring-boot-starter-flyway`; `ddl-auto` creates or updates the schema, or code writes `flyway_schema_history`; two or more `@Scheduled` jobs share Boot's one scheduler thread; <!-- tests-area:begin -->tests run on another database than production, or with its migrations off; <!-- tests-area:end -->| Each failure message says what to do instead. Don't work around a missing feature by adding it to the test classpath only. Same record as `ConfigurationKeysTests`: never edit `harness_store` to get through |
 | `UnusedCodeTests` | <!-- design-area:begin -->A non-private method is called only from tests; <!-- design-area:end --><!-- correctness-area:begin -->a feature is wired up halfway: a setting nothing reads, a column nothing fills, a flag that is stored and at most shown again, a status nothing sets; <!-- correctness-area:end -->| Finish the wiring when this change is meant to, with a test of the effect; otherwise delete it. Don't open up internals for a test, and don't add a caller or a read only to pass: if you can't tell what was meant, or nothing calls it yet on purpose, ask the user |
 <!-- guardrails:begin -->
