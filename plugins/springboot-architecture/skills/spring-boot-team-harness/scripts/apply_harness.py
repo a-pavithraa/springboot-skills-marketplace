@@ -76,6 +76,10 @@ LOCK = ".claude/harness.lock"
 # The part of the harness each rule belongs to. --areas installs by it, and assess.py groups its findings by it.
 AREAS = ("modules", "design", "correctness", "null-safety", "tests", "determinism", "observability")
 RULE_TEST_FILES = ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java", "BuildSetupTests.java")
+# Each rule test names its rules and holds no more, so an agent that reads it reads the rules: how they check is in a
+# support class beside it.
+SUPPORT_OF = {name: name.replace("Tests.java", "Support.java")
+              for name in (*RULE_TEST_FILES, "ConfigurationKeysTests.java", "ModuleBoundariesTests.java")}
 TEST_RULES = {"testsUseJUnit5", "testsAreNotDisabled", "testsWaitForWhatTheyNeed", "unitTestsRunTheirOwnModulesServices",
               "testsLeaveTheContextClean", "springTestsTakeContainersFromTheContext",
               "controllerTestsGoThroughSpringMvc", "testsWaitWithADeadline", "webTestsLoadOnlyTheWebLayer",
@@ -1145,54 +1149,96 @@ class Changes:
         locked = self.lock.get(key)
         return locked in (printed, digest(content)) or key.endswith(".java") and locked == java_fingerprint(content)
 
-    def own(self, relative: str, text: str, source: Path):
-        """Write a file the harness owns: add it, or update it while nobody has edited the copy the harness wrote."""
+    def verdict(self, relative: str, text: str, source: Path) -> tuple[str, str]:
+        """What owning this file does: added, up to date or updated; or, with the reason, left out or kept."""
         target = self.project / relative
         key = Path(os.path.relpath(target, self.root)).as_posix()
         if self.left_out(relative):
-            self.keep(relative, f"deleted since the harness wrote it, so left out; remove its line in {LOCK} to get it back")
-            return
+            return "left out", f"deleted since the harness wrote it, so left out; remove its line in {LOCK} to get it back"
         if not target.exists():
-            self.write(relative, text, "added")
-        else:
-            content = target.read_text(encoding="utf-8")
-            printed = fingerprint(relative, content)
-            # A copy from before a rule asked for its level doesn't name the rule.
-            named = re.compile(r'"(\w+Tests\.\w+|LogLeakCheck\.[\w-]+)"')
-            unread = sorted(set(named.findall(text)) - set(named.findall(content)))
-            older = ("; the rule tests don't compile until then"
-                     if relative.endswith("RuleChoices.java") and "ArchRule chosen(" not in content else
-                     f"; until then harness-rules.properties doesn't reach "
-                     f"{', '.join(unread) if len(unread) < 4 else 'its rules'}" if unread else "")
-            if printed == fingerprint(relative, text):
+            return "added", ""
+        content = target.read_text(encoding="utf-8")
+        printed = fingerprint(relative, content)
+        # A copy from before a rule asked for its level doesn't name the rule.
+        named = re.compile(r'"(\w+Tests\.\w+|LogLeakCheck\.[\w-]+)"')
+        unread = sorted(set(named.findall(text)) - set(named.findall(content)))
+        older = ("; the rule tests don't compile until then"
+                 if relative.endswith("RuleChoices.java") and "ArchRule chosen(" not in content else
+                 f"; until then harness-rules.properties doesn't reach "
+                 f"{', '.join(unread) if len(unread) < 4 else 'its rules'}" if unread else "")
+        if printed == fingerprint(relative, text):
+            return "up to date", ""
+        if self.matches_lock(key, content, printed) or digest(content) in RELEASED.get(key, ()):
+            return "updated", ""
+        if key in self.lock:
+            return "kept", f"edited since the harness wrote it; merge {source} by hand{older}"
+        return "kept", f"not written by this harness; to take {source}, delete it and rerun{older}"
+
+    def own(self, relative: str, text: str, source: Path):
+        """Write a file the harness owns: add it, or update it while nobody has edited the copy the harness wrote."""
+        self.own_together([(relative, text, source)])
+
+    def own_together(self, files: list[tuple[str, str, Path]]):
+        """Own files that only compile together, such as a rule test and its support class: write them all, or, while
+        the team's copy of one stays, none, so no two come from different versions. When the team deleted the first,
+        the others go too."""
+        verdicts = [self.verdict(*file) for file in files]
+        held = next((i for i, (action, _) in enumerate(verdicts) if action in ("left out", "kept")), None)
+        for i, ((relative, text, _), (action, reason)) in enumerate(zip(files, verdicts)):
+            key = Path(os.path.relpath(self.project / relative, self.root)).as_posix()
+            if action in ("left out", "kept"):
+                self.keep(relative, reason)
+                continue
+            if held is not None and verdicts[0][0] == "left out":
+                self.disown(relative, text, f"{Path(files[0][0]).name} was deleted")
+                continue
+            if held is not None and action != "up to date":
+                if action == "updated":
+                    self.keep(relative, f"not updated: {Path(files[held][0]).name} beside it is kept, and the two "
+                                        "only compile from one version")
+                continue
+            if action == "up to date":
                 self.keep(relative, "up to date")
-            elif self.matches_lock(key, content, printed) or digest(content) in RELEASED.get(key, ()):
-                self.write(relative, text, "updated")
-            elif key in self.lock:
-                self.keep(relative, f"edited since the harness wrote it; merge {source} by hand{older}")
-                return
             else:
-                self.keep(relative, f"not written by this harness; to take {source}, delete it and rerun{older}")
-                return
-        self.locked[key] = fingerprint(relative, text)
-        self.current.add(key)
+                self.write(relative, text, action)
+            self.locked[key] = fingerprint(relative, text)
+            self.current.add(key)
+
+    def edited(self, relative: str, text: str) -> bool:
+        """Whether the file is there and differs both from what the harness wrote and from this text."""
+        target = self.project / relative
+        if not target.exists():
+            return False
+        key = Path(os.path.relpath(target, self.root)).as_posix()
+        content = target.read_text(encoding="utf-8")
+        printed = fingerprint(relative, content)
+        return not self.matches_lock(key, content, printed) and printed != fingerprint(relative, text)
 
     def disown(self, relative: str, text: str, reason: str):
         """Remove a file the harness wrote and no longer wants, unless someone has edited it."""
-        target = self.project / relative
-        key = Path(os.path.relpath(target, self.root)).as_posix()
-        if target.exists():
-            content = target.read_text(encoding="utf-8")
-            printed = fingerprint(relative, content)
-            if not self.matches_lock(key, content, printed) and printed != fingerprint(relative, text):
+        self.disown_together([(relative, text)], reason)
+
+    def disown_together(self, files: list[tuple[str, str]], reason: str):
+        """Remove files that only compile together, unless someone has edited one of them: then all of them stay."""
+        edited = [relative for relative, text in files if self.edited(relative, text)]
+        for relative, text in files:
+            target = self.project / relative
+            key = Path(os.path.relpath(target, self.root)).as_posix()
+            if relative in edited:
                 self.keep(relative, f"edited since the harness wrote it; {reason}, so delete it by hand")
-                return
-            if not self.dry_run:
-                target.unlink()
-                if not any(target.parent.iterdir()):
-                    target.parent.rmdir()
-            self.lines.append(f"{'removed':8} {relative}")
-        self.locked.pop(key, None)
+                continue
+            if edited:
+                if target.exists():
+                    self.keep(relative, f"{reason}, but {Path(edited[0]).name} beside it is edited and calls it, "
+                                        "so delete the two by hand")
+                continue
+            if target.exists():
+                if not self.dry_run:
+                    target.unlink()
+                    if not any(target.parent.iterdir()):
+                        target.parent.rmdir()
+                self.lines.append(f"{'removed':8} {relative}")
+            self.locked.pop(key, None)
 
     def save_lock(self):
         if self.locked != self.lock:
@@ -1660,11 +1706,22 @@ def keep_rules(text: str, test_class: str, areas: set[str] | frozenset[str],
     text = RULE_METHOD.sub(lambda rule: rule.group(0) if (rule_area(test_class, rule.group(1)) in areas
                                                           or always_installed(test_class, rule.group(1)))
                            and rule.group(1) not in dropped else "", text)
-    text = without_unused_members(text)
-    # A name in a comment or a .because text isn't a use: "classes" is also an English word.
+    return without_unused_imports(without_unused_members(text))
+
+
+def without_unused_imports(text: str) -> str:
+    """The class without the imports nothing in it uses, which Spotless's check would reject."""
+    # A name in a comment or a .because text isn't a use: "classes" is also an English word. Nor is a local variable
+    # of the same name a use of a static method: a static method is used where it is called.
     body = TEXT_OR_COMMENT.sub(" ", IMPORT.sub("", text))
-    return IMPORT.sub(lambda line: line.group(0) if line.group(1).endswith("*")
-                      or re.search(r"\b" + re.escape(line.group(1).rsplit(".", 1)[-1]) + r"\b", body) else "", text)
+
+    def used(line: re.Match) -> bool:
+        name = line.group(1).rsplit(".", 1)[-1]
+        if line.group(0).startswith("import static ") and name[0].islower():
+            return re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", body) is not None
+        return re.search(rf"\b{re.escape(name)}\b", body) is not None
+
+    return IMPORT.sub(lambda line: line.group(0) if line.group(1).endswith("*") or used(line) else "", text)
 
 
 def without_unused_members(text: str) -> str:
@@ -1697,6 +1754,43 @@ def without_unused_members(text: str) -> str:
                 # The blank line above goes with it.
                 dropped.update(range(begin - (not lines[begin - 1].strip()), end))
     return "\n".join(line for i, line in enumerate(lines) if i not in dropped)
+
+
+def without_unused_support(support: str, tests: str) -> str:
+    """The support class without the members neither it nor its rule test uses, such as the condition of a rule that
+    was left out, and without the imports only those used."""
+    blank = TEXT_OR_COMMENT.sub(lambda found: re.sub(r"[^\n]", " ", found.group(0)), support)
+    lines, bare = support.split("\n"), blank.split("\n")
+    start = next(i for i, line in enumerate(bare) if re.match(r"(?:final )?class ", line)) + 1
+    members, begin, depth = [], None, 0
+    for i in range(start, len(lines)):
+        if begin is None:
+            if not lines[i].startswith("    ") or not bare[i].strip():
+                continue
+            begin = i
+        depth += sum(bare[i].count(c) for c in "{(") - sum(bare[i].count(c) for c in "})")
+        if depth == 0 and bare[i].rstrip().endswith((";", "}")):
+            members.append((begin, i + 1))
+            begin = None
+    names = {}
+    for begin, end in members:
+        head = re.sub(r"@\w+(?:\([^)]*\))?", " ", "\n".join(bare[begin:end]))
+        named = re.match(r"\s*(?:(?:private|static|final)\s+)*(?!private\b)[^=({;]*?(\w+)\s*[=({;]", head)
+        if named and not head.lstrip().startswith("private "):
+            names.setdefault(named.group(1), []).append((begin, end))
+    tests_code = TEXT_OR_COMMENT.sub(" ", tests)
+    dropped: set[int] = set()
+    while unused := [name for name, spans in names.items() if not re.search(rf"\b{name}\b", tests_code)
+                     and not re.search(rf"\b{name}\b", "\n".join(
+                         line for i, line in enumerate(bare) if i not in dropped
+                         and not any(begin <= i < end for begin, end in spans)))]:
+        for name in unused:
+            for begin, end in names.pop(name):
+                # The comments and the blank line above go with it.
+                while begin > start and lines[begin - 1].strip().startswith(("//", "/*", "*")):
+                    begin -= 1
+                dropped.update(range(begin - (not lines[begin - 1].strip()), end))
+    return without_unused_imports("\n".join(line for i, line in enumerate(lines) if i not in dropped))
 
 
 def areas_in(source: Path) -> set[str]:
@@ -1761,10 +1855,11 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if without_nullaway_why or not asked_for_nullaway and not runs_nullaway(project, declared, gradle):
         nullaway = "off"
     test_folder = Path(folder) / "src/test/java" / Path(*base_package.split("."))
-    changes.asked |= {(test_folder / name).as_posix() for name in RULE_TEST_FILES
-                      if areas and areas & areas_in(ASSETS / "tests" / name)}
+    changes.asked |= {(test_folder / file).as_posix() for name in RULE_TEST_FILES
+                      if areas and areas & areas_in(ASSETS / "tests" / name) for file in (name, SUPPORT_OF[name])}
     if modules or (areas and "modules" in areas):
         changes.asked |= {(test_folder / "ModuleBoundariesTests.java").as_posix(),
+                          (test_folder / SUPPORT_OF["ModuleBoundariesTests.java"]).as_posix(),
                           *((Path(folder) / skills / "add-module/SKILL.md").as_posix() for skills in SKILL_DIRS)}
     asked_for_pack = observability or (areas and "observability" in areas)
     # The other rule tests don't compile without the first, and the build file applies the second.
@@ -1968,6 +2063,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
 
     existing_boundary_test = next((path for path in (project / "src" / "test").rglob("*.java")
                                    if path.name != "ModuleBoundariesTests.java"
+                                   and not (path.name == SUPPORT_OF["ModuleBoundariesTests.java"]
+                                            and (path.parent / "ModuleBoundariesTests.java").exists())
                                    and "ApplicationModules.of(" in path.read_text(encoding="utf-8", errors="replace")),
                                   None)
     if gradle:
@@ -2168,9 +2265,9 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
                 "ModuleBoundariesTests adds the violation record and the unused allowedDependencies check; remove "
                 "the other test's verify() call, and keep it only for Documenter or module tests")
     else:
-        changes.disown((test_dir / "ModuleBoundariesTests.java").as_posix(),
-                       render((ASSETS / "tests" / "ModuleBoundariesTests.java").read_text(encoding="utf-8"), True),
-                       "--no-modules doesn't use it")
+        changes.disown_together([((test_dir / name).as_posix(), render((ASSETS / "tests" / name).read_text(encoding="utf-8"), True))
+                                 for name in ("ModuleBoundariesTests.java", SUPPORT_OF["ModuleBoundariesTests.java"])],
+                                "--no-modules doesn't use it")
     rule_areas = areas if areas is not None else installed_rule_areas(project / test_dir)
     for test in tests:
         text = render((ASSETS / "tests" / test).read_text(encoding="utf-8"))
@@ -2181,10 +2278,15 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             text = keep_rules(text, test.removesuffix(".java"), rule_areas)
         if boot3:
             text = keep_rules(text, test.removesuffix(".java"), frozenset(AREAS), BOOT4_ONLY_RULES)
+        support = SUPPORT_OF.get(test)
+        support_text = (without_unused_support(render((ASSETS / "tests" / support).read_text(encoding="utf-8")), text)
+                        if support else "")
         if test in RULE_TEST_FILES and "@Test" not in text:
-            changes.disown((test_dir / test).as_posix(), text, "none of the areas chosen has a rule in it")
+            changes.disown_together([((test_dir / test).as_posix(), text), ((test_dir / support).as_posix(), support_text)],
+                                    "none of the areas chosen has a rule in it")
             continue
-        changes.own((test_dir / test).as_posix(), text, ASSETS / "tests" / test)
+        changes.own_together([((test_dir / test).as_posix(), text, ASSETS / "tests" / test)]
+                             + ([((test_dir / support).as_posix(), support_text, ASSETS / "tests" / support)] if support else []))
     for relative, text in seeded.items():
         changes.write(relative, text, "patched" if (project / relative).exists() else "added")
     if seed_note:

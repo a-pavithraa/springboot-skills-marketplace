@@ -509,10 +509,13 @@ def rule_catalog() -> dict[str, dict]:
     catalog = {}
     for name in (*RULE_TEST_FILES, "ConfigurationKeysTests.java"):
         source = (SCRIPTS.parent / "assets" / "tests" / name).read_text(encoding="utf-8")
+        # A constant a reason names may live in the support class beside the rules.
+        support = SCRIPTS.parent / "assets" / "tests" / name.replace("Tests.java", "Support.java")
+        constants = source + (support.read_text(encoding="utf-8") if support.exists() else "")
         for method in RULE_METHOD.finditer(source):
             because = re.search(r'\.because\((.*?")\s*\)', method.group(0), re.S)
             parts = re.findall(r'"((?:[^"\\]|\\.)*)"|\b([A-Z][A-Z0-9_]+)\b', because.group(1)) if because else []
-            why = "".join(literal.replace('\\"', '"') or constant(source, name_) for literal, name_ in parts) \
+            why = "".join(literal.replace('\\"', '"') or constant(constants, name_) for literal, name_ in parts) \
                 or BUILD_RULE_WHY.get(method.group(1), "")
             test_class = name.removesuffix(".java")
             catalog[f"{test_class}.{method.group(1)}"] = {
@@ -1269,9 +1272,11 @@ def assess_gates(target: Path, base: str, log: Path, modules: bool | list[str] |
     every_rule = (["--areas", "design,correctness,tests,determinism,observability", "--no-observability"]
                   if installed_rule_areas(test_dir) is not None else [])
     # The installer leaves alone a rule test it can't tell is its own, edited or without the lock; here it starts over.
-    # BuildSetupTests stays, so that it still sees an installed harness and keeps its other choices.
+    # BuildSetupTests stays, so that it still sees an installed harness and keeps its other choices. The support class
+    # beside each goes with it: a partial one left beside the full rule test doesn't compile.
     for name in ("CodeRulesTests.java", "DesignRulesTests.java", "UnusedCodeTests.java") if every_rule else ():
         (test_dir / name).unlink(missing_ok=True)
+        (test_dir / name.replace("Tests.java", "Support.java")).unlink(missing_ok=True)
     applied = run([sys.executable, str(SCRIPTS / "apply_harness.py"), str(target), *(["--boot3"] if boot3 else []),
                    *null_checks(target), *every_rule,
                    *([] if modules is None else ["--no-modules"] if modules is False else ["--modules"] if modules is True
