@@ -1,6 +1,6 @@
 # Errors between services: what Spring does, and whether three signals hold up
 
-**Status:** Research finished 2027-01-02. No skill, template or script changed yet: start from [Decision and next steps](#decision-and-next-steps). Codex checked the 36 claims against source; its corrections are in the text and listed under [Codex review](#codex-review). The rules were then tried on [172 public repositories](#trial-on-172-public-repositories).
+**Status:** Research finished 2027-01-02. Pull request 1 of [Decision and next steps](#decision-and-next-steps) is built; pull request 2 is next. Codex checked the 36 claims against source; its corrections are in the text and listed under [Codex review](#codex-review). The rules were then tried on [172 public repositories](#trial-on-172-public-repositories).
 
 **Goal:** Say how a Spring Boot 4 service should receive, translate and return errors from other services. Then decide whether three proposed `assess.py` signals are sound, or whether the sources show a more serious one.
 
@@ -32,13 +32,45 @@ The template fix comes first: it is small, and every project that copies the tem
 
 **Pull request 1: templates for new projects**
 
-- [ ] `exception-handler.java`: rethrow `AccessDeniedException` and `AuthenticationException` ([the fix](#the-fix)), only for projects with Spring Security, since the types aren't there otherwise. Say beside it not to turn on `renderUnhandledExceptions`.
-- [ ] `exception-handler.java`: give each validation error its field and message, never the rejected value, and a `code`. Override `handleHandlerMethodValidationException` too. Don't set a title without a `type`.
-- [ ] `exception-handler.java`: map an "unavailable" exception to 503 and an unusable answer to 502. The choice of status is judgement ([section D](#d-500-502-503-or-504)).
-- [ ] `http-service-client.java`: register the 404 decorator. Translate the client's errors and I/O failures into those two exceptions where the client is called, because status handlers never see a timeout.
-- [ ] `resilience-service.java` and `spring-boot-4-features.md`: retry only the "unavailable" exception. Say that retrying a write needs an operation that is safe to repeat.
-- [ ] `architecture-guide.md`: each service owns its handler and exceptions; share the error format and codes, not the handler; never forward another service's message.
-- [ ] Tests first, failing without the fix: method-security denial as a user (403) and anonymous (401 with `WWW-Authenticate`), downstream 404, 409, 503 and timeout, and validation errors. The sample check uses `resilience-service` today and never the HTTP client template.
+- [x] Tests first, failing without the fix: `tests/harness-sample/check-error-templates.sh`. A script test can't see a status, so the check runs the templates. See [the run without the fix](#pull-request-1-without-the-fix).
+- [x] `exception-handler.java`: rethrow `AccessDeniedException` and `AuthenticationException` ([the fix](#the-fix)). The method is there by default, and a project without Spring Security deletes it: forgetting that fails the compile, while forgetting to enable a commented-out method ships the bug. It says to leave `renderUnhandledExceptions` off.
+- [x] `exception-handler.java`: give each validation error its field, code (the constraint) and message. Override `handleHandlerMethodValidationException` too. No title without a `type`.
+- [x] `exception-handler.java`: `DependencyUnavailableException` to 503 and `DependencyFailedException` to 502.
+- [x] `http-service-client.java`: translate failures in the one class that calls the client.
+- [x] `resilience-service.java` and `spring-boot-4-features.md`: retry only `DependencyUnavailableException`, and a write only when repeating it is safe.
+- [x] `architecture-guide.md`: each service owns its handler and exceptions; share the error format and codes, not the handler; never forward another service's message.
+
+Changed from the first version of this plan, after reading it against the templates:
+
+- **No 404 decorator.** It works per group, and the template's interface also has `List` methods, which it turns into `null` ([section A](#default)). The caller catches `NotFound` instead, and the interface no longer returns `Optional`.
+- **"Unavailable" is now defined:** no answer, a broken-off one, 502, 503 or 504. Sections C and D disagreed: C retries those three statuses, D answers every 5xx with a 502, which isn't retried. A timeout is a 503 here, not D's 504, so that one exception means "a retry can help".
+- **The rejected value also hides in Spring's own message** when a form field has the wrong type, so the handler replaces that message. RAN.
+- **`handleHandlerMethodValidationException` also gets return values**, which are our fault: still a 500. RAN.
+- **The client and retry templates didn't compile.** They used types nothing declared, and no check compiled the client. They now do, in `check.sh` too, and CI runs when a template changes.
+
+<a id="pull-request-1-without-the-fix"></a>
+**Pull request 1 without the fix.** RAN 2027-01-02: the final tests of `check-error-templates.sh` against the templates of `a526697`.
+
+- Error handler, unchanged: 15 of 18 fail. A refused user and a caller who isn't logged in both get 500, and no validation error names its field.
+- Client and retry: they don't compile as they were. With only the missing types and plain methods that pass each call on, 23 of 27 fail, with the JDK client and with Reactor Netty alike. Every outage is a 500, and a 404, a 400 and a 500 are each retried for 7 seconds.
+- With the fix, all pass.
+
+Codex then reviewed the change twice. These findings were real and are fixed, each with a test that failed first:
+
+- **Reactor Netty's timeout while the body is read** wasn't an outage. Spring Boot picks Netty by itself once WebClient brings it in, so the tests now run with both clients.
+- **A constrained parameter** was named as in Java, not as in the request (`limit` for `@RequestParam("page-size")`).
+- **The client's search methods** had no translating method in the class that callers must use.
+- **An empty answer** came through as a success holding `null`, or as "not found". It is a 502 now.
+- **A content type that can't be read** throws `InvalidMediaTypeException`, not a `RestClientException`. It was a 500 and is a 502 now.
+- **A constraint on the parameters together** was left out when one of them was wrong by itself too.
+- **The check said ok when Maven skipped the tests**, such as with `MAVEN_ARGS=-DskipTests`.
+
+Rejected:
+
+- A 502 for every 4xx of the other service. It refused our request, so the fault is ours: a 500, as in [section D](#d-500-502-503-or-504).
+- Removing a map's key from a field's path, since `prices[EUR]` needs it, and filtering messages that quote the value, which is the constraint's own choice. Hibernate Validator's `LuhnCheck`, `Mod10Check` and `Mod11Check` do quote it. The template says so.
+
+Out of a handler's reach: Spring 7.1.1 lets a request through that breaks only a constraint on the parameters together, since `MethodValidationResult.hasErrors()` looks at single parameters alone. RAN: 200.
 
 **Pull request 2: existing projects**
 
@@ -131,13 +163,13 @@ RAN with the JDK client, and again with Reactor Netty:
 | 5xx | `HttpServerErrorException` subclass | `WebClientResponseException` subclass (from source, not run) |
 | Refused connection | `ResourceAccessException` | `WebClientRequestException` |
 | Timeout before the headers | `ResourceAccessException` | `WebClientRequestException` |
-| Body stalls after the headers | **JDK: plain `RestClientException`. Reactor Netty: Netty's raw `ReadTimeoutException`** | not run |
+| Body stalls after the headers | **JDK: plain `RestClientException`. Reactor Netty: Netty's raw `ReadTimeoutException` if none of the body came, a `RestClientException` around it if some did** | not run |
 | Body is not valid JSON | `RestClientException`, caused by `HttpMessageNotReadableException` | `DecodingException` |
 | No converter for the content type | `UnknownContentTypeException` | `WebClientResponseException` |
 
 Consequences:
 
-- Catching only `ResourceAccessException` misses a timeout while the body is read. Catching `RestClientException` misses Reactor Netty's case, whose exception is not one. Other request factories are UNVERIFIED.
+- Catching only `ResourceAccessException` misses a timeout while the body is read. Catching `RestClientException` misses Reactor Netty's case, whose exception is not one. Looking for an `IOException` among the causes misses both of Netty's, since `ReadTimeoutException` is none. Other request factories are UNVERIFIED.
 - `WebClient`'s `DecodingException` is neither of the two `WebClient*Exception` types.
 - **Status handlers never see I/O failures.** They run after a response arrives. RAN: the predicate was called 0 times across a timeout and a refused connection. Translate I/O failures where the client is called.
 - A `RuntimeException` thrown in a status handler comes out unchanged. RAN.
@@ -509,7 +541,7 @@ Source paths are at Framework `v7.1.1`, Security `7.2.1` and Boot `v4.2.1` unles
 - **C9.** A 204 or an empty 200 gives an empty Optional without the decorator. RAN.
 - **C10.** Feign returns an empty Optional on 404 only with `dismiss404`; its `DefaultDecoder` and `OptionalDecoder` both do so then. `InvocationContext.java:119`, `DefaultDecoder.java:40`, `Util.java:248` (Feign `110867f`); not run.
 - **C11.** A refused connection, and a timeout before the headers, give `ResourceAccessException` from `RestClient` and `WebClientRequestException` from `WebClient`. RAN.
-- **C12.** A body that stalls after the headers gives `RestClientException` with the JDK client and Netty's `ReadTimeoutException` with Reactor Netty. RAN.
+- **C12.** A body that stalls after the headers gives `RestClientException` with the JDK client and Netty's `ReadTimeoutException` with Reactor Netty, raw or, once part of the body came, inside a `RestClientException`. RAN.
 - **C13.** Status handlers are not called for a refused connection or a timeout before the headers; they may already have run when a later body read fails. RAN for the first two, 0 calls.
 - **C14.** An ordinary `RuntimeException` from a status handler is not wrapped; an `IOException` or `UncheckedIOException` is. RAN; `DefaultRestClient.java:205`.
 - **C15.** `@Retryable` with empty `includes` and `excludes` and no `predicate` retries any exception. `Retryable.java:75`; Framework reference, "Resilience Features".

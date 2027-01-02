@@ -4128,7 +4128,7 @@ git archive "$(git rev-list --max-parents=0 HEAD)" | tar -x -C "$fresh"
 if (
   cd "$fresh" && git init -q
   templates="$HARNESS/../../creating-springboot-projects/assets"
-  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.testcontainers</groupId><artifactId>testcontainers-postgresql</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>|; s|(<plugins>\n)|$1      <plugin>\n        <groupId>org.apache.maven.plugins</groupId>\n        <artifactId>maven-compiler-plugin</artifactId>\n        <configuration>\n          <showDeprecation>true</showDeprecation>\n          <failOnWarning>true</failOnWarning>\n        </configuration>\n      </plugin>\n|' pom.xml
+  perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-security</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-restclient</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-resttestclient</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.testcontainers</groupId><artifactId>testcontainers-postgresql</artifactId><scope>test</scope></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>|; s|(<plugins>\n)|$1      <plugin>\n        <groupId>org.apache.maven.plugins</groupId>\n        <artifactId>maven-compiler-plugin</artifactId>\n        <configuration>\n          <showDeprecation>true</showDeprecation>\n          <failOnWarning>true</failOnWarning>\n        </configuration>\n      </plugin>\n|' pom.xml
   grep -q showDeprecation pom.xml || exit 1  # set -e is off inside an if
   j=src/main/java/com/acme/shop && mkdir -p $j/config $j/shared $j/products/domain/vo
   from_template() {  # <template> <type name> <type> <field> <target>
@@ -4155,12 +4155,12 @@ if (
   from_template value-object ProductId Long id products/domain/vo/ProductId
   from_template value-object ProductCode String code products/domain/vo/ProductCode
   # The feature templates the creator starts a brief from, before it reads their section of spring-boot-4-features.md.
-  mkdir -p $j/products/service
   from_template api-versioning-config Product - - config/ApiVersioningConfig
   from_template package-info-jspecify Product - - products/package-info
-  from_template resilience-service Price - - products/service/PriceService
-  printf 'package com.acme.shop.products.service;\n\npublic record Price(String id, long cents) {}\n' > $j/products/service/Price.java
-  printf 'package com.acme.shop.products.service;\n\nimport java.util.Optional;\n\npublic interface PriceClient {\n    Optional<Price> getById(String id);\n}\n' > $j/products/service/PriceClient.java
+  for template in http-service-client resilience-service; do
+    python3 "$HERE/materialize.py" "$templates/$template.java" src/main/java \
+      PACKAGE=com.acme.shop MODULE=products NAME=Price name=prices > /dev/null || exit 1
+  done
   # What the templates leave to the project.
   perl -0pi -e 's|(    // Optional: gen)|    public static ProductId generate() {\n        return new ProductId(1L);\n    }\n\n$1|' $j/products/domain/vo/ProductId.java
   perl -0pi -e 's|(    // Optional: gen)|    public static ProductCode generate() {\n        return new ProductCode("P-1");\n    }\n\n$1|' $j/products/domain/vo/ProductCode.java

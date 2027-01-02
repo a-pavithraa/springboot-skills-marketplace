@@ -96,12 +96,12 @@ public class ProductService {
 
     // 1 initial attempt + maxRetries — up to 5 total invocations here
     @Retryable(
-        includes = {RuntimeException.class},
+        includes = {DependencyUnavailableException.class},
         maxRetries = 4,
         delay = 2000L  // milliseconds
     )
-    public Optional<Product> fetchFromExternalApi(String id) {
-        return externalClient.getById(id);
+    public Optional<ProductDTO> fetchFromExternalApi(Long id) {
+        return integration.fetchById(id);
     }
 
     // Optional: Advanced configuration with exponential backoff (up to 4 total invocations)
@@ -116,6 +116,11 @@ public class ProductService {
     }
 }
 ```
+
+**What to retry:**
+- Name the exception that can pass. A bare `@Retryable`, like `includes = RuntimeException.class`, retries every exception, so a 404 or a 400 is asked for four times and fails seconds later. `DependencyUnavailableException` is what the client in `http-service-client.java` throws for no answer, 502, 503 and 504.
+- `includes` matches nested causes too, but `IOException.class` is no substitute: it retries a refused connection, not a 503, nor Reactor Netty's timeout while the body is read.
+- Retry a write (POST, PATCH) only when the other service can tell a repeat, such as by an idempotency key. After a timeout the first request may have been carried out.
 
 **Configuration:**
 - Requires `@EnableResilientMethods` on a `@Configuration` class
@@ -306,10 +311,10 @@ ProductClient productClient(RestClient.Builder builder) {
 @HttpExchange
 public interface ProductClient {
     @GetExchange(url = "/api/products/{id}")
-    Optional<ProductDTO> findById(@PathVariable Long id);
+    ProductDTO findById(@PathVariable Long id);
 
     @PostExchange(url = "/api/products")
-    ProductDTO create(CreateProductRequest request);
+    ProductDTO create(@RequestBody CreateProductRequest request);
 }
 
 // 2. Auto-configure — group organizes services sharing the same HTTP client config
@@ -323,10 +328,15 @@ public class ClientConfig {
 **Features:**
 - `@HttpExchange` - Mark interface as HTTP client
 - `@GetExchange`, `@PostExchange`, `@PutExchange`, `@DeleteExchange` - HTTP methods
-- API versioning support: `@GetExchange(url = "...", version = "2.0")`
+- API versioning support: `@GetExchange(url = "...", version = "2.0")`, with `spring.http.serviceclient.<group>.apiversion.insert.*` saying how to send it
 - Path variables: `@PathVariable`
 - Query params: `@RequestParam`
 - Request body: Method parameter
+
+**When the other service fails:**
+- A 404 throws `HttpClientErrorException.NotFound`, also when the method returns `Optional`. Catch it where the client is called, as the template does. `NotFoundRestClientAdapterDecorator` gives an empty `Optional` instead, but for the whole group, and a `List` method then returns `null`.
+- Translate failures in the one class that calls the client, not in a status handler, which never sees a timeout or a refused connection. An `IOException` among the causes means no answer came, or only part of one. With Reactor Netty, which Spring Boot picks once WebClient brings it in, so does Netty's `ReadTimeoutException`, which is not an `IOException`; the template handles both.
+- `exception-handler.java` turns the template's two exceptions into 503 and 502.
 
 **Configuration (application.yml):**
 ```yaml

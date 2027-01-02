@@ -1,13 +1,13 @@
 package {{PACKAGE}}.{{MODULE}}.client;
 
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.service.annotation.GetExchange;
 import org.springframework.web.service.annotation.HttpExchange;
 import org.springframework.web.service.annotation.PostExchange;
 
 import java.util.List;
-import java.util.Optional;
 
 /**
  * HTTP Service Client template (Spring Boot 4 simplified approach).
@@ -23,6 +23,9 @@ import java.util.Optional;
  * - Type-safe API definitions
  * - Supports API versioning
  * - Built-in JSON serialization
+ *
+ * Call it only through {{NAME}}IntegrationService below, which turns the other service's failures into this service's
+ * own exceptions.
  */
 @HttpExchange
 public interface {{NAME}}Client {
@@ -34,10 +37,11 @@ public interface {{NAME}}Client {
     List<{{NAME}}DTO> findAll();
 
     /**
-     * GET with path variable.
+     * GET with path variable. Not an Optional: a 404 throws HttpClientErrorException.NotFound whatever the return type.
+     * NotFoundRestClientAdapterDecorator changes that, but for every method of the group: findAll would return null.
      */
     @GetExchange(url = "/api/{{MODULE}}/{id}")
-    Optional<{{NAME}}DTO> findById(@PathVariable Long id);
+    {{NAME}}DTO findById(@PathVariable Long id);
 
     /**
      * GET with query parameters.
@@ -46,7 +50,7 @@ public interface {{NAME}}Client {
     List<{{NAME}}DTO> search(@RequestParam("q") String query);
 
     /**
-     * GET with API versioning (v1.0).
+     * GET with API versioning (v1.0). Without the apiversion property below, the call throws IllegalStateException.
      */
     @GetExchange(url = "/api/{{MODULE}}/search", version = "1.0")
     List<{{NAME}}DTO> searchV1(@RequestParam("q") String query);
@@ -61,8 +65,20 @@ public interface {{NAME}}Client {
      * POST request.
      */
     @PostExchange(url = "/api/{{MODULE}}")
-    {{NAME}}DTO create(Create{{NAME}}Request request);
+    {{NAME}}DTO create(@RequestBody Create{{NAME}}Request request);
 }
+
+// ============================================================
+// THE OTHER SERVICE'S JSON: only the fields this service reads
+// ============================================================
+
+// package {{PACKAGE}}.{{MODULE}}.client;
+//
+// public record {{NAME}}DTO(Long id, String name) {}
+
+// package {{PACKAGE}}.{{MODULE}}.client;
+//
+// public record Create{{NAME}}Request(String name) {}
 
 // ============================================================
 // CLIENT CONFIGURATION - Spring Boot 4 Simplified Approach
@@ -110,19 +126,41 @@ public interface {{NAME}}Client {
 //         read-timeout: 10s
 //         default-header:            # HttpClientProperties.defaultHeader (singular)
 //           X-Client-Version: "1.0"
+//         apiversion:                # how searchV1 and searchV2 send their version
+//           insert:
+//             header: API-Version
 
 // ============================================================
-// USAGE IN SERVICE
+// THE ONE CALLER: failures become this service's own
 // ============================================================
 
 // package {{PACKAGE}}.{{MODULE}}.service;
 //
+// import {{PACKAGE}}.{{MODULE}}.client.Create{{NAME}}Request;
 // import {{PACKAGE}}.{{MODULE}}.client.{{NAME}}Client;
+// import {{PACKAGE}}.{{MODULE}}.client.{{NAME}}DTO;
+// import {{PACKAGE}}.shared.DependencyFailedException;
+// import {{PACKAGE}}.shared.DependencyUnavailableException;
+// import {{PACKAGE}}.shared.DomainException;
+// import org.springframework.http.InvalidMediaTypeException;
 // import org.springframework.stereotype.Service;
+// import org.springframework.web.client.HttpClientErrorException;
+// import org.springframework.web.client.HttpServerErrorException;
+// import org.springframework.web.client.RestClientException;
+// import java.io.IOException;
 // import java.util.List;
+// import java.util.Optional;
+// import java.util.function.Supplier;
 //
+// /**
+//  * Calls {{NAME}}Client and translates what goes wrong. The two Dependency exceptions come with exception-handler.java,
+//  * which answers them with 503 and 502. A status handler on the RestClient is no place for this: it never sees a
+//  * timeout or a refused connection.
+//  */
 // @Service
 // public class {{NAME}}IntegrationService {
+//     private static final String OTHER_SERVICE = "{{name}}";
+//
 //     private final {{NAME}}Client client;
 //
 //     public {{NAME}}IntegrationService({{NAME}}Client client) {
@@ -130,12 +168,80 @@ public interface {{NAME}}Client {
 //     }
 //
 //     public List<{{NAME}}DTO> fetchAll() {
-//         return client.findAll();
+//         return call(client::findAll);
 //     }
 //
-//     public {{NAME}}DTO fetchById(Long id) {
-//         return client.findById(id)
-//             .orElseThrow(() -> new NotFoundException("{{NAME}} not found: " + id));
+//     public List<{{NAME}}DTO> search(String query) {
+//         return call(() -> client.search(query));
+//     }
+//
+//     public List<{{NAME}}DTO> searchV1(String query) {
+//         return call(() -> client.searchV1(query));
+//     }
+//
+//     public List<{{NAME}}DTO> searchV2(String query) {
+//         return call(() -> client.searchV2(query));
+//     }
+//
+//     /** Empty when the other service has none. Whether that is a 404 of ours is for the caller to say. */
+//     public Optional<{{NAME}}DTO> fetchById(Long id) {
+//         try {
+//             return Optional.of(call(() -> client.findById(id)));
+//         } catch (HttpClientErrorException.NotFound e) {
+//             return Optional.empty();
+//         }
+//     }
+//
+//     /** A refusal that means something here becomes our own error, in our own words: never pass on e.getMessage(). */
+//     public {{NAME}}DTO create(Create{{NAME}}Request request) {
+//         try {
+//             return call(() -> client.create(request));
+//         } catch (HttpClientErrorException.Conflict e) {
+//             throw new DomainException("ALREADY_EXISTS", "{{NAME}} already exists");
+//         }
+//     }
+//
+//     private static <T> T call(Supplier<T> request) {
+//         T answer;
+//         try {
+//             answer = request.get();
+//         } catch (HttpClientErrorException e) {
+//             // It refused our request. Unless the caller knows what that means, it is our bug: a 500.
+//             throw e;
+//         } catch (HttpServerErrorException.BadGateway
+//                 | HttpServerErrorException.ServiceUnavailable
+//                 | HttpServerErrorException.GatewayTimeout e) {
+//             throw new DependencyUnavailableException(OTHER_SERVICE, e);
+//         } catch (RuntimeException e) {
+//             if (noWholeAnswer(e)) {
+//                 throw new DependencyUnavailableException(OTHER_SERVICE, e);
+//             }
+//             // A 500, unreadable JSON, or a content type that is none.
+//             if (e instanceof RestClientException || e instanceof InvalidMediaTypeException) {
+//                 throw new DependencyFailedException(OTHER_SERVICE, e);
+//             }
+//             throw e;
+//         }
+//         // A success without a body. A call that expects none needs a method of its own.
+//         if (answer == null) {
+//             throw new DependencyFailedException(OTHER_SERVICE, new IllegalStateException("The answer is empty"));
+//         }
+//         return answer;
+//     }
+//
+//     /**
+//      * It sent nothing, or broke off: an IOException among the causes, or Reactor Netty's timeout, which is none and can
+//      * come without a RestClientException around it. By name, since Netty is there only when something brings it in, such
+//      * as WebClient; Spring Boot then prefers it to the JDK's client.
+//      */
+//     private static boolean noWholeAnswer(Throwable e) {
+//         for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+//             if (cause instanceof IOException
+//                     || cause.getClass().getName().equals("io.netty.handler.timeout.ReadTimeoutException")) {
+//                 return true;
+//             }
+//         }
+//         return false;
 //     }
 // }
 

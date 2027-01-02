@@ -5,12 +5,14 @@ name: Harness build
 on:
   pull_request:
     paths:
+      - "plugins/springboot-architecture/skills/creating-springboot-projects/assets/**"
       - "plugins/springboot-architecture/skills/spring-boot-team-harness/**"
       - "tests/harness-sample/**"
       - ".github/workflows/harness-build.yml"
   push:
     branches: [main]
     paths:
+      - "plugins/springboot-architecture/skills/creating-springboot-projects/assets/**"
       - "plugins/springboot-architecture/skills/spring-boot-team-harness/**"
       - "tests/harness-sample/**"
       - ".github/workflows/harness-build.yml"
@@ -83,6 +85,25 @@ jobs:
         with:
           python-version: "3.12"
       - run: tests/harness-sample/check-java17.sh
+
+  error-templates:
+    name: Error templates of creating-springboot-projects
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: harness-maven-all-${{ hashFiles('tests/harness-sample/project/pom.xml', 'plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/apply_harness.py', 'plugins/springboot-architecture/skills/spring-boot-team-harness/assets/pom/*.xml') }}
+          restore-keys: harness-maven-
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: tests/harness-sample/check-error-templates.sh
 
   gradle:
     strategy:
