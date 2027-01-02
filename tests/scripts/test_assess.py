@@ -22,7 +22,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import temp_folders  # removes the folders mkdtemp makes, at exit
 
-SCRIPT = Path(__file__).resolve().parents[2] / (
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / (
     "plugins/springboot-architecture/skills/spring-boot-team-harness/scripts/assess.py")
 spec = importlib.util.spec_from_file_location("assess", SCRIPT)
 assess = importlib.util.module_from_spec(spec)
@@ -578,6 +579,206 @@ class SignalTests(unittest.TestCase):
           </dependencies>
         </project>
         """}
+
+    CLIENT = """\
+        package com.acme.shop.orders;
+
+        @HttpExchange("/stock")
+        interface StockClient {
+            @GetExchange("/{id}")
+            %s find(@PathVariable Long id);
+
+            @PostExchange
+            void reserve(@RequestBody Reservation reservation);
+        }
+        """
+
+    CLIENT_SETUP = "@Configuration\n@ImportHttpServices(types = StockClient.class)\nclass Clients {}\n"
+
+    def call_findings(self, files: dict[str, str], setup: str = CLIENT_SETUP) -> list[str]:
+        """What remote_call_signals says about these classes of the orders module alone, each by its name."""
+        files = {**files, "Clients": setup}
+        folder = self.root / "src/main/java/com/acme/shop/orders"
+        shutil.rmtree(folder, ignore_errors=True)
+        write(self.root, {f"{folder.relative_to(self.root).as_posix()}/{name}.java": body for name, body in files.items()})
+        return [finding["detail"].removeprefix("src/main/java/com/acme/shop/orders/")
+                for finding in assess.remote_call_signals(self.root, BASE)]
+
+    def test_an_optional_client_method_with_no_404_handling_is_a_signal(self):
+        found = self.call_findings({"StockClient": self.CLIENT % "Optional<Stock>"})
+        self.assertEqual(["StockClient.java:5: StockClient.find returns Optional, but a 404 throws an exception: only a "
+                          "2xx without a body gives an empty one"], found)
+        by_method = (self.CLIENT % "java.util.Optional<Stock>").replace(
+            '@GetExchange("/{id}")', '@HttpExchange(url = "/{id}", method = "GET")\n            @Nonnull')
+        self.assertEqual(1, len(self.call_findings({"StockClient": by_method})))
+        second = (self.CLIENT % "Optional<Stock>").replace("@PostExchange", '@GetExchange("/last")\n            Optional<Stock> '
+                                                           "last();\n\n            @PostExchange")
+        self.assertEqual(1, len(self.call_findings({"StockClient": second})), "one finding for each interface")
+
+    def test_an_optional_client_method_is_no_signal_when_a_404_can_be_handled(self):
+        for declared in ("Stock", "Optional<ResponseEntity<Stock>>", "List<Optional<Stock>>"):
+            with self.subTest(declared=declared):
+                self.assertEqual([], self.call_findings({"StockClient": self.CLIENT % declared}))
+        posted = (self.CLIENT % "Optional<Stock>").replace("@GetExchange", "@PostExchange")
+        self.assertEqual([], self.call_findings({"StockClient": posted}))
+        for handled in ("groups.forEachClient((g, b) -> b.exchangeAdapterDecorator(NotFoundRestClientAdapterDecorator::new));",
+                        "builder.defaultStatusHandler(HttpStatusCode::is4xxClientError, this::ours);",
+                        "template.setErrorHandler(ours);",
+                        "try { stock.find(1L); } catch (HttpClientErrorException.NotFound e) { return null; }"):
+            with self.subTest(handled=handled):
+                config = "class Config {\n    Object set() {\n        %s\n    }\n}\n"
+                client = self.CLIENT % "Optional<Stock>"
+                self.assertEqual([], self.call_findings({"StockClient": client, "Config": config % handled}))
+                self.assertEqual(1, len(self.call_findings({"StockClient": client, "Config": config % ("// " + handled)})))
+
+    def test_a_client_that_a_library_sets_up_may_handle_the_404(self):
+        """Public modules get theirs from a shared library that registers the decorator, some with no trace of it."""
+        client = {"StockClient": self.CLIENT % "Optional<Stock>"}
+        given = "class Clients {\n    StockClient stock(HttpServiceProxyFactory factory) {\n        return factory.createClient(StockClient.class);\n    }\n}\n"
+        for setup in ("class Clients {}\n", given):
+            self.assertEqual([], self.call_findings(client, setup))
+        for setup in (given.replace("factory.create", "HttpServiceProxyFactory.builderFor(adapter).build().create"),
+                      "class Clients extends AbstractHttpServiceRegistrar {}\n"):
+            self.assertEqual(1, len(self.call_findings(client, setup)))
+        # One factory of its own, and a library's by the bean's name.
+        both = given.replace("(HttpServiceProxyFactory factory", '(@Qualifier("%s") HttpServiceProxyFactory factory').replace(
+            "class Clients {\n", "class Clients {\n    HttpServiceProxyFactory strict() {\n        return HttpServiceProxyFactory.builderFor(a).build();\n    }\n")
+        self.assertEqual([], self.call_findings(client, both % "shared"))
+        self.assertEqual(1, len(self.call_findings(client, both % "strict")))
+        named = "class Codes {\n    Object of() { return getTransactionStatus(1); }\n}\n"
+        self.assertEqual(1, len(self.call_findings({**client, "Codes": named})), "onStatus( is a call of its own")
+
+    def retried(self, annotation: str, body: str = "return client.find(id);", more: str = "") -> list[str]:
+        return self.call_findings({"StockClient": self.CLIENT % "Stock", "StockService": f"""\
+            package com.acme.shop.orders;
+
+            @Service
+            class StockService {{
+                private final StockClient client;
+                private final RestClient http;
+                private final StockRepository repository;
+
+                {annotation}
+                public Stock stock(Long id) {{
+                    {body}
+                }}
+                {more}
+            }}
+            """})
+
+    def test_a_retry_of_every_failure_around_an_http_call_is_a_signal(self):
+        says = ["StockService.java:9: StockService.stock retries every failure of an HTTP call, also a 400, which can't pass"]
+        for annotation in ("@Retryable", "@Retryable(maxRetries = 3, delay = 500)", "@Retryable(includes = RuntimeException.class)",
+                           "@Retryable(retryFor = {RestClientException.class, IOException.class}, maxAttempts = 3)",
+                           '@Retryable(delayString = "${stock.delay:(1s)}", timeout = Duration.ofSeconds(3).toMillis())',
+                           "@Retryable(maxAttempts = 10)", "@Retryable(notRecoverable = {IOException.class, TimeoutException.class})",
+                           "@Retryable(HttpClientErrorException.class)", "@org.springframework.retry.annotation.Retryable",
+                           "@Retryable\n                @Transactional(readOnly = true)"):
+            with self.subTest(annotation=annotation):
+                self.assertEqual(says, self.retried(annotation))
+        self.assertEqual(says, self.retried("@Retryable", 'return http.get().uri("/stock").retrieve().body(Stock.class);'))
+        self.assertEqual(says, self.retried("@Retryable", "return load(id);", "private Stock load(Long id) { return client.find(id); }"))
+        self.assertEqual(says, self.retried("@Retryable", "try { return client.find(id); } catch (IllegalStateException e) { return null; }"))
+
+    def test_a_retry_on_the_client_or_on_a_whole_class_is_a_signal_too(self):
+        client = (self.CLIENT % "Stock").replace("@GetExchange", "@Retryable(maxRetries = 2)\n            @GetExchange")
+        self.assertEqual(["StockClient.java:5: StockClient.find retries every failure of an HTTP call, also a 400, which can't pass"],
+                         self.call_findings({"StockClient": client}))
+        whole = (self.CLIENT % "Stock").replace("@HttpExchange", "@Retryable\n        @HttpExchange")
+        self.assertEqual(["StockClient.java:3: StockClient retries every failure of an HTTP call, also a 400, which can't pass"],
+                         self.call_findings({"StockClient": whole}))
+
+    def test_a_retry_that_chooses_its_failures_is_no_signal(self):
+        for annotation in ("@Retryable(includes = DependencyUnavailableException.class)",
+                           "@Retryable(includes = {ResourceAccessException.class, HttpServerErrorException.class})",
+                           "@Retryable(retryFor = HttpClientErrorException.TooManyRequests.class)",
+                           "@Retryable(excludes = HttpClientErrorException.class)",
+                           "@Retryable(predicate = Transient.class)", '@Retryable(exceptionExpression = "#{shouldRetry(#root)}")',
+                           "@Retryable(maxRetries = 0)", "@Retryable(maxAttempts = 1)",
+                           "@Retryable(retryFor = IOException.class, notRecoverable = RuntimeException.class)",
+                           "// @Retryable", "@RetryableTopic"):
+            with self.subTest(annotation=annotation):
+                self.assertEqual([], self.retried(annotation))
+        for body in ("return repository.findById(id);", 'log.info("client.find(id)"); return null;',
+                     "try { return client.find(id); } catch (HttpClientErrorException e) { return null; }",
+                     "try { return client.find(id); } catch (IOException | RestClientException e) { return null; }",
+                     "try { return client.find(id); } catch (RestClientException e) { if (gone(e)) { return null; } throw e; }",
+                     "return http.get().retrieve().onStatus(HttpStatusCode::is4xxClientError, this::refused).body(Stock.class);",
+                     "return http.get().exchange((request, response) -> read(response));"):
+            with self.subTest(body=body):
+                self.assertEqual([], self.retried("@Retryable", body))
+
+    def test_a_catch_that_throws_again_may_still_be_retried(self):
+        """A retry of everything repeats the project's own exception as well. So does one that names Spring's, when that
+        is the cause: both retry policies look through the causes."""
+        rethrown = "try { return client.find(id); } catch (RestClientException e) { count(); throw e; }"
+        caused = "try { return client.find(id); } catch (RestClientException e) { throw new Refused(id, e); }"
+        translated = "try { return client.find(id); } catch (RestClientException e) { throw new Refused(e.getMessage()); }"
+        for annotation, body, count in (("@Retryable", rethrown, 1), ("@Retryable(includes = RestClientException.class)", rethrown, 1),
+                                        ("@Retryable", translated, 1), ("@Retryable(includes = RuntimeException.class)", translated, 1),
+                                        ("@Retryable(includes = RestClientException.class)", caused, 1),
+                                        ("@Retryable(includes = RestClientException.class)", translated, 0)):
+            with self.subTest(annotation=annotation, body=body):
+                self.assertEqual(count, len(self.retried(annotation, body)))
+
+    def test_a_catch_that_never_sees_a_4xx_is_no_handling(self):
+        for caught in ("ResourceAccessException", "HttpServerErrorException", "WebClientRequestException", "HttpTimeoutException",
+                       "HttpMessageNotReadableException", "HttpClientErrorException.NotFound"):
+            with self.subTest(caught=caught):
+                self.assertEqual(1, len(self.retried("@Retryable", f"try {{ return client.find(id); }} catch ({caught} e) {{ return null; }}")))
+
+    def test_a_retry_names_the_exceptions_of_its_own_client(self):
+        call = "return {}.get().retrieve().body(Stock.class);"
+        for annotation, body, count in (("@Retryable(includes = WebClientResponseException.class)", call.format("http"), 0),
+                                        ("@Retryable(includes = RestClientResponseException.class)", call.format("http"), 1),
+                                        ("@Retryable(includes = WebClientResponseException.class)", call.format("web"), 1),
+                                        ("@Retryable(includes = RestClientResponseException.class)", call.format("web"), 0),
+                                        ("@Retryable(includes = FeignException.class)", "return client.find(id);", 0),
+                                        ("@Retryable(includes = WebClientResponseException.class)", "return client.find(id);", 1)):
+            with self.subTest(annotation=annotation, body=body):
+                self.assertEqual(count, len(self.retried(annotation, body, "private final WebClient web;")))
+        feign = (self.CLIENT % "Stock").replace('@HttpExchange("/stock")', '@FeignClient("stock")').replace("@GetExchange", "@GetMapping").replace("@PostExchange", "@PostMapping")
+        for named, count in (("FeignException", 1), ("RestClientException", 0)):
+            retried = feign.replace("@GetMapping", f"@Retryable(retryFor = {named}.class)\n            @GetMapping")
+            self.assertEqual(count, len(self.call_findings({"StockClient": retried})), named)
+
+    def test_a_signal_names_the_type_around_the_method(self):
+        nested = (self.CLIENT % "Optional<Stock>").replace("@PostExchange", "record Item(int n) {}\n\n            @GetExchange\n            Optional<Item> first();\n\n            @PostExchange")
+        found = self.call_findings({"StockClient": nested})
+        self.assertEqual(["StockClient.java:5: StockClient.find"], [one.split(" returns")[0] for one in found])
+        before = nested.replace('@GetExchange("/{id}")', 'record Stock(int n) {}\n\n            @GetExchange("/{id}")')
+        self.assertEqual(["StockClient.java:7: StockClient.find"], [one.split(" returns")[0] for one in self.call_findings({"StockClient": before})])
+
+    def test_long_runs_of_text_take_no_time(self):
+        """A blanked string is a run of spaces, and a generated file can hold a very long word."""
+        client = "class A {\n    RestClient http;\n\n    @Retryable%s\n    void call() { http.get(); %s }\n}\n"
+        for arguments, body in (("", "try { } catch (A" + " " * 20000 + "; } "), ("(" + "x" * 30000, ""),
+                                ("", 'log("""\n' + " " * 30000 + '""");'), ("", "throw f(" + "(a, " * 10000)):
+            with self.subTest(body=body[:20], arguments=arguments[:5]):
+                start = time.monotonic()
+                self.call_findings({"A": client % (arguments, body)})
+                self.assertLess(time.monotonic() - start, 1)
+
+    def test_what_a_failed_call_signal_is(self):
+        self.retried("@Retryable")
+        found = assess.remote_call_signals(self.root, BASE)
+        write(self.root, {"src/main/java/com/acme/shop/orders/StockClient.java": self.CLIENT % "Optional<Stock>"})
+        found += [finding for finding in assess.remote_call_signals(self.root, BASE) if finding["rule"] != found[0]["rule"]]
+        self.assertEqual(["retry-repeats-every-failure", "optional-client-method-throws-on-404"], [one["rule"] for one in found])
+        for finding in found:
+            self.assertEqual(("correctness", "orders", "fix"), (finding["area"], finding["module"], assess.action_of(finding)))
+            self.assertIn(finding["rule"], assess.FIXED_RULES)
+            self.assertEqual("correctness", assess.rule_catalog()[finding["rule"]]["area"])
+        self.assertIn("@Retryable", found[0]["excerpt"])
+
+    def test_the_new_project_templates_raise_no_failed_call_signal(self):
+        templates = ROOT / "plugins/springboot-architecture/skills/creating-springboot-projects/assets"
+        for template in ("http-service-client", "resilience-service", "exception-handler"):
+            subprocess.run([sys.executable, str(ROOT / "tests/harness-sample/materialize.py"), str(templates / f"{template}.java"),
+                            str(self.root / "src/main/java"), f"PACKAGE={BASE}", "MODULE=orders", "NAME=Stock", "name=stock"],
+                           check=True, capture_output=True)
+        self.assertIn("@Retryable", (self.root / "src/main/java/com/acme/shop/orders/service/StockService.java").read_text(encoding="utf-8"))
+        self.assertEqual([], assess.remote_call_signals(self.root, BASE))
 
     def retry_findings(self) -> list[str]:
         return [finding["detail"] for finding in assess.event_retry_signals(self.root)]

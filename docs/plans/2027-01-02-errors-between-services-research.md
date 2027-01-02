@@ -1,6 +1,6 @@
 # Errors between services: what Spring does, and whether three signals hold up
 
-**Status:** Research finished 2027-01-02. Pull request 1 of [Decision and next steps](#decision-and-next-steps) is built; pull request 2 is next. Codex checked the 36 claims against source; its corrections are in the text and listed under [Codex review](#codex-review). The rules were then tried on [172 public repositories](#trial-on-172-public-repositories).
+**Status:** Research finished 2027-01-02. Both pull requests of [Decision and next steps](#decision-and-next-steps) are built. Codex checked the 36 claims against source; its corrections are in the text and listed under [Codex review](#codex-review). The rules were then tried on [172 public repositories](#trial-on-172-public-repositories).
 
 **Goal:** Say how a Spring Boot 4 service should receive, translate and return errors from other services. Then decide whether three proposed `assess.py` signals are sound, or whether the sources show a more serious one.
 
@@ -74,10 +74,21 @@ Out of a handler's reach: Spring 7.1.1 lets a request through that breaks only a
 
 **Pull request 2: existing projects**
 
-- [ ] `code-reviewer/references/spring-boot-4-patterns.md`, one general check: does each kind of failure reach the client with the right status? Look for a catch-all that turns access refused, not logged in, bad input, not found, conflict or another service's outage into 500. `@PreAuthorize` is one example, not the check.
-- [ ] Same file: a fallback that shows an outage as "not found", a retried write that isn't safe to repeat, and another service's message passed on.
-- [ ] `assess.py`: signals 1 and 2 with the [tightened rules](#trial-on-172-public-repositories). Describe them in `assess-details.md` and test them.
-- [ ] `references/gates.md`: the catch-all rule's base class doesn't cover Spring Security's exceptions.
+- [x] `code-reviewer/references/spring-boot-4-patterns.md`, one general check: does each kind of failure reach the client with the right status? Look for a catch-all that turns access refused, not logged in, bad input, not found, conflict or another service's outage into 500. `@PreAuthorize` is one example, not the check.
+- [x] Same file: a fallback that shows an outage as "not found", a retried write that isn't safe to repeat, and another service's message passed on.
+- [x] `assess.py`: signals 1 and 2 with the [tightened rules](#trial-on-172-public-repositories). Describe them in `assess-details.md` and test them.
+- [x] `references/gates.md`: the catch-all rule's base class doesn't cover Spring Security's exceptions.
+
+Changed while building it:
+
+- **The reviewer now opens that file for error handling.** `SKILL.md` named it only for migration patterns, so a review of an error handler would not have read the check.
+- **Signal 1 reports only when the project sets its HTTP interfaces up itself.** The rule from the trial stayed silent on `folio-org/mod-tlr` by luck: its pattern for `onStatus(` also matched `getTransactionStatus(`. That module takes a library's proxy factory by its bean's name, which the signal now looks for.
+- **Signal 2 no longer trusts every `catch`.** A `catch` that throws the same exception again changes nothing, and a retry of everything repeats the project's own translated exception too. So does a retry that names Spring's exception, when the translated one keeps it as its cause: Framework's `DefaultRetryPolicy` and Spring Retry's `SimpleRetryPolicy` both look through the causes. This added four true hits in three repositories.
+- **A retried write is named in the signal's advice, not reported by itself**, as decided.
+
+Trial of the final code, run on each module of the same 172 repositories: 3 hits for signal 1 and 32 for signal 2. All but one of the trial's hits are there; that one is in a module without an application class, which `assess.py` doesn't assess alone. The code behind each distinct signal 2 hit was read, leaving out copies: each repeats a 4xx. Several send a write, among them two card charges, an ERP booking and a client registration. The rules were tuned on these repositories, so this says little about others.
+
+Codex reviewed it and found eight things, all real and fixed: a translated exception that keeps its cause; the reviewer's and the gate's advice without `renderUnhandledExceptions`; a 500 for every refusal, though the client's own token or input can be what failed (corrected in `architecture-guide.md` too); and in the scan a retry with a single attempt, `notRecoverable` read as a retry list, a `catch` that never sees a 4xx, another client's exceptions, and a nested type named as the owner. Two regular expressions that took seconds on a long run of spaces or letters were found beside it.
 
 **Decided against**
 
