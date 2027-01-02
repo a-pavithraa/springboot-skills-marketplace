@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -892,6 +893,24 @@ class AfterCommit(executor: TaskExecutor) : SimpleApplicationEventMulticaster() 
             "an event bus of its own": "EventBus bus() {\n    var bus = new SimpleApplicationEventMulticaster();\n"
                                        "    bus.setTaskExecutor(executor);\n    return new EventBus(bus);\n}\n",
             "one open filter chain of two": "auth.anyRequest().permitAll();\nauth.anyRequest().authenticated();\n",
+            "an executor on another bus": "@Bean\nApplicationEventMulticaster applicationEventMulticaster() {\n"
+                                          "    return new SimpleApplicationEventMulticaster();\n}\n\n@Bean\n"
+                                          "ApplicationEventMulticaster domainBus() {\n    var bus = new SimpleApplicationEventMulticaster();\n"
+                                          "    bus.setTaskExecutor(pool());\n    return bus;\n}\n",
+            "an executor that stays on the thread": "@Bean\nApplicationEventMulticaster applicationEventMulticaster() {\n"
+                                                    "    var bus = new SimpleApplicationEventMulticaster();\n"
+                                                    "    bus.setTaskExecutor(new SyncTaskExecutor());\n    return bus;\n}\n",
+            # Two of 51 public codebases open one path this way; the harness called both open by default.
+            "an open chain for one path": 'SecurityFilterChain open(HttpSecurity http) {\n    return http.securityMatcher("/public/**")\n'
+                                          "        .authorizeHttpRequests(auth -> auth.anyRequest().permitAll()).build();\n}\n",
+            "an open chain beside one that names no default": "SecurityFilterChain open(HttpSecurity http) {\n"
+                                                              "    auth.anyRequest().permitAll();\n}\n"
+                                                              "SecurityFilterChain rest(HttpSecurity http) {\n"
+                                                              '    auth.requestMatchers("/admin/**").authenticated();\n}\n',
+            "a restriction on an association": '@Entity\nclass Shop {\n    @OneToMany\n    @SQLRestriction("visible = true")\n'
+                                               "    List<Child> children;\n}\n\n@Entity\nclass Invoice {}\n",
+            "an example in a text block": 'class Help {\n    String text = """\n        @Entity\n        @SoftDelete\n'
+                                          '        class Shop {}\n        """;\n}\n',
         }.items():
             with self.subTest(name):
                 root = self.project(STANDARD)
@@ -899,6 +918,66 @@ class AfterCommit(executor: TaskExecutor) : SimpleApplicationEventMulticaster() 
                 (root / java / "Setting.java").write_text(text, encoding="utf-8")
                 self.run_script(root)
                 self.assertNotIn(heading, (root / "AGENTS.md").read_text(encoding="utf-8"))
+
+    def test_a_multicaster_class_from_elsewhere_is_not_called_asynchronous(self):
+        root = self.project(STANDARD, {"src/main/java/com/acme/orders/Events.java":
+                                       "@Bean\nSimpleApplicationEventMulticaster applicationEventMulticaster(Executor pool) {\n"
+                                       "    SimpleApplicationEventMulticaster events = new TenantEvents();\n"
+                                       "    events.setTaskExecutor(pool);\n    return events;\n}\n"})
+        self.run_script(root)
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("decides itself how an event reaches its listeners", agents)
+        self.assertNotIn("runs on another thread", agents)
+
+    def test_kotlin_settings_are_read_as_kotlin(self):
+        kotlin = "src/main/kotlin/com/acme/orders"
+        for name, text, fact in (
+            ("a name from a constant, and an executor in a subclass",
+             'const val EVENTS = "applicationEventMulticaster"\n\n@Bean(name = [EVENTS])\nfun bus() = Bus()\n\n'
+             "class Bus : SimpleApplicationEventMulticaster() {\n  init { setTaskExecutor(pool()) }\n}\n", "runs on another thread"),
+            ("an expression on the next line",
+             '@Bean("applicationEventMulticaster")\nfun bus(): ApplicationEventMulticaster =\n'
+             "  SimpleApplicationEventMulticaster().apply {\n    setTaskExecutor(pool)\n  }\n", "runs on another thread"),
+            ("a tenant in the constructor", "@Entity\nclass Account(@field:TenantId val tenant: String)\n", "`Account` to the current tenant"),
+            ("a restriction on an association", '@Entity\nclass Shop {\n  @OneToMany\n  @SQLRestriction("visible = true")\n'
+             "  val children: List<Child> = listOf()\n}\n\n@Entity\nclass Invoice\n", None),
+            ("a comment in a comment", "/* /* old */\n@Entity\n@SoftDelete\nclass Shop\n*/\nclass Other\n", None),
+        ):
+            with self.subTest(name):
+                root = self.project(STANDARD, {f"{kotlin}/Setting.kt": text})
+                self.run_script(root)
+                agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+                if fact:
+                    self.assertIn(fact, agents)
+                else:
+                    self.assertNotIn("## Where this app differs", agents)
+
+    def test_only_a_delete_that_updates_keeps_the_row(self):
+        for sql, kept in (("update shop set deleted = true where id = ?", True), ("DELETE FROM shop WHERE id = ?", False)):
+            root = self.project(STANDARD, {"src/main/java/com/acme/orders/Shop.java":
+                                           f'@Entity\n@SQLRestriction("deleted = false")\n@SQLDelete(sql = "{sql}")\nclass Shop {{}}\n'})
+            self.run_script(root)
+            self.assertEqual("keeps the row" in (root / "AGENTS.md").read_text(encoding="utf-8"), kept, sql)
+
+    def test_a_rerun_keeps_what_the_team_wrote_beside_the_differences(self):
+        root = self.project(STANDARD, {"src/main/java/com/acme/orders/Shop.java": "@Entity\n@SoftDelete\nclass Shop {}\n"})
+        self.run_script(root)
+        agents = root / "AGENTS.md"
+        written = agents.read_text(encoding="utf-8")
+        for name, end in (("a space after the marker", "<!-- differences:end --> "), ("the end marker deleted", "")):
+            with self.subTest(name):
+                agents.write_text(written.replace("<!-- differences:end -->", f"{end}\n\nAsk Sam before changing Shop."), encoding="utf-8")
+                for _ in range(3):
+                    self.run_script(root)
+                self.assertIn("Ask Sam before changing Shop.", agents.read_text(encoding="utf-8"))
+
+    def test_finding_the_differences_takes_time_in_proportion_to_the_source(self):
+        beans = "".join(f"@Bean fun service{i}() = Service({i})\n" for i in range(20_000))
+        root = self.project(STANDARD, {"src/main/kotlin/com/acme/orders/Beans.kt":
+                                       beans + '@Bean("applicationEventMulticaster") fun events() = SimpleApplicationEventMulticaster()\n'})
+        started = time.monotonic()
+        self.run_script(root, "--dry-run")
+        self.assertLess(time.monotonic() - started, 20, "4,000 such beans took 7 seconds, and four times as many 16 times as long")
 
     def test_a_teams_own_agents_md_gets_the_differences_too(self):
         root = self.project(STANDARD)

@@ -45,7 +45,8 @@ import sys
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
-from differences import differences, with_differences
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from differences import differences, with_differences  # noqa: E402
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 MARKER = "harness:begin"

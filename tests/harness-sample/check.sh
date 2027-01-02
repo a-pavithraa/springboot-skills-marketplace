@@ -1943,6 +1943,13 @@ class ParcelListeners {
     @EventListener
     void tooEarly(ParcelRemoved event) {}
 
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @EventListener
+    @interface OnParcel {}
+
+    @OnParcel
+    void composed(ParcelRemoved event) {}
+
     @TransactionalEventListener
     void afterTheCommit(ParcelRemoved event) {}
 
@@ -1954,9 +1961,50 @@ JAVA
 if grep -qF 'ParcelListeners.tooEarly(' out.log; then pass "DesignRulesTests: a plain listener, where every event goes to another thread"
 else fail "DesignRulesTests: a plain listener passed where every event goes to another thread"; grep -E 'ERROR|BUILD' out.log | head -20; fi
 if grep -qE 'ParcelListeners.(afterTheCommit|onReady)\(' out.log; then fail "DesignRulesTests: a listener that is right was reported"; else pass "DesignRulesTests: an after-commit listener and one for Spring's own event pass there"; fi
-perl -ni -e 'print unless /setTaskExecutor/' src/main/java/com/acme/shop/parcels/EventThreads.java
-if "$MVN" -B test -Dtest=DesignRulesTests > out.log 2>&1; then pass "DesignRulesTests: a plain listener passes with a multicaster that stays on the thread"
-else fail "DesignRulesTests: a plain listener fails with a multicaster that stays on the thread"; grep -E 'ERROR' out.log | head -20; fi
+if grep -qF 'ParcelListeners.composed(' out.log; then pass "DesignRulesTests: a listener through the project's own annotation, there too"
+else fail "DesignRulesTests: a listener through the project's own annotation passed there"; fi
+# Both stay on the publisher's thread: an executor that runs in place, and one on another bus than Spring's.
+threads=src/main/java/com/acme/shop/parcels/EventThreads.java
+cp $threads .git/EventThreads.java
+perl -pi -e 's/setTaskExecutor\(executor\)/setTaskExecutor(new org.springframework.core.task.SyncTaskExecutor())/' $threads
+if "$MVN" -B test -Dtest=DesignRulesTests > out.log 2>&1; then pass "DesignRulesTests: a plain listener passes with an executor that runs in place"
+else fail "DesignRulesTests: a plain listener fails with an executor that runs in place"; grep -E 'ERROR' out.log | head -20; fi
+cp .git/EventThreads.java $threads
+perl -0pi -e 's/        events.setTaskExecutor\(executor\);\n//; s/\}\s*\z/\n    \@Bean\n    ApplicationEventMulticaster domainBus(TaskExecutor executor) {\n        SimpleApplicationEventMulticaster bus = new SimpleApplicationEventMulticaster();\n        bus.setTaskExecutor(executor);\n        return bus;\n    }\n}\n/' $threads
+if "$MVN" -B test -Dtest=DesignRulesTests > out.log 2>&1; then pass "DesignRulesTests: a plain listener passes with an executor on another bus"
+else fail "DesignRulesTests: a plain listener fails with an executor on another bus"; grep -E 'ERROR' out.log | head -20; fi
+# The executor in a class of its own, beside a bus that delivers events itself and isn't Spring's.
+cat > $threads <<'JAVA'
+package com.acme.shop.parcels;
+
+import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
+import org.springframework.context.ApplicationEvent;
+import org.springframework.context.event.SimpleApplicationEventMulticaster;
+import org.springframework.core.ResolvableType;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
+import org.springframework.stereotype.Service;
+
+@Service("applicationEventMulticaster")
+class EventThreads extends SimpleApplicationEventMulticaster {
+
+    @Override
+    protected Executor getTaskExecutor() {
+        return new SimpleAsyncTaskExecutor();
+    }
+}
+
+class OtherBus extends SimpleApplicationEventMulticaster {
+
+    @Override
+    public void multicastEvent(ApplicationEvent event, @Nullable ResolvableType type) {
+        super.multicastEvent(event, type);
+    }
+}
+JAVA
+"$MVN" -B test -Dtest=DesignRulesTests > out.log 2>&1 || true
+if grep -qF 'ParcelListeners.tooEarly(' out.log; then pass "DesignRulesTests: a plain listener, where the multicaster's own class has the threads"
+else fail "DesignRulesTests: a plain listener passed where the multicaster's own class has the threads"; grep -E 'ERROR|BUILD' out.log | head -20; fi
 reset
 # async-multicaster block end
 
