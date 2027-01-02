@@ -939,6 +939,12 @@ class AfterCommit(executor: TaskExecutor) : SimpleApplicationEventMulticaster() 
              '@Bean("applicationEventMulticaster")\nfun bus(): ApplicationEventMulticaster =\n'
              "  SimpleApplicationEventMulticaster().apply {\n    setTaskExecutor(pool)\n  }\n", "runs on another thread"),
             ("a tenant in the constructor", "@Entity\nclass Account(@field:TenantId val tenant: String)\n", "`Account` to the current tenant"),
+            ("a tenant on the class after a shared entity", "@Entity\nclass CatalogItem(@Id val id: Long)\n\n@MappedSuperclass\n"
+             "abstract class Owned(@field:TenantId val tenant: String)\n", None),
+            ("a tenant right after an entity without a body", "@Entity\nclass CatalogItem(@Id val id: Long)\n@MappedSuperclass\n"
+             "abstract class Owned {\n  @TenantId\n  lateinit var tenant: String\n}\n", None),
+            ("a tenant in the body, after the supertypes", "@Entity\nclass Order(\n  @Id val id: Long,\n) : Base(),\n  Priced {\n"
+             "  @TenantId\n  lateinit var tenant: String\n}\n", "`Order` to the current tenant"),
             ("a restriction on an association", '@Entity\nclass Shop {\n  @OneToMany\n  @SQLRestriction("visible = true")\n'
              "  val children: List<Child> = listOf()\n}\n\n@Entity\nclass Invoice\n", None),
             ("a comment in a comment", "/* /* old */\n@Entity\n@SoftDelete\nclass Shop\n*/\nclass Other\n", None),

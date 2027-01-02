@@ -28,6 +28,7 @@ SIGNATURE = re.compile(r"[^(){};=@]*?\b(\w+)\s*(?=\()")
 CLASS = re.compile(r"(?:(?:public|protected|private|internal|abstract|final|open|sealed|non-sealed|static|data|strictfp)\s+)*"
                    r"class\s+(\w+)")
 CLASS_HEADER = re.compile(r"\bclass\s+(\w+)((?:[^{;\n]|\n(?!\s*\n))*)")
+CLASS_PART = re.compile(rf"{STRING}|[({{;]|\n\s*(?:\n|@|class\b)")
 DELIVERS_ITSELF = re.compile(r"\b(?:void|fun)\s+multicastEvent\s*\(")
 GETS_AN_EXECUTOR = re.compile(r"\bsetTaskExecutor\s*\(|\btaskExecutor\s*=[^=]|\bgetTaskExecutor\s*\(\s*\)[^;{=]*[{=]")
 RUNS_IN_PLACE = re.compile(r"\bSyncTaskExecutor\b")
@@ -104,6 +105,17 @@ def method_end(text: str, parameters: int) -> int:
     return len(text)
 
 
+def class_end(text: str, at: int) -> int:
+    """Where the class ends whose name ends at `at`: its block or, for a Kotlin class without one, its header."""
+    while found := CLASS_PART.search(text, at):
+        if found[0] == "{":
+            return closing(text, found.start())
+        if found[0] != "(" and not found[0].startswith('"'):
+            return found.start()
+        at = closing(text, found.start()) if found[0] == "(" else found.end()
+    return len(text)
+
+
 def own_multicasters(scope: str, sources: dict[str, str]) -> list[str]:
     """The project's multicaster classes that `scope` names, and the classes they extend, each as its source."""
     declared = {found[1]: (found[2], text[found.start():closing(text, found.end()) if text.startswith("{", found.end()) else found.end()])
@@ -156,9 +168,10 @@ def entity_facts(sources: dict[str, str]) -> list[str]:
     for text in sources.values():
         if "@Entity" not in text and ".Entity" not in text:
             continue
-        entities = [(run, at, found[1]) for run, _, at in annotated(text) if "Entity" in run and (found := CLASS.match(text, at))]
-        for (run, at, entity), following in zip(entities, [*(at for _, at, _ in entities[1:]), len(text)]):
-            name = f"`{entity}`"
+        for run, _, at in annotated(text):
+            if "Entity" not in run or not (entity := CLASS.match(text, at)):
+                continue
+            name = f"`{entity[1]}`"
             restriction = run.get("SQLRestriction", run.get("Where"))
             if restriction is not None:
                 condition = re.findall(STRING, restriction)
@@ -168,7 +181,7 @@ def entity_facts(sources: dict[str, str]) -> list[str]:
                 hidden.append(name)
             if "SoftDelete" in run or re.search(r'"\s*update\b', run.get("SQLDelete", ""), re.I):
                 kept.append(name)
-            if TENANT.search(text, at, following):
+            if TENANT.search(text, at, class_end(text, entity.end())):
                 tenants.append(name)
     facts = []
     if hidden:
