@@ -3,6 +3,8 @@ package {{TEST_PACKAGE}};
 import static {{TEST_PACKAGE}}.DesignRulesTests.*;
 
 import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.Dependency;
+import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaCodeUnit;
@@ -10,9 +12,12 @@ import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.domain.JavaModifier;
+import com.tngtech.archunit.core.domain.properties.HasAnnotations;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
+import com.tngtech.archunit.lang.conditions.AnyDependencyCondition;
+import com.tngtech.archunit.lang.conditions.ArchConditions;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -175,6 +180,35 @@ final class DesignRulesSupport {
 
     static final DescribedPredicate<JavaClass> OUTER = DescribedPredicate.describe(
             "are in an outer layer", type -> inLayer(type, OUTER_LAYERS.toArray(String[]::new)));
+
+    /**
+     * Leaves out a class that a JPA or Hibernate annotation names: an entity can't register a listener otherwise, as in
+     * @EntityListeners and @RevisionEntity. ArchUnit's own condition keeps the rule's text, which names its record.
+     */
+    static ArchCondition<JavaClass> dependBeyondTheMappingOn(DescribedPredicate<JavaClass> types) {
+        return ((AnyDependencyCondition) ArchConditions.dependOnClassesThat(types))
+                .ignoreDependency(DescribedPredicate.describe("named by the mapping", DesignRulesSupport::namedByTheMapping));
+    }
+
+    static boolean namedByTheMapping(Dependency dependency) {
+        JavaClass type = dependency.getOriginClass();
+        return Stream.of(Stream.of(type), type.getFields().stream(), type.getMethods().stream())
+                .<HasAnnotations<?>>flatMap(elements -> elements)
+                .filter(element -> dependency.getDescription()
+                        .startsWith(element.getDescription() + " has annotation member of type"))
+                .flatMap(element -> element.getAnnotations().stream())
+                .filter(annotation -> annotation.getRawType().getPackageName()
+                        .matches("(jakarta\\.persistence|org\\.hibernate)(\\..*)?"))
+                .flatMap(DesignRulesSupport::values)
+                .anyMatch(dependency.getTargetClass()::equals);
+    }
+
+    /** Every value of an annotation, those of the annotations in it included, as in @Converts({@Convert(..)}). */
+    static Stream<Object> values(Object value) {
+        return value instanceof JavaAnnotation<?> annotation
+                ? annotation.getProperties().values().stream().flatMap(DesignRulesSupport::values)
+                : value instanceof Object[] several ? Stream.of(several).flatMap(DesignRulesSupport::values) : Stream.of(value);
+    }
 
     static final DescribedPredicate<JavaClass> INNER = DescribedPredicate.describe(
             "are in an inner layer", type -> inLayer(type, "repository", "persistence", "service", "application"));

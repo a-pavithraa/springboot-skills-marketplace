@@ -103,13 +103,11 @@ class DesignRulesTests {
     void domainDependsOnNothingOuter() {
         chosen("DesignRulesTests.domainDependsOnNothingOuter", noClasses()
                 .that(CHECKED_DOMAIN)
-                .should()
-                .dependOnClassesThat(OUTER.and(DescribedPredicate.not(DOMAIN)))
+                .should(dependBeyondTheMappingOn(OUTER.and(DescribedPredicate.not(DOMAIN))))
                 .orShould()
                 .dependOnClassesThat()
                 .resideInAnyPackage(NOT_IN_THE_DOMAIN.toArray(String[]::new))
-                .orShould()
-                .dependOnClassesThat(PROJECT_BEANS.and(DescribedPredicate.not(DOMAIN)))
+                .orShould(dependBeyondTheMappingOn(PROJECT_BEANS.and(DescribedPredicate.not(DOMAIN))))
                 .because("the domain is what the rest of the application depends on; when it depends back on "
                         + "controllers, services, repositories or Spring's web and data types, nothing can be changed "
                         + "or tested alone (Clean Architecture: the Dependency Rule; Domain-Driven Design, ch. 4). "

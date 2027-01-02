@@ -79,9 +79,9 @@ Releases up to 2.6 asked for `spring.task.scheduling.shutdown.await-termination`
 
 ## Formatters
 
-A first install of the whole harness adds Spotless with palantir-java-format to a build that has no formatter. An install that names parts with `--areas` doesn't, unless `--formatter` asks: on one real codebase of about 1,300 Java files the first format run changed 1,188 of them. `--no-formatter` keeps it out of a whole install, and a rerun without either flag keeps what the build has.
+A first install of the whole harness adds Spotless with palantir-java-format to a build that has no formatter. An install that names parts with `--areas` doesn't, unless `--formatter` asks: on one real codebase of about 1,300 Java files the first format run changed 1,188 of them. The output says when it is added, `--dry-run` included. `--no-formatter` keeps it out of a whole install, and a rerun without either flag keeps what the build has.
 
-The project's formatter is kept: `spring-javaformat:apply` or `formatter:format` on a project that uses Spring Java Format or `formatter-maven-plugin`. The script adds no Spotless there, and `baseline.py`, the Stop hook and `harness-gates` use the project's formatter; the hook only checks the session's files, since neither can format some files alone. When the build runs Checkstyle, the script says so: check its rules agree with palantir-java-format.
+The project's formatter is kept: `spring-javaformat:apply` or `formatter:format` on a project that uses Spring Java Format or `formatter-maven-plugin`. The script adds no Spotless there, and `baseline.py`, the Stop hook and `harness-gates` use the project's formatter; the hook only checks the session's files, since neither can format some files alone. When the build runs Checkstyle, the script says so: check its rules agree with palantir-java-format. It says the same of a build that checks `.editorconfig`, when it adds Spotless there.
 
 ## Rerunning
 

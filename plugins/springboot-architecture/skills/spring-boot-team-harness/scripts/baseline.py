@@ -102,6 +102,11 @@ BOUNDARY_RULE = "ModuleBoundariesTests.modulesRespectTheirBoundaries"
 RULES_RAN = "harness-rules-ran.txt"
 RULE = re.compile(r"@(?:org\.junit\.jupiter\.api\.)?Test\b(?:\s*@[\w.]+(?:\([^)]*\))?)*\s+"
                   r"(?:(?:public|protected|final)\s+)*void\s+(\w+)\s*\(")
+# The Maven plugin that runs npm in a Java build, and the goal of it that failed.
+FRONTEND = re.compile(r"Failed to execute goal com\.github\.eirslett:frontend-maven-plugin:[^:\s]+:([\w-]+)")
+# What skips the install that a goal of it runs on.
+FRONTEND_INSTALLS = {"npm": "installnodenpm", "npx": "installnodenpm", "yarn": "installyarn", "pnpm": "installnodepnpm",
+                     "bun": "installbun", "corepack": "installnodecorepack"}
 # What a failed build's last lines often hide, found in the whole output, and what to do about each.
 KNOWN_FAILURES = (
     ("harness-rules.properties, line ", "Fix the line of harness-rules.properties that the output names: every rule stops "
@@ -346,12 +351,24 @@ def build_folder(project: Path) -> Path:
     return project / ("build" if gradle_build_file(project) else "target")
 
 
+def frontend_advice(output: str) -> str:
+    """What to do about a failed JavaScript build, or "": each goal has a flag of its own."""
+    failed = FRONTEND.search(output)
+    if not failed:
+        return ""
+    tool = re.sub(r"^install-(?:node-and-)?", "", failed[1])
+    flags = " ".join(f"-Dskip.{name}=true" for name in (tool, FRONTEND_INSTALLS.get(tool)) if name)
+    return (f"\nThe JavaScript build failed, not the Java code: what {tool} printed is in the output. Fix it, or leave it "
+            f"out of this run with MAVEN_ARGS=\"{flags}\", unless the Java code or its tests need the files it makes.")
+
+
 def failure(project: Path, headline: str, output: str) -> str:
     """The message for a failed build: the known causes found anywhere in its output and where the whole output was
     saved, since the last lines are often only the build tool's stack trace. HARNESS_BUILD_LOG names the file."""
     log = Path(os.environ.get("HARNESS_BUILD_LOG") or build_folder(project) / "harness-build.log")
     log.parent.mkdir(parents=True, exist_ok=True)
     causes = "".join(f"\n{advice}" for signature, advice in KNOWN_FAILURES if signature in output)
+    causes += frontend_advice(output)
     output = masked(output)
     log.write_text(output, encoding="utf-8")
     return f"ERROR: {headline}{causes}\nFull build output: {log}\nIts last lines:\n{output[-3000:]}"
@@ -366,9 +383,17 @@ def build(project: Path, *args: str) -> tuple[int, str]:
     else:
         command = [str(project / "mvnw.cmd")] if os.name == "nt" else ["./mvnw"]
         command += [*quiet, "-B"]
-    result = subprocess.run([*command, *args], cwd=project, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace")
-    return result.returncode, result.stdout + result.stderr
+
+    def run(command: list[str]) -> tuple[int, str]:
+        result = subprocess.run([*command, *args], cwd=project, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
+        return result.returncode, result.stdout + result.stderr
+
+    code, output = run(command)
+    if code != 0 and quiet and FRONTEND.search(output):
+        # It logs what npm prints, a linter's findings included, as information, which -q hides.
+        code, output = run([part for part in command if part not in quiet])
+    return code, output
 
 
 @contextlib.contextmanager
