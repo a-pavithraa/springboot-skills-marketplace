@@ -297,12 +297,12 @@ final class RuleChoices {
         }
     }
 
-    /** The ArchUnit rule as the team wants it. */
+    /**
+     * The ArchUnit rule as the team wants it. AtLevel makes it, since LogLeakCheck also uses this class in source sets
+     * without ArchUnit: returning an AtLevel as an ArchRule here would need ArchUnit to load the class.
+     */
     static ArchRule chosen(String rule, ArchRule archRule) {
-        Level level = level(rule);
-        return level == Level.NEW_ONLY && !NEVER_RECORDED.contains(rule)
-                ? HarnessSupport.frozenIfRecorded(archRule)
-                : new AtLevel(rule, level, archRule);
+        return AtLevel.of(rule, archRule);
     }
 
     /**
@@ -310,6 +310,13 @@ final class RuleChoices {
      * which reports what its record doesn't hold.
      */
     private record AtLevel(String id, Level level, ArchRule rule) implements ArchRule {
+
+        static ArchRule of(String rule, ArchRule archRule) {
+            Level level = RuleChoices.level(rule);
+            return level == Level.NEW_ONLY && !NEVER_RECORDED.contains(rule)
+                    ? HarnessSupport.frozenIfRecorded(archRule)
+                    : new AtLevel(rule, level, archRule);
+        }
 
         @Override
         public void check(JavaClasses classes) {

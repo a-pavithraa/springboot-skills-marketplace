@@ -167,7 +167,7 @@ Boot 4 and modularity templates:
 
 ### Step 6: Fill in architecture-specific pieces
 
-For package structure, read the chosen pattern's part of "Package Structures" in `references/architecture-guide.md`. In a project installed with `--modules`, also follow steps 2 to 4 of `../spring-boot-team-harness/assets/project-skills/add-module/SKILL.md` for each module: what is public, when to call another module and when to use an event, and how to avoid a cycle. Then apply the matching templates:
+For package structure, read the chosen pattern's part of "Package Structures" in `references/architecture-guide.md`. In a project installed with `--modules`, also follow steps 2 to 4 of `../spring-boot-team-harness/assets/project-skills/add-module/SKILL.template.md` for each module: what is public, when to call another module and when to use an event, and how to avoid a cycle. Then apply the matching templates:
 
 - `layered`: keep modules simple and avoid premature DDD abstractions
 - `package-by-module`: group by feature and keep shared code minimal

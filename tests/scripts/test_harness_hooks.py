@@ -195,7 +195,7 @@ class GuardHookTests(unittest.TestCase):
         rules.parent.mkdir(parents=True)
         rules.write_text("class CodeRulesTests {}\n")
         for name in ("CodeRulesTests", "DesignRulesTests", "BuildSetupTests", "RuleChoices", "UnusedCodeTests", "ArchUnitTests",
-                     "LogLeakCheck", "AuditBeforeReadArchRuleTests", "OrderPropertyTests"):
+                     "LogLeakCheck", "FreshEntitiesPerRequest", "AuditBeforeReadArchRuleTests", "OrderPropertyTests"):
             path = rules.with_name(f"{name}.java")
             path.write_text("")
             result = self.guard({"tool_name": "Edit", "tool_input": {"file_path": str(path)}}, root)
@@ -642,6 +642,22 @@ class IntegrityCheckTests(unittest.TestCase):
                 result = self.check(change)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(f"::error file={next(iter(change))}::", result.stdout)
+
+    def test_taking_fresh_entities_out_of_spring_factories_fails(self):
+        factories = "src/test/resources/META-INF/spring.factories"
+        key = "org.springframework.test.context."
+        both = (f"{key}ContextCustomizerFactory=com.acme.FreshEntitiesPerRequest,com.acme.Own\n"
+                f"{key}TestExecution\\\n  Listener = \\\n  com.acme.FreshEntitiesPerRequest\n")
+        for name, text, code in (("one entry", both.replace("com.acme.FreshEntitiesPerRequest,", ""), 1),
+                                 ("commented out", both.replace(f"{key}TestEx", f"# {key}TestEx"), 1),
+                                 ("misspelt key", both.replace("CustomizerFactory", "CustomizerFactories"), 1),
+                                 ("overridden", both + f"{key}ContextCustomizerFactory=com.acme.Own\n", 1), ("deleted", None, 1),
+                                 ("another class beside it", both.replace("com.acme.Own", "com.acme.Own,com.acme.More"), 0)):
+            with self.subTest(name):
+                self.setUp()
+                self.commit_as_base({factories: both})
+                result = self.check({factories: text})
+                self.assertEqual(result.returncode, code, result.stdout)
 
     def test_other_edits_to_the_junit_files_pass(self):
         self.install_log_leak_check()

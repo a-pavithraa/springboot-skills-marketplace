@@ -102,6 +102,7 @@ About 20 rules whose mistakes break production fail the build, and so does a new
 | Build shortcuts | `BuildSetupTests` | a starter in `test` scope, a schema from `ddl-auto`, Flyway migrations Boot 4 never runs, tests on H2 while production runs PostgreSQL, JUnit's parallel keys in the build file |
 | Formatting | Spotless (or Spring Java Format) | unformatted code |
 | Log leaks | `LogLeakCheck` | an email or credential logged during a test |
+| Bugs a rollback hides | `FreshEntitiesPerRequest` | a JPA delete that fails for every user and passes its `@Transactional` MockMvc test |
 | Exposure | `ConfigurationKeysTests` | Actuator `env` on the public port, `${VAR:mock}` outside a local profile |
 
 The [gate audit](docs/plans/2026-12-15-gate-audit-findings.md) records how often each rule fired.

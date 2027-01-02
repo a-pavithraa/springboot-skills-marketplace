@@ -69,6 +69,87 @@ final class DesignRulesSupport {
                                     .map(JavaClass.class::cast))
                     .anyMatch(DesignRulesSupport::inThisProject));
 
+    private static final String MULTICASTER = "applicationEventMulticaster";
+
+    private static final String SIMPLE_MULTICASTER = "org.springframework.context.event.SimpleApplicationEventMulticaster";
+
+    /** Spring looks the bean up by this name; with an executor, it calls every plain listener on another thread. */
+    static final DescribedPredicate<JavaMethod> RUN_ON_THE_MULTICASTERS_THREADS = DescribedPredicate.describe(
+            "run on the event multicaster's threads", method -> Multicaster.HAS_THREADS);
+
+    /** Worked out once, and only when a plain listener asks. Another bus beside Spring's says nothing about listeners. */
+    private static final class Multicaster {
+        static final boolean HAS_THREADS = MAIN.stream()
+                .anyMatch(type -> isTheBean(type) && handsOver(Stream.of(type), type.getCodeUnits().stream())
+                        || type.getMethods().stream().anyMatch(method -> makesTheBean(method)
+                                && handsOver(made(method), Stream.of(method))));
+
+        private static boolean isTheBean(JavaClass type) {
+            return type.getAnnotations().stream()
+                    .filter(annotation -> annotation.getRawType().isMetaAnnotatedWith(COMPONENT)
+                            || annotation.getRawType().getName().equals(COMPONENT))
+                    .anyMatch(annotation -> named(annotation.getProperties(), ""));
+        }
+
+        private static boolean makesTheBean(JavaMethod method) {
+            return method.isAnnotatedWith(BEAN)
+                    && named(method.getAnnotationOfType(BEAN).getProperties(), method.getName());
+        }
+
+        private static Stream<JavaClass> made(JavaMethod factory) {
+            return Stream.concat(
+                    Stream.of(factory.getRawReturnType()),
+                    factory.getConstructorCallsFromSelf().stream().map(call -> call.getTargetOwner()));
+        }
+
+        /** Whether the multicaster gets an executor here or in its own class, and leaves the delivery to Spring. */
+        private static boolean handsOver(Stream<JavaClass> multicasters, Stream<? extends JavaCodeUnit> setup) {
+            List<JavaClass> own = multicasters
+                    .filter(type -> type.isAssignableTo("org.springframework.context.event.ApplicationEventMulticaster"))
+                    .flatMap(type -> Stream.concat(Stream.of(type), type.getAllRawSuperclasses().stream()))
+                    .filter(type -> !type.getPackageName().equals("org.springframework.context.event")
+                            && !type.isEquivalentTo(Object.class))
+                    .distinct()
+                    .toList();
+            List<JavaCodeUnit> code = Stream.concat(setup, own.stream().flatMap(type -> type.getCodeUnits().stream()))
+                    .<JavaCodeUnit>map(unit -> unit)
+                    .distinct()
+                    .toList();
+            // One that overrides the delivery may keep to the thread or wait for the commit.
+            return own.stream()
+                            .flatMap(type -> type.getMethods().stream())
+                            .noneMatch(method -> method.getName().equals("multicastEvent"))
+                    && code.stream().noneMatch(Multicaster::runsInPlace)
+                    && (code.stream().anyMatch(Multicaster::setsAnExecutor)
+                            || own.stream()
+                                    .flatMap(type -> type.getMethods().stream())
+                                    .anyMatch(method -> method.getName().equals("getTaskExecutor")));
+        }
+
+        private static boolean setsAnExecutor(JavaCodeUnit unit) {
+            return unit.getMethodCallsFromSelf().stream()
+                    .anyMatch(call -> call.getName().equals("setTaskExecutor")
+                            && call.getTargetOwner().isAssignableTo(SIMPLE_MULTICASTER));
+        }
+
+        private static boolean runsInPlace(JavaCodeUnit unit) {
+            return Stream.concat(
+                            unit.getRawParameterTypes().stream(),
+                            unit.getConstructorCallsFromSelf().stream().map(call -> call.getTargetOwner()))
+                    .anyMatch(type -> type.getName().equals("org.springframework.core.task.SyncTaskExecutor"));
+        }
+
+        private static boolean named(Map<String, Object> annotation, String unnamed) {
+            List<Object> names = Stream.of("name", "value")
+                    .map(annotation::get)
+                    .filter(Objects::nonNull)
+                    .flatMap(value -> value instanceof Object[] several ? Arrays.stream(several) : Stream.of(value))
+                    .filter(name -> !name.equals(""))
+                    .toList();
+            return names.isEmpty() ? unnamed.equals(MULTICASTER) : names.contains(MULTICASTER);
+        }
+    }
+
     static final int MAX_PARAMETERS = 7;
 
     /**

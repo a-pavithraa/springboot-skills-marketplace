@@ -247,6 +247,62 @@ class LeakyTests {
 JAVA
 expect_failure "LogLeakCheck: email in a log line" 'logged an email address' test --tests '*.LeakyTests'
 
+# Integration tests in a source set of their own see the harness's test classes, but not ArchUnit.
+# own-source-set block begin
+if [ "$BUILD" = build.gradle.kts ]; then cat >> "$BUILD" <<'KTS'
+
+sourceSets.create("integrationTest") {
+    compileClasspath += sourceSets.main.get().output + sourceSets.test.get().output
+    runtimeClasspath += sourceSets.main.get().output + sourceSets.test.get().output
+}
+
+dependencies {
+    "integrationTestImplementation"("org.springframework.boot:spring-boot-starter-test")
+    "integrationTestRuntimeOnly"("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.register<Test>("integrationTest") {
+    testClassesDirs = sourceSets["integrationTest"].output.classesDirs
+    classpath = sourceSets["integrationTest"].runtimeClasspath
+}
+KTS
+else cat >> "$BUILD" <<'GROOVY'
+
+sourceSets {
+    integrationTest {
+        compileClasspath += sourceSets.main.output + sourceSets.test.output
+        runtimeClasspath += sourceSets.main.output + sourceSets.test.output
+    }
+}
+
+dependencies {
+    integrationTestImplementation 'org.springframework.boot:spring-boot-starter-test'
+    integrationTestRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.register('integrationTest', Test) {
+    testClassesDirs = sourceSets.integrationTest.output.classesDirs
+    classpath = sourceSets.integrationTest.runtimeClasspath
+}
+GROOVY
+fi
+mkdir -p src/integrationTest/java/com/acme/shop
+cat > src/integrationTest/java/com/acme/shop/SignInIT.java <<'JAVA'
+package com.acme.shop;
+
+class SignInIT {
+    @org.junit.jupiter.api.Test
+    void signsIn() {
+        org.slf4j.LoggerFactory.getLogger(SignInIT.class).info("signed in {}", 42);
+    }
+}
+JAVA
+if ./gradlew integrationTest > out.log 2>&1; then pass "a source set of its own, without ArchUnit: its tests pass"
+else fail "a source set of its own, without ArchUnit: its tests fail"; tail -40 out.log; fi
+perl -pi -e 's/, 42\)/, "person\@example.com")/' src/integrationTest/java/com/acme/shop/SignInIT.java
+expect_failure "LogLeakCheck: email in a log line, in a source set without ArchUnit" 'logged an email address' integrationTest
+# own-source-set block end
+
 perl -pi -e 's|    private final Catalog catalog;|  private final Catalog catalog;|' src/main/java/com/acme/shop/orders/Orders.java
 expect_failure "Spotless: unformatted code" 'spotless' build -x test
 
