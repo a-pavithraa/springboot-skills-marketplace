@@ -200,6 +200,27 @@ FIXED_RULES = {
                                       "published outside a transaction, so check every publisher first. Where the "
                                       "method only stores work for later, call it without @Async so it commits with "
                                       "the change."),
+    "optional-client-method-throws-on-404": ("A missing resource throws where the client promises an Optional",
+                                             "A @GetExchange method that returns Optional still throws on a 404: "
+                                             "HttpClientErrorException.NotFound, or WebClientResponseException.NotFound "
+                                             "with WebClient. Only a 2xx without a body gives an empty one, so the "
+                                             "caller's branch for a missing resource never runs and its own client "
+                                             "gets a 500. Return the plain type and catch NotFound where the client is "
+                                             "called, or register NotFoundRestClientAdapterDecorator, which covers the "
+                                             "whole group: a List method of it then returns null. It is no bug when the "
+                                             "API answers 204 for nothing, a shared library registers the decorator, or "
+                                             "each caller catches the parent exception and reads the status."),
+    "retry-repeats-every-failure": ("A retry repeats failures that can't pass",
+                                    "A @Retryable that names no exception, or a parent of them all, also repeats a 404 "
+                                    "or a 400, which fails the same way each time: the caller waits for every attempt. "
+                                    "Retry only what can pass, such as a refused connection, a timeout, a 502, 503 or "
+                                    "504: translate those into an exception of your own where the client is called, and "
+                                    "name it in includes (retryFor in Spring Retry). IOException.class alone misses a "
+                                    "503. Check first whether the call writes: after a timeout the other service may "
+                                    "have done it already, so a retried POST can charge or book twice, and naming fewer "
+                                    "exceptions doesn't change that; only a key by which the other service drops the "
+                                    "second request does. Both retries look through the causes, so an exception of your "
+                                    "own that keeps the 4xx as its cause is repeated as well."),
     "comments.prune": ("Comments to prune", "Commented-out code, workaround comments and suppressions of one module, "
                        "pruned together. Where a workaround comment names a real defect, fix the defect with it."),
 }
@@ -501,7 +522,8 @@ ADVISED = frozenset(re.findall(r'"([\w.]+)"', re.search(r" ADVISED = Set\.of\((.
 # read, and puts the real problems in found; none is a finding of the report.
 TO_READ = {"test-without-assertion", "test-echoes-mock", "test-swallows-exception", "test-expects-any-exception",
            "test-assumes", "test-counts-the-whole-table", "async-code-without-test-reference"}
-RUNTIME_SIGNALS = ("failed-events-never-retried", "background-work-before-commit", *REPORTED)
+RUNTIME_SIGNALS = ("failed-events-never-retried", "background-work-before-commit",
+                   "optional-client-method-throws-on-404", "retry-repeats-every-failure", *REPORTED)
 
 
 def rule_catalog() -> dict[str, dict]:
@@ -1944,6 +1966,139 @@ def transaction_signals(project: Path, base: str) -> list[dict]:
         if event and source not in reported:
             reported.add(source)
             add(source, at, f"{name} handles {event} in an @Async @EventListener, before {publishers[event]} commits")
+    return findings
+
+
+# The files remote_call_signals needs: the rest of a large project would take seconds to clear of comments.
+ABOUT_CALLS = re.compile(r"Exchange|FeignClient|Retryable|HttpService|\.NotFound\b|onStatus|StatusHandler|setErrorHandler|AdapterDecorator")
+HTTP_INTERFACE = re.compile(r"@(?:[\w.]+\.)?(?:(?:Get|Post|Put|Patch|Delete|Http)Exchange|FeignClient)\b")
+GET_EXCHANGE = re.compile(r"@(?:[\w.]+\.)?(?:Get|Http)Exchange\b")
+RETRYABLE = re.compile(r"@(?:[\w.]+\.)?Retryable\b")
+# What can turn an HTTP interface's 404 into something else, wherever it is set up.
+HANDLES_404 = re.compile(r"NotFound(?:RestClient|WebClient)AdapterDecorator|[eE]xchangeAdapterDecorator\b|"
+                         r"\b(?:defaultStatusHandler|onStatus|setErrorHandler)\s*\(|"
+                         r"\b(?:HttpClientErrorException|WebClientResponseException)\.NotFound\b")
+# The project sets its clients up itself. Otherwise a library does, and it may register the decorator.
+OWN_CLIENTS = re.compile(r"\bHttpServiceProxyFactory\s*\.\s*builder|@(?:[\w.]+\.)?ImportHttpServices\b|\bAbstract\w*HttpServiceRegistrar\b")
+NAMED_FACTORY = re.compile(r'@Qualifier\s*\(\s*"(\w+)"\s*\)\s*(?:final\s+)?HttpServiceProxyFactory\b')
+# The exceptions a 4xx is one of, for each kind of client, and those every failure is one of.
+REST_REFUSALS = {"RestClientException", "RestClientResponseException", "HttpStatusCodeException", "HttpClientErrorException"}
+WEB_REFUSALS = {"WebClientException", "WebClientResponseException"}
+FEIGN_REFUSALS = {"FeignException", "FeignClientException"}
+REFUSALS = {"RestClient": REST_REFUSALS, "RestTemplate": REST_REFUSALS, "RestOperations": REST_REFUSALS, "WebClient": WEB_REFUSALS}
+EVERY_FAILURE = {"Exception", "RuntimeException", "Throwable"}
+# What narrows a retry without naming what it repeats, or leaves it a single attempt.
+NARROWED_RETRY = re.compile(r"\b(?:excludes?|noRetryFor|predicate|exceptionExpression|interceptor)\s*=|"
+                            r"\bmaxRetries\s*=\s*0\s*[lL]?\s*[,)]|\bmaxAttempts\s*=\s*1\s*[,)]")
+# Spring Retry's list for the recovery: it doesn't choose what is repeated.
+NOT_RECOVERABLE = re.compile(r"\bnotRecoverable\s*=\s*(?:\{[^}]*\}|[\w.]+)")
+# The method decides itself what a 4xx becomes, so the retry may never see one.
+READS_THE_STATUS = re.compile(r"\bonStatus\s*\(|\.\s*exchange\w*\s*\(\s*(?:\(|\w+\s*->)")
+CAUGHT = re.compile(r"\bcatch\s*\(([^()]*)\)\s*\{")
+
+
+def spares_refusals(code: str, refusals: set[str], everything: bool) -> bool:
+    """Whether the code keeps a 4xx from the retry around it: it reads the status, or catches the exception and returns
+    or throws another one without it as the cause, since a retry looks through the causes. A retry of everything
+    repeats that other one all the same."""
+    if READS_THE_STATUS.search(code):
+        return True
+    for caught in CAUGHT.finditer(code):
+        *types, variable = caught.group(1).replace("|", " ").split() or [""]
+        if not {name.rpartition(".")[2] for name in types} & (refusals | EVERY_FAILURE):
+            continue
+        block = code[caught.end():body_end(code, caught.end())]
+        kept = re.search(rf"\bthrow\s+{variable}\s*;|\bthrow\b[^;]*[(,]\s*{variable}\s*[,)]", block)
+        if not re.search(r"\bthrow\b", block) or re.search(r"\breturn\b", block) or not everything and not kept:
+            return True
+    return False
+
+
+def declaration(plain: str, at: int) -> tuple[str, str]:
+    """What an annotation that ends here sits on, past the other annotations: its header, and its body ("" without
+    one)."""
+    while other := re.compile(r"\s*@(?!interface\b)[\w.]+").match(plain, at):
+        at = other.start() + len(annotation(plain, other.start(), other.end()))
+    opens = re.compile(r"[;{]").search(plain, at)
+    if not opens:
+        return plain[at:], ""
+    body = plain[opens.end():body_end(plain, opens.end())] if opens.group(0) == "{" else ""
+    return plain[at:opens.start()], body
+
+
+def remote_call_signals(project: Path, base: str) -> list[dict]:
+    """Two ways a failed HTTP call surprises its caller. An HTTP interface promises an Optional for a GET, one finding
+    for each interface, the project sets the client up itself, and nothing in the main code handles a 404, which throws. A @Retryable around an HTTP call, in
+    its method or one of the same class that it calls, repeats every failure, so a 4xx too."""
+    texts = {source: text for source in sorted((project / "src" / "main" / "java").rglob("*.java")) if source.is_file()
+             for text in [source.read_text(encoding="utf-8", errors="replace")] if ABOUT_CALLS.search(text)}
+    plain = {source: without_literals(text) for source, text in texts.items()}
+    whole = "\n".join(plain.values())
+    interfaces = {source: re.findall(r"\binterface\s+(\w+)", code) for source, code in plain.items() if HTTP_INTERFACE.search(code)}
+    clients = dict(REFUSALS)
+    for source, names in interfaces.items():
+        # Spring's own HTTP interfaces run on a RestClient or a WebClient.
+        refused = FEIGN_REFUSALS if "FeignClient" in plain[source] else REST_REFUSALS | WEB_REFUSALS
+        clients.update(dict.fromkeys(names, refused))
+    findings = []
+
+    def add(rule: str, source: Path, at: int, text: str):
+        module = module_of_path(source, project, base)
+        if module is not None:
+            line = plain[source].count("\n", 0, at) + 1
+            lines = texts[source].splitlines()
+            findings.append({**signal(rule, module, source.relative_to(project).as_posix(), line, text),
+                             "area": "correctness", "excerpt": "\n".join(lines[max(0, line - 3):line + 2])})
+
+    def owner(source: Path, at: int) -> str:
+        code = plain[source]
+        around = [declared.group(1) for declared in re.finditer(r"\b(?:class|interface|record|enum)\s+(\w+)[^;{]*\{", code[:at])
+                  if body_end(code, declared.end()) >= at]
+        return around[-1] if around else source.stem
+
+    from_library = any(not re.search(rf"\bHttpServiceProxyFactory\s+{name}\s*\(", whole)
+                       for text in texts.values() for name in NAMED_FACTORY.findall(text))
+    for source in interfaces if OWN_CLIENTS.search(whole) and not from_library and not HANDLES_404.search(whole) else ():
+        reported = set()
+        for match in GET_EXCHANGE.finditer(plain[source]):
+            written = annotation(plain[source], match.start(), match.end())
+            end = match.start() + len(written)
+            if match.group(0).endswith("HttpExchange") and not re.search(
+                    r'\bmethod\s*=\s*"GET"', texts[source][match.start():end]):
+                continue
+            method = re.match(r"\s*(?:public\s+)?(?:java\.util\.)?Optional\s*<(?!\s*(?:[\w.]+\.)?ResponseEntity\b).*?(\w+)\s*\(",
+                              declaration(plain[source], end)[0], re.S)
+            name = owner(source, match.start())
+            if method and name not in reported:
+                reported.add(name)
+                add("optional-client-method-throws-on-404", source, match.start(),
+                    f"{name}.{method.group(1)} returns Optional, but a 404 throws an exception: only a 2xx without a body "
+                    "gives an empty one")
+    for source, code in plain.items():
+        if "defaultStatusHandler" in whole:
+            break
+        fields = {name: clients[kind] for kind, name in re.findall(r"\b([A-Z]\w*)\s+(\w+)\s*[;,)=]", code) if kind in clients}
+        for match in RETRYABLE.finditer(code):
+            arguments = annotation(code, match.start(), match.end())
+            if NARROWED_RETRY.search(arguments):
+                continue
+            named = set(re.findall(r"\b(\w+)\.class\b", NOT_RECOVERABLE.sub("", arguments)))
+            header, body = declaration(code, match.start() + len(arguments))
+            whole_type = re.search(r"\b(?:class|interface)\s+(\w+)", header)
+            on_client = source in interfaces and ("interface" in header if whole_type else not body)
+            called = {call.group(2) for call in OWN_CALL.finditer(body)}
+            reached = body + "".join(code[method.end():body_end(code, method.end())] for method in METHOD.finditer(code)
+                                     if method.group(1) in called)
+            refusals = set().union(*(refused for field, refused in fields.items() if re.search(rf"\b{field}\s*\.", reached)),
+                                   *(clients[name] for name in interfaces.get(source, ()) if on_client))
+            everything = not named or bool(named & EVERY_FAILURE)
+            if not refusals or not everything and not named & refusals or spares_refusals(reached, refusals, everything):
+                continue
+            name = re.search(r"(\w+)\s*\(", header)
+            if whole_type or name:
+                add("retry-repeats-every-failure", source, match.start(),
+                    (whole_type.group(1) if whole_type else f"{owner(source, match.start())}.{name.group(1)}")
+                    + " retries every failure of an HTTP call, also a 400, which can't pass")
     return findings
 
 
@@ -5416,7 +5571,8 @@ def main():
         read = test_signals(source, base) + async_signals(source, base)
         to_read = [entry for entry in read if entry["rule"] in TO_READ]
         signals = (comments + [entry for entry in read if entry["rule"] not in TO_READ]
-                   + transaction_signals(source, base) + event_retry_signals(source))
+                   + transaction_signals(source, base) + event_retry_signals(source)
+                   + remote_call_signals(source, base))
         facts = {"boot_version": boot_version(source), "test_contexts": test_contexts(source),
                  "main_classes": sum(1 for _ in (source / "src" / "main" / "java" / Path(*base.split("."))).rglob(
                      "*.java")), "tests": test_counts(source, base),

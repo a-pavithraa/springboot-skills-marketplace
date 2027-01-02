@@ -25,7 +25,7 @@ If you wrote or changed the code under review in this session, tell the user tha
 
 | Focus | Read |
 |------|------|
-| Spring Boot 4 migration patterns and framework changes | `references/spring-boot-4-patterns.md` |
+| Spring Boot 4 migration patterns and framework changes; error handlers, and calls to other services | `references/spring-boot-4-patterns.md` |
 | Java 25 language and concurrency adoption | `references/java-25-features.md` |
 | Security | `references/security-checklist.md` |
 | Performance | `references/performance-patterns.md` |
