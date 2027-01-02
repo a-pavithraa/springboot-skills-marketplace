@@ -74,8 +74,8 @@ Optional dependencies based on architecture or features:
 When the brief needs one of these, start from its template in `assets/`, which the repository's sample compiles, and read only that feature's section of `references/spring-boot-4-features.md`:
 
 - RestTestClient: `resttestclient-test.java`; section 1
-- resilience (`@Retryable`, `@ConcurrencyLimit`): `resilience-service.java`; section 2
-- HTTP Service Clients: no template; section 3
+- resilience (`@Retryable`, `@ConcurrencyLimit`): `resilience-service.java`, which retries the client of `http-service-client.java`; section 2
+- HTTP Service Clients: `http-service-client.java`; section 3
 - API versioning: `api-versioning-config.java`; section 4
 - JSpecify null-safety: `package-info-jspecify.java`; section 6
 
@@ -150,7 +150,7 @@ Core project templates:
 - `assets/value-object.java`
 - `assets/spring-converter.java`
 - `assets/service-cqrs.java`
-- `assets/exception-handler.java`: copy it for the global handler instead of writing one, and change its statuses to the API contract's
+- `assets/exception-handler.java`: copy it for the global handler instead of writing one, and change its statuses to the API contract's. Without Spring Security in the project, delete its one method for it, or it doesn't compile
 - `assets/flyway-migration.sql`
 - `assets/docker-compose.yml`
 

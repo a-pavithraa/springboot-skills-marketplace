@@ -1,5 +1,7 @@
 package {{PACKAGE}}.{{MODULE}}.service;
 
+import {{PACKAGE}}.{{MODULE}}.client.{{NAME}}DTO;
+import {{PACKAGE}}.shared.DependencyUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.resilience.annotation.ConcurrencyLimit;
@@ -13,34 +15,37 @@ import java.util.Optional;
  * - @Retryable - Automatic retry support (org.springframework.resilience.annotation)
  * - @ConcurrencyLimit - Concurrency control and rate limiting
  *
- * Requires @EnableResilientMethods on @Configuration class.
+ * Requires @EnableResilientMethods on @Configuration class (below).
+ * {{NAME}}IntegrationService and {{NAME}}DTO come with http-service-client.java, DependencyUnavailableException with
+ * exception-handler.java.
  * Circuit breaker requires Resilience4j (NOT native).
  *
  * Primary references (official):
  *   https://spring.io/blog/2025/09/09/core-spring-resilience-features/
  *   https://docs.spring.io/spring-framework/reference/core/resilience.html
- * Community sample for additional patterns:
- *   https://github.com/sivaprasadreddy/spring-boot-4-features/tree/main/resilience-features
  */
 @Service
 public class {{NAME}}Service {
     private static final Logger LOG = LoggerFactory.getLogger({{NAME}}Service.class);
-    private final {{NAME}}Client client;
+    private final {{NAME}}IntegrationService integration;
 
-    public {{NAME}}Service({{NAME}}Client client) {
-        this.client = client;
+    public {{NAME}}Service({{NAME}}IntegrationService integration) {
+        this.integration = integration;
     }
 
-    // 1 initial attempt + maxRetries — up to 4 total invocations
+    // 1 initial attempt + maxRetries — up to 4 total invocations.
+    // Name the exception that can pass: a bare @Retryable, like RuntimeException.class, also repeats a 404 or a 400.
+    // This is a read. Retry a write only when repeating it is safe, such as with a key by which the other service drops
+    // the second request: after a timeout, the first one may have been carried out.
     @Retryable(
-            includes = {RuntimeException.class},
+            includes = {DependencyUnavailableException.class},
             maxRetries = 3,
             delay = 1000,
             multiplier = 2
     )
-    public Optional<{{NAME}}> getById(String id) {
+    public Optional<{{NAME}}DTO> getById(Long id) {
         LOG.info("Fetching by id: {}", id);
-        return client.getById(id);
+        return integration.fetchById(id);
     }
 
     @ConcurrencyLimit(2)
@@ -60,45 +65,20 @@ public class {{NAME}}Service {
 }
 
 // ============================================================
-// SUPPORTING TYPES (FROM THE REFERENCE REPO PATTERN)
+// SWITCH THE ANNOTATIONS ON
 // ============================================================
 
-// package {{PACKAGE}}.{{MODULE}}.client;
-//
-// import org.springframework.web.bind.annotation.PathVariable;
-// import org.springframework.web.service.annotation.GetExchange;
-// import org.springframework.web.service.annotation.HttpExchange;
-//
-// import java.util.Optional;
-//
-// @HttpExchange
-// public interface {{NAME}}Client {
-//     @GetExchange(url = "/api/{{MODULE}}/{id}")
-//     Optional<{{NAME}}> getById(@PathVariable String id);
-// }
-
-// package {{PACKAGE}}.{{MODULE}}.config;
+// package {{PACKAGE}}.config;
 //
 // import org.springframework.context.annotation.Configuration;
-// import org.springframework.web.service.registry.ImportHttpServices;
-//
-// @Configuration
-// @ImportHttpServices(group = "{{name}}", types = {{NAME}}Client.class)
-// public class {{NAME}}ClientConfig {
-// }
-
-// package {{PACKAGE}};
-//
-// import org.springframework.boot.autoconfigure.SpringBootApplication;
 // import org.springframework.resilience.annotation.EnableResilientMethods;
 //
-// @SpringBootApplication
-// @EnableResilientMethods  // Required for @Retryable and @ConcurrencyLimit.
-//                           // If an annotated class implements an interface, use proxyTargetClass = true:
-//                           // the default JDK proxy never retries there (Framework 7.0.9). Calls from inside
-//                           // the same class skip the proxy too; the harness's CodeRulesTests checks for them.
-// public class {{NAME}}Application {
+// /**
+//  * Required for @Retryable and @ConcurrencyLimit. If an annotated class implements an interface, use
+//  * proxyTargetClass = true: the default JDK proxy never retries there (Framework 7.0.9). Calls from inside the same
+//  * class skip the proxy too; the harness's CodeRulesTests checks for them.
+//  */
+// @Configuration
+// @EnableResilientMethods
+// public class ResilienceConfig {
 // }
-
-// application.properties (from the reference repo):
-// spring.http.serviceclient.default.base-url=http://localhost:8080

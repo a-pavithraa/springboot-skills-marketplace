@@ -251,3 +251,8 @@ com.example.app/
 - Always use Testcontainers for integration tests
 - Always use Docker Compose for local development
 - Always use ProblemDetail for REST error responses
+
+### Errors Between Services
+- Each service owns its exceptions and its handler. Share the error format and the codes as a written contract, not the handler as a library: a shared catch-all can hide the service's own handlers
+- Translate another service's failure where you call it (`http-service-client.java`), into an exception of your own. Never pass on its message, `ProblemDetail` or status: its 404 is a 404 of yours only when your caller asked for that resource
+- An outage reaches the client as 503, an unusable answer as 502, and a request the other service refused as 500, since the mistake is yours. An outage shown as "not found" or as an empty list hides it
