@@ -70,10 +70,11 @@ class UnusedCodeTests {
             }
         }
         chosen("UnusedCodeTests.columnsAreFilled", halfWired("not have columns nothing fills", unset)
-                .because("every reader and every screen shows a value no one can change. Add the write path, or delete "
-                        + "the column and what reads it. When another system writes it, say so in the mapping: "
-                        + "@Column(insertable = false, updatable = false), or @Immutable on the entity. If you can't "
-                        + "tell what was meant, ask the user")
+                .because("every reader and every screen shows a value no one can change. Don't delete it on this alone: "
+                        + "first check that no framework, migration, database default or other system fills it, which "
+                        + "this rule can't always see. If one does, say so in the mapping: @Column(insertable = false, "
+                        + "updatable = false), or @Immutable on the entity. If nothing does, add the write path, or "
+                        + "delete the column and what reads it. If you can't tell what was meant, ask the user")
                 .allowEmptyShould(true))
                 .check(MAIN);
     }

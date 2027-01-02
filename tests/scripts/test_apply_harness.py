@@ -372,6 +372,33 @@ class ApplyHarnessTests(unittest.TestCase):
         self.assertIn("the build runs Checkstyle", self.run_script(root).stdout)
         self.assertNotIn("Checkstyle", self.run_script(self.project(STANDARD)).stdout)
 
+    def test_an_install_that_adds_a_formatter_says_so_and_names_an_editorconfig_check(self):
+        result = self.run_script(self.project(STANDARD)).stdout
+        self.assertIn("adds Spotless with", result)
+        self.assertIn("--no-formatter", result)
+        self.assertNotIn("EditorConfig", result)
+        root = self.project(add_after(STANDARD, "</plugin>\n", """      <plugin>
+        <groupId>org.ec4j.maven</groupId>
+        <artifactId>editorconfig-maven-plugin</artifactId>
+      </plugin>
+"""))
+        self.assertIn("the build checks .editorconfig", self.run_script(root, "--dry-run").stdout)
+        self.assertNotIn("adds Spotless with", self.run_script(root, "--no-formatter").stdout)
+        self.assertIn("adds Spotless with", self.run_script(root, "--formatter").stdout)
+        self.assertNotIn("adds Spotless with", self.run_script(root).stdout, "a rerun adds nothing")
+
+    def test_elements_written_on_one_line_get_their_items_inside(self):
+        head, _, body = STANDARD.partition("?>\n")
+        root = self.project(f"{head}?>\n" + re.sub(r">\s+<", "><", body))
+        self.run_script(root)
+        project = self.model(root)
+        self.assertEqual([], [item.tag for item in project if "harness" in item.tag])
+        for name in ("harness.base-package", "java.version"):
+            self.assertIsNotNone(project.find(f"m:properties/m:{name}", NS), name)
+        self.assertIn("archunit", [a.text for a in project.findall("m:dependencies/m:dependency/m:artifactId", NS)])
+        self.assertIn("spotless-maven-plugin",
+                      [a.text for a in project.findall("m:build/m:plugins/m:plugin/m:artifactId", NS)])
+
     def test_a_pom_already_running_error_prone_is_refused_in_a_profile_too(self):
         error_prone = """      <plugin>
         <artifactId>maven-compiler-plugin</artifactId>

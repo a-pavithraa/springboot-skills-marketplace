@@ -195,6 +195,7 @@ CLASSPATH_PROCESSORS = (("org.projectlombok", "lombok"), ("org.projectlombok", "
                         ("org.springframework.boot", "spring-boot-configuration-processor"),
                         ("org.hibernate.orm", "hibernate-jpamodelgen"), ("org.hibernate.orm", "hibernate-processor"))
 NULLAWAY_OPTION = re.compile(r"-XepOpt:NullAway:(?:AnnotatedPackages=\S+?|OnlyNullMarked=true)(?=\s|<)")
+EDITORCONFIG = re.compile(r"editorconfig-maven-plugin|org\.ec4j\.editorconfig")
 CHECKSTYLE = re.compile(r"maven-checkstyle-plugin|id\s*\(?\s*[\"']checkstyle[\"']|^\s*checkstyle\s*$", re.M)
 NULLABILITY_PLUGIN = re.compile(r"<artifactId>\s*nullability-maven-plugin\s*</artifactId>")
 NULL_MARKED = re.compile(r"^\s*@(?:org\.jspecify\.annotations\.)?NullMarked\b", re.M)
@@ -260,6 +261,11 @@ def insert_before_close(pom: str, path: tuple[str, ...], fragment: str) -> str |
         return None
     start = closes[0][0]
     line_start = pom.rfind("\n", 0, start) + 1
+    before = pom[line_start:start]
+    if before.strip():
+        # Written on one line, as <properties><java.version>25</java.version></properties>: the tag gets a new one.
+        indent = before[:len(before) - len(before.lstrip())]
+        return f"{pom[:start]}\n{fragment}{indent}{pom[start:]}"
     return pom[:line_start] + fragment + pom[line_start:]
 
 
@@ -2109,6 +2115,12 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
     if not (formats or add_formatter):
         changes.lines.append(f"{'note':8} left the formatter out: --formatter adds Spotless, whose first run rewrites "
                              "most files")
+    elif not formats:
+        changes.lines.append(f"{'note':8} adds Spotless with palantir-java-format, whose first run rewrites most files: "
+                             "--no-formatter leaves it out")
+        if EDITORCONFIG.search(declared):
+            changes.lines.append(f"{'note':8} the build checks .editorconfig: check it agrees with palantir-java-format "
+                                 "(4-space indent, 120 columns), or Spotless's output fails that check")
     # On Boot 4 it comes with Spring; on Boot 3 only NullAway's marks need it.
     jspecify = nullaway != "off" or not boot3
     if gradle:

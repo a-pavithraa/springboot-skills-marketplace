@@ -966,6 +966,39 @@ class MainTests(unittest.TestCase):
         lombok = "Fatal error compiling: java.lang.ExceptionInInitializerError: com.sun.tools.javac.code.TypeTag :: UNKNOWN"
         self.assertIn("Raise lombok.version", baseline.failure(project, "it doesn't compile.", lombok))
 
+    @unittest.skipIf(os.name == "nt", "the stand-in for the wrapper is a shell script")
+    def test_an_npm_failure_shows_what_npm_printed_and_how_to_skip_it(self):
+        """-q hides what the frontend plugin logs from npm's standard output, where a linter puts its findings."""
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project, True)
+        (project / "pom.xml").write_text("<project/>")
+        wrapper = project / "mvnw"
+        wrapper.write_text("#!/bin/sh\necho run >> runs\ncase \" $* \" in *' -q '*) ;; *) echo '[INFO] app.js: 3:1 unused' ;; esac\n"
+                           "echo '[ERROR] Failed to execute goal com.github.eirslett:frontend-maven-plugin:2.0.2:npm'\nexit 1\n")
+        wrapper.chmod(0o755)
+        code, output = baseline.build(project, "test-compile")
+        self.assertEqual(1, code)
+        self.assertIn("app.js: 3:1 unused", output)
+        message = baseline.failure(project, "it doesn't compile.", output)
+        self.assertIn("-Dskip.npm=true -Dskip.installnodenpm=true", message)
+        # Each goal has its own flags, and the plugin failing to download is no failure of theirs.
+        goal = "[ERROR] Failed to execute goal com.github.eirslett:frontend-maven-plugin:2.0.2:{} (x) on project y: failed"
+        for name, flags in (("yarn", "-Dskip.yarn=true -Dskip.installyarn=true"),
+                            ("install-node-and-pnpm", "-Dskip.pnpm=true -Dskip.installnodepnpm=true"),
+                            ("webpack", 'MAVEN_ARGS="-Dskip.webpack=true"')):
+            with self.subTest(name):
+                message = baseline.failure(project, "it doesn't compile.", goal.format(name))
+                self.assertIn(flags, message)
+                self.assertNotIn("skip.npm", message)
+        missing = ("[ERROR] Plugin com.github.eirslett:frontend-maven-plugin:2.0.2 or one of its dependencies could not "
+                   "be resolved: com.github.eirslett:frontend-maven-plugin:jar:2.0.2 was not found")
+        self.assertNotIn("-Dskip.", baseline.failure(project, "it doesn't compile.", missing))
+        # Any other failure is not run twice.
+        (project / "runs").unlink()
+        wrapper.write_text("#!/bin/sh\necho run >> runs\necho '[ERROR] COMPILATION ERROR'\nexit 1\n")
+        baseline.build(project, "test-compile")
+        self.assertEqual("run\n", (project / "runs").read_text())
+
     def gradle_project(self, build: str = "plugins { id 'java' }\n", script: str = "spotless {\n}\n") -> Path:
         project = Path(tempfile.mkdtemp())
         (project / "build.gradle").write_text(build)

@@ -54,6 +54,10 @@ final class UnusedCodeSupport {
     static final List<String> ENTRY_POINTS = List.of(
             "org.springframework.web.bind.annotation.RequestMapping",
             "org.springframework.web.bind.annotation.ExceptionHandler",
+            "org.springframework.web.bind.annotation.ModelAttribute",
+            "org.springframework.web.bind.annotation.InitBinder",
+            "jakarta.annotation.PostConstruct",
+            "jakarta.annotation.PreDestroy",
             "org.springframework.context.annotation.Bean",
             "org.springframework.context.event.EventListener",
             "org.springframework.scheduling.annotation.Scheduled",
@@ -63,8 +67,8 @@ final class UnusedCodeSupport {
 
     /**
      * A method counts when every caller is a test. Getters and setters are left out because Jackson, JPA, templates
-     * and form binding call them by reflection, and so are methods named in @PreAuthorize-style expressions, which
-     * bytecode can't see.
+     * and form binding call them by reflection, and so are methods named in @PreAuthorize-style expressions or in
+     * templates, which bytecode can't see.
      */
     static ArchCondition<JavaClass> notHaveMethodsOnlyTestsCall() {
         String expressions = MAIN.stream()
@@ -98,7 +102,8 @@ final class UnusedCodeSupport {
                     Set<String> callers = method.getAccessesToSelf().stream()
                             .map(access -> access.getOriginOwner().getName())
                             .collect(Collectors.toSet());
-                    if (!callers.isEmpty() && callers.stream().noneMatch(PRODUCTION::contains)) {
+                    if (!callers.isEmpty() && callers.stream().noneMatch(PRODUCTION::contains)
+                            && !calledByATemplate(method)) {
                         events.add(SimpleConditionEvent.violated(
                                 method, method.getDescription() + " is called only from tests"));
                     }
@@ -107,14 +112,30 @@ final class UnusedCodeSupport {
         };
     }
 
+    /** As in ${link.label('en')}; without parameters also as a property, ${link.active} or *{active}. */
+    static boolean calledByATemplate(JavaMethod method) {
+        String call = "(?:\\.|\\*\\{\\s*)" + Pattern.quote(method.getName())
+                + (method.getRawParameterTypes().isEmpty() ? "\\b" : "\\s*\\(");
+        return Pattern.compile(call).matcher(EXPRESSIONS).find();
+    }
+
     static final String CONFIGURATION_PROPERTIES =
             "org.springframework.boot.context.properties.ConfigurationProperties";
 
-    /** Hibernate, Spring Data or the database fills these. */
+    /** Hibernate, Envers, Spring Data or the database fills these. */
     static final Set<String> FILLED_BY_THE_MAPPING = Set.of("Id", "EmbeddedId", "Version", "GeneratedValue",
             "Generated", "CreationTimestamp", "UpdateTimestamp", "CurrentTimestamp", "CreatedDate", "LastModifiedDate",
             "CreatedBy", "LastModifiedBy", "TenantId", "Formula", "Transient", "Embedded", "OneToMany", "ManyToMany",
-            "ElementCollection");
+            "ElementCollection", "RevisionNumber", "RevisionTimestamp", "UuidGenerator", "JoinFormula",
+            "PrimaryKeyJoinColumn", "PrimaryKeyJoinColumns");
+
+    /** What marks an annotation as a generator of Hibernate's, the project's own included. */
+    static final List<String> GENERATORS =
+            List.of("org.hibernate.annotations.ValueGenerationType", "org.hibernate.annotations.IdGeneratorType");
+
+    /** An entity with one of these reads what a query selects. */
+    static final List<String> VIEWS =
+            List.of("org.hibernate.annotations.Subselect", "org.hibernate.annotations.View");
 
     static final Set<String> OBJECT_METHODS = Set.of("equals", "hashCode", "toString", "canEqual");
 
@@ -141,6 +162,14 @@ final class UnusedCodeSupport {
 
     static final String TEMPLATES = Stream.of(".html", ".ftlh", ".mustache", ".jte")
             .flatMap(suffix -> files("src/main/resources", suffix))
+            .collect(Collectors.joining("\n"));
+
+    /** What the templates evaluate: the rest, such as a style sheet's .active, calls nothing. */
+    static final String EXPRESSIONS = Pattern.compile(
+                    "[$*!]\\{[^}]*}|\\{\\{[^}]*}}|<[#@][^>]*>|@(?:if|elseif|for)\\b.*")
+            .matcher(TEMPLATES)
+            .results()
+            .map(expression -> expression.group())
             .collect(Collectors.joining("\n"));
 
     /** The statements in SQL files that fill rows, such as reference data in a migration. */
@@ -179,10 +208,30 @@ final class UnusedCodeSupport {
                 .flatMap(type -> type.getFields().stream())
                 .filter(field -> !field.getModifiers().contains(JavaModifier.STATIC)
                         && !field.getModifiers().contains(JavaModifier.TRANSIENT)
-                        && field.getAnnotations().stream()
-                                .noneMatch(annotation -> FILLED_BY_THE_MAPPING.contains(annotation.getRawType().getSimpleName())
-                                        || !annotation.get("mappedBy").orElse("").equals("")))
+                        && mapping(field).noneMatch(UnusedCodeSupport::fills))
                 .toList();
+    }
+
+    /** The annotations that map a field: its own, and its getter's in an entity that is mapped on its getters. */
+    static Stream<? extends JavaAnnotation<?>> mapping(JavaField field) {
+        return Stream.concat(
+                field.getAnnotations().stream(),
+                field.getOwner().getMethods().stream()
+                        .filter(method -> isGetter(field, method) && mappedOnGetters(field.getOwner()))
+                        .flatMap(method -> method.getAnnotations().stream())
+                        .filter(annotation -> !annotation.getRawType().getPackageName().startsWith("java.")));
+    }
+
+    /** JPA goes by where the id is, a superclass's included. */
+    static boolean mappedOnGetters(JavaClass entity) {
+        return entity.getAllMethods().stream().anyMatch(method -> method.isAnnotatedWith("jakarta.persistence.Id")
+                || method.isAnnotatedWith("jakarta.persistence.EmbeddedId"));
+    }
+
+    static boolean fills(JavaAnnotation<?> annotation) {
+        return FILLED_BY_THE_MAPPING.contains(annotation.getRawType().getSimpleName())
+                || GENERATORS.stream().anyMatch(annotation.getRawType()::isAnnotatedWith)
+                || !annotation.get("mappedBy").orElse("").equals("");
     }
 
     /** Reference data in a migration, a bulk update, a read-only mapping, or a copy of a whole object. */
@@ -209,8 +258,16 @@ final class UnusedCodeSupport {
     }
 
     static boolean writtenByAnotherSystem(JavaField field) {
-        return field.getAnnotations().stream()
-                .anyMatch(annotation -> Boolean.FALSE.equals(annotation.get("insertable").orElse(true)));
+        return VIEWS.stream().anyMatch(field.getOwner()::isAnnotatedWith)
+                || mapping(field).anyMatch(UnusedCodeSupport::isNotInserted);
+    }
+
+    /** One column, or every column of a @JoinColumns. */
+    static boolean isNotInserted(JavaAnnotation<?> annotation) {
+        return Boolean.FALSE.equals(annotation.get("insertable").orElse(true))
+                || annotation.get("value").orElse("") instanceof JavaAnnotation<?>[] columns
+                        && columns.length > 0
+                        && Stream.of(columns).allMatch(UnusedCodeSupport::isNotInserted);
     }
 
     /** An initializer that computes the value, such as UUID.randomUUID(), which compiles into every constructor. */
@@ -231,7 +288,7 @@ final class UnusedCodeSupport {
     }
 
     static boolean inText(JavaField field, String text) {
-        String column = field.getAnnotations().stream()
+        String column = mapping(field)
                 .filter(annotation -> annotation.getRawType().getSimpleName().endsWith("Column"))
                 .map(annotation -> String.valueOf(annotation.get("name").orElse("")))
                 .filter(name -> !name.isEmpty())

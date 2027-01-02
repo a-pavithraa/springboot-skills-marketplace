@@ -1634,7 +1634,7 @@ reset
 # an OPEN module with a controller that depends on a closed module, named interfaces named after layers, a wildcard
 # allowance, a dependent that lists three interfaces of one module, and a module that publishes every type it has.
 # An OPEN module of one record and a dependent that lists two interfaces pass.
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-jdbc</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-context-support</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>\n    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-api</artifactId></dependency>|' pom.xml
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-jdbc</artifactId></dependency>\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-context-support</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>\n    <dependency><groupId>org.springframework.modulith</groupId><artifactId>spring-modulith-api</artifactId></dependency>\n    <dependency><groupId>org.hibernate.orm</groupId><artifactId>hibernate-envers</artifactId></dependency>|' pom.xml
 d=src/main/java/com/acme/shop/orders
 mkdir -p "$d/model" "$d/service" "$d/repository" "$d/controller" src/main/java/com/acme/shop/billing \
   src/main/java/com/acme/shop/shipping src/main/java/software/amazon/awssdk/services/s3
@@ -1766,6 +1766,43 @@ public class OrderRow {
     @Nullable RowPeriod period;
 }
 JAVA
+# An entity has to name its listener in the mapping; using the same kind of bean from a field is still a dependency.
+printf 'package com.acme.shop.orders;\n\nimport org.springframework.stereotype.Component;\n\n@Component\npublic class AuditListener {\n    void touch(Object row) {}\n}\n' > "$d/AuditListener.java"
+printf 'package com.acme.shop.orders;\n\nimport org.hibernate.envers.RevisionListener;\nimport org.springframework.stereotype.Component;\n\n@Component\npublic class RevisionStamp implements RevisionListener {\n    @Override\n    public void newRevision(Object revision) {}\n}\n' > "$d/RevisionStamp.java"
+printf 'package com.acme.shop.orders;\n\nimport jakarta.persistence.AttributeConverter;\nimport org.springframework.stereotype.Component;\n\n@Component\npublic class UpperCase implements AttributeConverter<String, String> {\n    @Override\n    public String convertToDatabaseColumn(String value) {\n        return value;\n    }\n\n    @Override\n    public String convertToEntityAttribute(String value) {\n        return value;\n    }\n}\n' > "$d/UpperCase.java"
+printf 'package com.acme.shop.orders;\n\npublic @interface SeenBy {\n    Class<?> value();\n}\n' > "$d/SeenBy.java"
+cat > "$d/Audited.java" <<'JAVA'
+package com.acme.shop.orders;
+
+import jakarta.persistence.Convert;
+import jakarta.persistence.Converts;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
+import jakarta.persistence.Id;
+import jakarta.persistence.Transient;
+import org.hibernate.envers.RevisionEntity;
+import org.jspecify.annotations.Nullable;
+
+@Entity
+@EntityListeners(AuditListener.class)
+@RevisionEntity(RevisionStamp.class)
+@Converts({
+    @Convert(attributeName = "name", converter = UpperCase.class),
+    @Convert(attributeName = "title", converter = UpperCase.class)
+})
+public class Audited {
+    @Id
+    @Nullable Long id;
+
+    @Transient
+    @Nullable AuditListener fromAField;
+
+    @SeenBy(AuditListener.class)
+    @Nullable String name;
+
+    @Nullable String title;
+}
+JAVA
 cat > "$d/persistence/RowPeriod.java" <<'JAVA'
 package com.acme.shop.orders.persistence;
 
@@ -1883,10 +1920,14 @@ for case in "Quote.<init>(" \
     "Executors.newFixedThreadPool" "Quote.price(int, int, int, int, int, int, int, int)> takes 8 parameters" "takes 8 collaborators" \
     "Field <com.acme.shop.orders.model.Order.totals> has type <com.acme.shop.orders.service.Totals>" \
     "Field <com.acme.shop.orders.domain.Rejection.status> has type <org.springframework.http.HttpStatus>" \
+    "Field <com.acme.shop.orders.Audited.fromAField> has type <com.acme.shop.orders.AuditListener>" \
+    "Field <com.acme.shop.orders.Audited.name> has annotation member of type <com.acme.shop.orders.AuditListener>" \
     "Field <com.acme.shop.orders.repository.OrderRows.controller> has type <com.acme.shop.orders.controller.OrderController>" \
     "Class <com.acme.shop.catalog.Images> uses software.amazon.awssdk.services.s3" "Class <com.acme.shop.orders.Quote> uses software.amazon.awssdk.services.s3"; do
   if grep -qF "$case" out.log; then pass "DesignRulesTests: $case"; else fail "DesignRulesTests: no violation for $case"; fi
 done
+if grep -F "Class <com.acme.shop.orders.Audited>" out.log; then fail "DesignRulesTests: a listener an entity's mapping names was reported"
+else pass "DesignRulesTests: a listener or converter an entity's mapping names passes"; fi
 for healthy in "persistence.OrderRow" "persistence.LineRow" "orders.Warmup" "domain.Carts"; do
   if grep -E '^(Method|Field|Class|Constructor) <' out.log | grep -qF "$healthy"; then fail "DesignRulesTests: $healthy was reported"; else pass "DesignRulesTests: $healthy passes"; fi
 done
@@ -3262,7 +3303,7 @@ else fail "rules: a library was judged, or a module of a larger build left out";
 rm -rf "$OWN" own.log ~/.m2/repository/com/acme/harness-sample-commons
 
 # Features wired up halfway, each beside one that only looks like it.
-perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>|' pom.xml
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>\n    <dependency><groupId>jakarta.persistence</groupId><artifactId>jakarta.persistence-api</artifactId></dependency>\n    <dependency><groupId>jakarta.annotation</groupId><artifactId>jakarta.annotation-api</artifactId></dependency>\n    <dependency><groupId>org.hibernate.orm</groupId><artifactId>hibernate-envers</artifactId></dependency>|' pom.xml
 mkdir -p src/main/java/com/acme/shop/support src/main/resources/db/migration
 printf "CREATE TABLE ticket (id BIGINT, due_date DATE, region VARCHAR(9));\nINSERT INTO ticket (id, region) VALUES (1, 'EU');\n" \
   > src/main/resources/db/migration/V1__ticket.sql
@@ -3520,18 +3561,274 @@ class TicketController {
 JAVA
 mkdir -p src/main/resources/templates
 cat > src/main/resources/templates/support.html <<'HTML'
-<a th:href="${@supportSettings.helpUrl}">Help</a> <p th:text="${settings.desk().openingHours()}"></p> <p>unreadSeats</p> <a th:href="${vendor.unreadUrl}">Vendor</a> <a th:href="${support.contactUrl}">Contact</a>
+<a th:href="${@supportSettings.helpUrl}">Help</a> <p th:text="${settings.desk().openingHours()}"></p> <p>unreadSeats</p> <a th:href="${vendor.unreadUrl}">Vendor</a> <a th:href="${support.contactUrl}">Contact</a> <b th:text="${link.active}"></b> <i th:text="${link.label('en')}"></i> <u th:object="${link}" th:text="*{chosen}"></u> <style>.dormant { color: red; }</style>
 HTML
+# Columns Hibernate, Envers or a view fills, beside one nothing does.
+cat > src/main/java/com/acme/shop/support/StampedBy.java <<'JAVA'
+package com.acme.shop.support;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import org.hibernate.annotations.ValueGenerationType;
+
+@ValueGenerationType(generatedBy = StampGenerator.class)
+@Retention(RetentionPolicy.RUNTIME)
+@interface StampedBy {}
+JAVA
+cat > src/main/java/com/acme/shop/support/StampGenerator.java <<'JAVA'
+package com.acme.shop.support;
+
+import java.util.EnumSet;
+import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import org.hibernate.generator.BeforeExecutionGenerator;
+import org.hibernate.generator.EventType;
+import org.hibernate.generator.EventTypeSets;
+import org.jspecify.annotations.Nullable;
+
+public class StampGenerator implements BeforeExecutionGenerator {
+    @Override
+    public Object generate(
+            SharedSessionContractImplementor session, Object owner, @Nullable Object current, EventType type) {
+        return "stamp";
+    }
+
+    @Override
+    public EnumSet<EventType> getEventTypes() {
+        return EventTypeSets.INSERT_ONLY;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/Filled.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinColumns;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToOne;
+import jakarta.persistence.PrimaryKeyJoinColumn;
+import java.util.UUID;
+import org.hibernate.annotations.JoinFormula;
+import org.hibernate.annotations.UuidGenerator;
+
+@Entity
+class Filled {
+    @Id
+    Long id;
+
+    @UuidGenerator
+    UUID publicId;
+
+    @StampedBy
+    String stamp;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinFormula("parent_id")
+    Ticket formula;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumns({@JoinColumn(name = "parent_id", insertable = false, updatable = false)})
+    Ticket readOnly;
+
+    @OneToOne(fetch = FetchType.LAZY)
+    @PrimaryKeyJoinColumn
+    Invoice sharedKey;
+
+    String neverFilled;
+    String token;
+
+    // Mapped on its fields, so this maps nothing.
+    @java.beans.Transient
+    String getToken() {
+        return token;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/Revision.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.Id;
+import org.hibernate.envers.RevisionEntity;
+import org.hibernate.envers.RevisionNumber;
+import org.hibernate.envers.RevisionTimestamp;
+
+@Entity
+@RevisionEntity
+class Revision {
+    @Id
+    @GeneratedValue
+    @RevisionNumber
+    long id;
+
+    @RevisionTimestamp
+    long revisedAt;
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/TicketTotal.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import org.hibernate.annotations.Subselect;
+
+@Entity
+@Subselect("select region as id, count(*) as total from ticket group by region")
+class TicketTotal {
+    @Id
+    String id;
+
+    long total;
+    boolean overdue;
+    Stage stage;
+
+    enum Stage {
+        ARRIVED
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/TicketView.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import org.hibernate.annotations.View;
+
+@Entity
+@View(query = "select id, upper(region) as shown from ticket")
+class TicketView {
+    @Id
+    Long id;
+
+    String shown;
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/Received.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import java.time.Instant;
+import org.hibernate.annotations.CreationTimestamp;
+
+/** Mapped on its getters. */
+@Entity
+class Received {
+    private Long id;
+    private Instant receivedAt;
+
+    @Id
+    Long getId() {
+        return id;
+    }
+
+    void setId(Long id) {
+        this.id = id;
+    }
+
+    @CreationTimestamp
+    Instant getReceivedAt() {
+        return receivedAt;
+    }
+
+    void setReceivedAt(Instant receivedAt) {
+        this.receivedAt = receivedAt;
+    }
+}
+JAVA
+# What Spring or a template calls has no caller in the code.
+cat > src/main/java/com/acme/shop/support/SupportAdvice.java <<'JAVA'
+package com.acme.shop.support;
+
+import jakarta.annotation.PostConstruct;
+import org.springframework.ui.Model;
+import org.springframework.web.bind.WebDataBinder;
+import org.springframework.web.bind.annotation.ControllerAdvice;
+import org.springframework.web.bind.annotation.InitBinder;
+import org.springframework.web.bind.annotation.ModelAttribute;
+
+@ControllerAdvice
+class SupportAdvice {
+    @ModelAttribute
+    void banner(Model model) {
+        model.addAttribute("banner", "open");
+    }
+
+    @InitBinder
+    void trims(WebDataBinder binder) {
+        binder.setDisallowedFields("id");
+    }
+
+    @PostConstruct
+    void warmUp() {}
+}
+JAVA
+cat > src/main/java/com/acme/shop/support/SupportLink.java <<'JAVA'
+package com.acme.shop.support;
+
+class SupportLink {
+    String active() {
+        return "page";
+    }
+
+    String label(String language) {
+        return language;
+    }
+
+    String chosen() {
+        return "chosen";
+    }
+
+    String hint() {
+        return "unused";
+    }
+
+    String dormant() {
+        return "a CSS class has this name";
+    }
+}
+JAVA
+mkdir -p src/test/java/com/acme/shop/support
+cat > src/test/java/com/acme/shop/support/SupportAdviceTests.java <<'JAVA'
+package com.acme.shop.support;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.ui.ConcurrentModel;
+import org.springframework.web.bind.WebDataBinder;
+
+class SupportAdviceTests {
+    @Test
+    void callsThem() {
+        SupportAdvice advice = new SupportAdvice();
+        advice.banner(new ConcurrentModel());
+        advice.trims(new WebDataBinder(new Object()));
+        advice.warmUp();
+        SupportLink link = new SupportLink();
+        link.active();
+        link.label("en");
+        link.chosen();
+        link.hint();
+        link.dormant();
+    }
+}
+JAVA
 if "$MVN" -B test -Dtest=UnusedCodeTests -Dsurefire.failIfNoSpecifiedTests=false > out.log 2>&1; then
   fail "UnusedCodeTests: features wired up halfway passed"
 else
-  for half in SupportSettings.unreadLimit SupportSettings.unreadUrl 'SupportSettings\$Retry.unreadDelay' 'SupportSettings\$Desk.unreadSeats' Ticket.dueDate Ticket.escalated TicketStatus.WAITING; do
+  for half in SupportSettings.unreadLimit SupportSettings.unreadUrl 'SupportSettings\$Retry.unreadDelay' 'SupportSettings\$Desk.unreadSeats' Ticket.dueDate Ticket.escalated TicketStatus.WAITING \
+      Filled.neverFilled Filled.token TicketTotal.overdue; do
     if grep -q "Field <com.acme.shop.support.$half>" out.log; then pass "UnusedCodeTests: $half is wired up halfway"
     else fail "UnusedCodeTests: $half wasn't reported"; tail -40 out.log; fi
   done
   wired=$(grep -o 'Field <com.acme.shop.support.[^>]*>' out.log | sort -u | wc -l)
-  if [ "$wired" -eq 7 ]; then pass "UnusedCodeTests: a setting a template reads, a seeded, generated or mapped column, a status a query or another system sets, a key a condition names and a flag the code checks pass"
-  else fail "UnusedCodeTests: reported $wired members, not 7"; grep 'Field <' out.log | sort -u; fi
+  if [ "$wired" -eq 10 ]; then pass "UnusedCodeTests: a setting a template reads, a seeded, generated or mapped column, a column or status of a view, a status a query or another system sets, a key a condition names and a flag the code checks pass"
+  else fail "UnusedCodeTests: reported $wired members, not 10"; grep 'Field <' out.log | sort -u; fi
+  called=$(grep -oE 'support\.\w+\.\w+\([^)]*\)> is called only from tests' out.log | LC_ALL=C sort -u | tr '\n' ' ')
+  if [ "$called" = 'support.SupportLink.dormant()> is called only from tests support.SupportLink.hint()> is called only from tests ' ]; then pass "UnusedCodeTests: a method Spring MVC or a template calls is allowed, one nothing calls isn't"
+  else fail "UnusedCodeTests: a method Spring MVC or a template calls was reported, or an unused one wasn't: $called"; fi
   # baseline.py matches the recorded text, so a type two settings share must be named the same way on every run.
   if grep -qF "shop.support.backup.unread-delay is bound and nothing reads it" out.log; then pass "UnusedCodeTests: a shared settings type is reported under its first key"
   else fail "UnusedCodeTests: a shared settings type was reported under another key"; grep 'unread-delay' out.log | sort -u; fi
