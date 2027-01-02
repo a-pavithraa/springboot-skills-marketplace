@@ -1902,6 +1902,64 @@ done
 if ! grep -q "Tests run:" out.log; then tail -40 out.log; fi
 reset
 
+# async-multicaster block begin
+# An app that hands every event to other threads: a plain listener is as asynchronous as an @Async one, and nothing at the
+# listener shows it.
+perl -0pi -e 's|(<dependencies>)|$1\n    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>|' pom.xml
+mkdir -p src/main/java/com/acme/shop/parcels
+cat > src/main/java/com/acme/shop/parcels/EventThreads.java <<'JAVA'
+package com.acme.shop.parcels;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.event.ApplicationEventMulticaster;
+import org.springframework.context.event.SimpleApplicationEventMulticaster;
+import org.springframework.core.task.TaskExecutor;
+
+@Configuration
+class EventThreads {
+
+    @Bean(name = "applicationEventMulticaster")
+    ApplicationEventMulticaster events(TaskExecutor executor) {
+        SimpleApplicationEventMulticaster events = new SimpleApplicationEventMulticaster();
+        events.setTaskExecutor(executor);
+        return events;
+    }
+}
+JAVA
+cat > src/main/java/com/acme/shop/parcels/ParcelListeners.java <<'JAVA'
+package com.acme.shop.parcels;
+
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionalEventListener;
+
+@Component
+class ParcelListeners {
+
+    record ParcelRemoved(long id) {}
+
+    @EventListener
+    void tooEarly(ParcelRemoved event) {}
+
+    @TransactionalEventListener
+    void afterTheCommit(ParcelRemoved event) {}
+
+    @EventListener
+    void onReady(ApplicationReadyEvent event) {}
+}
+JAVA
+"$MVN" -B test -Dtest=DesignRulesTests > out.log 2>&1 || true
+if grep -qF 'ParcelListeners.tooEarly(' out.log; then pass "DesignRulesTests: a plain listener, where every event goes to another thread"
+else fail "DesignRulesTests: a plain listener passed where every event goes to another thread"; grep -E 'ERROR|BUILD' out.log | head -20; fi
+if grep -qE 'ParcelListeners.(afterTheCommit|onReady)\(' out.log; then fail "DesignRulesTests: a listener that is right was reported"; else pass "DesignRulesTests: an after-commit listener and one for Spring's own event pass there"; fi
+perl -ni -e 'print unless /setTaskExecutor/' src/main/java/com/acme/shop/parcels/EventThreads.java
+if "$MVN" -B test -Dtest=DesignRulesTests > out.log 2>&1; then pass "DesignRulesTests: a plain listener passes with a multicaster that stays on the thread"
+else fail "DesignRulesTests: a plain listener fails with a multicaster that stays on the thread"; grep -E 'ERROR' out.log | head -20; fi
+reset
+# async-multicaster block end
+
 # One build for the hygiene rules: a test that sleeps and a @Mock of its own module's service and a
 # controller that takes an entity (CodeRulesTests), and a bean that only passes calls on (DesignRulesTests). A polling
 # helper that sleeps, a @Mock of another module's service, the signed-in user as an entity, a pass-through that implements

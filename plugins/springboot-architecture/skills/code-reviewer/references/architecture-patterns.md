@@ -94,7 +94,7 @@ Fix: `order.updateItemQuantity(itemId, quantity)` on the loaded `Order`.
 
 | Mechanism | Runs when | Transaction | Survives a crash |
 |-----------|-----------|-------------|------------------|
-| `@EventListener` | Immediately, inside the publisher's transaction | Publisher's | No |
+| `@EventListener` | Immediately, inside the publisher's transaction, unless the app has an `applicationEventMulticaster` bean with an executor: then on another thread, before or after the commit | Publisher's; none with that bean | No |
 | `@TransactionalEventListener(phase = AFTER_COMMIT)` | After the publisher commits | Writes need `@Transactional(propagation = REQUIRES_NEW)` | No |
 | `@ApplicationModuleListener` | Asynchronously, after the publisher commits | New (`REQUIRES_NEW`), open until the listener returns | Only with an event publication registry |
 | `@Async` + `@TransactionalEventListener`, for a remote call | Asynchronously, after the publisher commits | None: save the result through a `@Transactional` method of another bean | Only with an event publication registry |

@@ -36,6 +36,23 @@ class DesignRulesTests {
                         + "fallbackExecution = true if the event is also published outside a transaction")
                 .allowEmptyShould(true))
                 .check(MAIN);
+        chosen("DesignRulesTests.asyncListenersWaitForTheCommit", methods()
+                .that()
+                .areAnnotatedWith("org.springframework.context.event.EventListener")
+                .and()
+                .areNotAnnotatedWith("org.springframework.scheduling.annotation.Async")
+                .and(LISTEN_TO_THE_PROJECTS_OWN_EVENTS)
+                .and(RUN_ON_THE_MULTICASTERS_THREADS)
+                .should()
+                .beAnnotatedWith("org.springframework.transaction.event.TransactionalEventListener")
+                .because("this app's applicationEventMulticaster bean has an executor, so a plain @EventListener runs on "
+                        + "another thread: before the publisher's transaction commits, and what it writes stays when the "
+                        + "publisher rolls back. For work that belongs to the publisher's transaction, call a method "
+                        + "instead. For work after the commit, use @TransactionalEventListener, which Spring Framework 6.1 "
+                        + "and later keep on the publisher's thread; what it writes needs @Transactional(propagation = "
+                        + "REQUIRES_NEW). Add fallbackExecution = true if the event is also published outside a transaction")
+                .allowEmptyShould(true))
+                .check(MAIN);
     }
 
     @Test

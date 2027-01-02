@@ -827,6 +827,90 @@ class ApplyHarnessTests(unittest.TestCase):
                 self.assertTrue((root / self.FRESH).exists(), "naming its area brings it back")
                 self.assertEqual((root / self.FACTORIES).read_text(encoding="utf-8").count(ours), 2)
 
+    def test_agents_md_names_the_settings_that_change_springs_defaults(self):
+        # Three of four agents in an eval deleted rows in an @EventListener as if it ran in the publisher's transaction.
+        # One bean, in a class nothing they edited points to, had moved every listener to another thread.
+        java = "src/main/java/com/acme/orders"
+        heading = "## Where this app differs from Spring's defaults"
+        root = self.project(STANDARD)
+        self.run_script(root)
+        self.assertNotIn(heading, (root / "AGENTS.md").read_text(encoding="utf-8"), "nothing to say, no section")
+        files = {
+            "Events.java": """package com.acme.orders;
+class Events {
+    @Bean(name = "applicationEventMulticaster")
+    ApplicationEventMulticaster events() {
+        var events = new SimpleApplicationEventMulticaster();
+        events.setTaskExecutor(executor());
+        return events;
+    }
+}
+""",
+            "Shop.java": '@Entity\n@SQLRestriction("deleted = false")\n@SQLDelete(sql = "update shop set deleted = true where id = ?")\n'
+                         "public class Shop {}\n",
+            "Account.java": "@Entity\nclass Account {\n    @TenantId\n    String tenant;\n}\n",
+            "Security.java": "class Security {\n    void rules() {\n        auth.requestMatchers(\"/v1/**\").authenticated()\n"
+                             "            .anyRequest().permitAll();\n    }\n}\n",
+            "Old.java": "// @Bean SimpleApplicationEventMulticaster applicationEventMulticaster\nclass Old {}\n",
+        }
+        for name, text in files.items():
+            (root / java / name).write_text(text, encoding="utf-8")
+        self.run_script(root)
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertEqual(agents.count(heading), 1)
+        self.assertLess(agents.index(heading), agents.index("## Tests"))
+        for fact in (f"`{java}/Events.java:3`", "`Shop` (`deleted = false`)", "`Account`", f"`{java}/Security.java:4`"):
+            self.assertIn(fact, agents)
+        self.run_script(root)
+        self.assertEqual((root / "AGENTS.md").read_text(encoding="utf-8"), agents, "a rerun changes nothing")
+        for name in files:
+            (root / java / name).unlink()
+        self.run_script(root)
+        self.assertNotIn(heading, (root / "AGENTS.md").read_text(encoding="utf-8"), "a setting that is gone leaves with its fact")
+
+    def test_an_app_that_delivers_events_itself_is_not_called_asynchronous(self):
+        # One public codebase delivers its entity events after the commit, another keeps a synchronous bus beside its own.
+        root = self.project(STANDARD, {"src/main/kotlin/com/acme/orders/Events.kt": """package com.acme.orders
+@Bean(name = ["applicationEventMulticaster"])
+fun events(executor: TaskExecutor): ApplicationEventMulticaster = AfterCommit(executor)
+class AfterCommit(executor: TaskExecutor) : SimpleApplicationEventMulticaster() {
+  init { taskExecutor = executor }
+  override fun multicastEvent(event: ApplicationEvent, type: ResolvableType?) { dispatch(event) }
+}
+"""})
+        self.run_script(root)
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("decides itself how an event reaches its listeners (`src/main/kotlin/com/acme/orders/Events.kt:2`)", agents)
+        self.assertNotIn("runs on another thread", agents)
+
+    def test_a_setting_that_keeps_springs_default_is_not_a_difference(self):
+        java = "src/main/java/com/acme/orders"
+        heading = "## Where this app differs from Spring's defaults"
+        for name, text in {
+            "a multicaster that stays on the thread": "@Bean ApplicationEventMulticaster applicationEventMulticaster() {\n"
+                                                      "    return new SimpleApplicationEventMulticaster();\n}\n",
+            "an event bus of its own": "EventBus bus() {\n    var bus = new SimpleApplicationEventMulticaster();\n"
+                                       "    bus.setTaskExecutor(executor);\n    return new EventBus(bus);\n}\n",
+            "one open filter chain of two": "auth.anyRequest().permitAll();\nauth.anyRequest().authenticated();\n",
+        }.items():
+            with self.subTest(name):
+                root = self.project(STANDARD)
+                (root / java).mkdir(parents=True, exist_ok=True)
+                (root / java / "Setting.java").write_text(text, encoding="utf-8")
+                self.run_script(root)
+                self.assertNotIn(heading, (root / "AGENTS.md").read_text(encoding="utf-8"))
+
+    def test_a_teams_own_agents_md_gets_the_differences_too(self):
+        root = self.project(STANDARD)
+        (root / "AGENTS.md").write_text("# Ours\n\n## Tests\n\nRun them.\n", encoding="utf-8")
+        (root / "src/main/java/com/acme/orders/Shop.java").write_text(
+            '@Entity\n@SQLRestriction("deleted = false")\nclass Shop {}\n', encoding="utf-8")
+        for _ in range(2):
+            self.run_script(root)
+            agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertEqual(agents.count("## Where this app differs"), 1)
+            self.assertGreater(agents.index("## Where this app differs"), agents.index("<!-- harness:begin -->"))
+
     def test_fresh_entities_need_jpa_spring_mvc_and_the_tests_area(self):
         """The class compiles against JPA and Spring MVC."""
         for name, text, flags in (("no JPA", STANDARD, ()),

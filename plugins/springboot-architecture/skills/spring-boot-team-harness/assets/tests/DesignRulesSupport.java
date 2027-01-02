@@ -3,6 +3,7 @@ package {{TEST_PACKAGE}};
 import static {{TEST_PACKAGE}}.DesignRulesTests.*;
 
 import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaCodeUnit;
@@ -17,6 +18,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -68,6 +70,42 @@ final class DesignRulesSupport {
                                     .filter(JavaClass.class::isInstance)
                                     .map(JavaClass.class::cast))
                     .anyMatch(DesignRulesSupport::inThisProject));
+
+    private static final String MULTICASTER = "applicationEventMulticaster";
+
+    /** Spring looks the bean up by this name; with an executor, it calls every plain listener on another thread. */
+    static final DescribedPredicate<JavaMethod> RUN_ON_THE_MULTICASTERS_THREADS = DescribedPredicate.describe(
+            "run on the event multicaster's threads", method -> Multicaster.HAS_THREADS);
+
+    /** Worked out once, and only when a plain listener asks. */
+    private static final class Multicaster {
+        static final boolean HAS_THREADS = MAIN.stream().anyMatch(Multicaster::isOrMakesTheBean)
+                // One that overrides the delivery may keep to the thread or wait for the commit.
+                && MAIN.stream().flatMap(type -> type.getMethods().stream()).noneMatch(method -> method.getName().equals("multicastEvent"))
+                && MAIN.stream()
+                        .flatMap(type -> type.getMethodCallsFromSelf().stream())
+                        .anyMatch(call -> call.getName().equals("setTaskExecutor")
+                                && call.getTargetOwner().isAssignableTo(
+                                        "org.springframework.context.event.SimpleApplicationEventMulticaster"));
+
+        private static boolean isOrMakesTheBean(JavaClass type) {
+            return named(type.tryGetAnnotationOfType(COMPONENT).map(JavaAnnotation::getProperties), "")
+                    || type.getMethods().stream()
+                            .filter(method -> method.isAnnotatedWith(BEAN))
+                            .anyMatch(method -> named(
+                                    Optional.of(method.getAnnotationOfType(BEAN).getProperties()), method.getName()));
+        }
+
+        private static boolean named(Optional<Map<String, Object>> annotation, String unnamed) {
+            List<Object> names = annotation.stream()
+                    .flatMap(properties -> Stream.of("name", "value").map(properties::get))
+                    .filter(Objects::nonNull)
+                    .flatMap(value -> value instanceof Object[] several ? Arrays.stream(several) : Stream.of(value))
+                    .filter(name -> !name.equals(""))
+                    .toList();
+            return names.isEmpty() ? unnamed.equals(MULTICASTER) : names.contains(MULTICASTER);
+        }
+    }
 
     static final int MAX_PARAMETERS = 7;
 

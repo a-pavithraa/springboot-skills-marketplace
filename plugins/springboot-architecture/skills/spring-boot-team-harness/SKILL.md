@@ -78,7 +78,7 @@ If the user asks to remove the harness, follow [Removing the harness](references
 
 `references/pieces.md` describes every file the harness adds, and `references/gates.md` each gate in detail. In short:
 
-- `AGENTS.md` (imported by `CLAUDE.md`) tells both tools how the repository works and which skill to load when; `REVIEW.md` tells reviewers what to report.
+- `AGENTS.md` (imported by `CLAUDE.md`) tells both tools how the repository works, where the app differs from Spring's defaults (asynchronous listeners, rows Hibernate hides, endpoints open by default; updated on each rerun) and which skill to load when; `REVIEW.md` tells reviewers what to report.
 - The gates in `./mvnw verify`: the formatter check and, when asked for, NullAway at compile, then `ConfigurationKeysTests`, `BuildSetupTests`, `CodeRulesTests`, `DesignRulesTests`, `UnusedCodeTests` and `ModuleBoundariesTests`. `HarnessSupport` reads the compiled classes once for all of them; the project's own ArchUnit tests can use it too.
 - With `--guardrails`, hooks for Claude Code and Codex: `verify-on-stop.sh` runs the fast gates on the session's files when a turn ends; `guard.sh` refuses destructive git commands and edits to the rule tests, records and migrations on main.
 - CI: `verify.yml` runs the gates on every pull request when no workflow does. With `--guardrails`, `harness-integrity.yml` fails a pull request that weakens a gate; `check-file-size.sh` only warns, about a production file that the pull request takes over 30 KB, or adds 5 KB or more to when it was over.

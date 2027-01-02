@@ -45,6 +45,8 @@ import sys
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
+from differences import differences, with_differences
+
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 MARKER = "harness:begin"
 TAG = re.compile(r"<!--.*?-->|<(/?)([\w.:-]+)[^>]*?(/?)>", re.S)
@@ -2252,7 +2254,8 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             text = text.replace(placeholder, value)
         return text
 
-    agents_template = render((ASSETS / "project" / "AGENTS.md").read_text(encoding="utf-8"))
+    facts = differences(project)
+    agents_template = with_differences(render((ASSETS / "project" / "AGENTS.md").read_text(encoding="utf-8")), facts)
     agents = project / "AGENTS.md"
     if not agents.exists():
         changes.write("AGENTS.md", agents_template, "added")
@@ -2282,6 +2285,7 @@ def apply(project: Path, base_package: str | None, dry_run: bool, modules: bool 
             updated = f"{updated[:at]}{migrations}\n{updated[at:]}"
         # The rerun removes this skill, so nothing may point to it.
         updated = re.sub(r"^- .*: `db-migration`\n", "", updated, flags=re.M)
+        updated = with_differences(updated, facts)
         if updated != current:
             changes.write("AGENTS.md", updated, "patched")
         elif not modules and "A module's top-level package is its API" in current:
